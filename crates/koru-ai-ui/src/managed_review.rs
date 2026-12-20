@@ -9,6 +9,7 @@ use koru_i18n::{Key as Words, t};
 use uuid::Uuid;
 mod assignment;
 mod card;
+pub use card::ReviewBody;
 mod controls;
 mod run_details;
 pub(crate) mod waiting;
@@ -597,15 +598,26 @@ impl ChatSurface {
         self.review.queue.take()
     }
     fn pill_request(&mut self) -> bool {
-        let Some(pill) = self.review.pill.as_ref().filter(|p| p.count > 0) else {
+        if self.review.pill.as_ref().is_none_or(|p| p.count == 0) {
             return false;
-        };
-        self.review.queue = Some(QueueRequest::Open {
-            routine: None,
-            direct: pill.count == 1,
-        });
-        self.focus = Focus::Composer;
-        true
+        }
+        if self.review.open && !self.review.failed {
+            return self.close_review();
+        }
+        self.open_pill_review(None)
+    }
+    // The hub supplies the count, but a Bot's composer owns its review.
+    // Read on entry so work that arrived while the card was closed is included.
+    fn open_pill_review(&mut self, routine: Option<Uuid>) -> bool {
+        self.dismiss_review_menu();
+        self.open_with_keys_in_composer();
+        if self.review.failed
+            && let Some((_, command)) = self.review.pending.take()
+        {
+            self.review.open = true;
+            return self.request_review(command);
+        }
+        self.show_only(routine)
     }
     fn queue_menu(&self) -> Option<&QueuePill> {
         (self.review.menu_anchor == MenuAnchor::Pill && self.review.menu)
@@ -1063,7 +1075,7 @@ impl ChatSurface {
         self.review.menu = false;
         self.review.menu_at = None;
         self.review.confirm = None;
-        if self.review.filter == routine {
+        if self.review.filter == routine && (self.review.open || self.review.pill.is_none()) {
             if !self.review.open {
                 self.review.open = true;
                 self.open_with_keys_in_composer();
@@ -1078,6 +1090,7 @@ impl ChatSurface {
         self.review.filter = routine;
         self.review.items.clear();
         self.review.next = None;
+        self.review.advance = false;
         self.review.selected = None;
         self.review.open = true;
         self.open_with_keys_in_composer();
@@ -2302,18 +2315,12 @@ impl ChatSurface {
     pub(crate) fn review_action(&mut self, part: Part) -> bool {
         if let Some(pill) = self.queue_menu() {
             let request = match part {
-                Part::Show(0) => QueueRequest::Open {
-                    routine: None,
-                    direct: true,
-                },
+                Part::Show(0) => return self.open_pill_review(None),
                 Part::Show(index) => {
                     let Some(share) = pill.routines.get(usize::from(index) - 1) else {
                         return false;
                     };
-                    QueueRequest::Open {
-                        routine: Some(share.routine),
-                        direct: true,
-                    }
+                    return self.open_pill_review(Some(share.routine));
                 }
                 Part::ClearAll => {
                     let Some(through) = pill.through else {

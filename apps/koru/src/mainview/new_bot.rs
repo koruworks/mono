@@ -483,23 +483,7 @@ impl MainView {
         if let Some(form) = self.explore.bots().room_form() {
             return form.semantics(cx.window, cx.view);
         }
-        let published = self.first_bot.dialog.as_ref()?.published();
-        let root = published.nodes.first()?;
-        let children = root
-            .children
-            .iter()
-            .map(|node| element_node(cx, new_bot::SURFACE, node, Some(&published.name)))
-            .collect();
-        Some(
-            SemanticNode::new(
-                cx.surface(new_bot::SURFACE, ControlPart::new(new_bot::ROOT.part)),
-                Role::Dialog,
-            )
-            .with_label(t(cx.lang, Words::BotsNewBot))
-            .with_bounds(published.panel)
-            .modal()
-            .with_children(children),
-        )
+        dialog_semantics(self.first_bot.dialog.as_ref()?, cx)
     }
 
     /// The control the modal dialog's keyboard is on.
@@ -986,7 +970,27 @@ impl MainView {
     }
 }
 
-fn apply_dialog_action(
+pub(super) fn dialog_semantics(dialog: &NewBotDialog, cx: &Shell) -> Option<SemanticNode> {
+    let published = dialog.published();
+    let root = published.nodes.first()?;
+    let children = root
+        .children
+        .iter()
+        .map(|node| element_node(cx, new_bot::SURFACE, node, Some(&published.name)))
+        .collect();
+    Some(
+        SemanticNode::new(
+            cx.surface(new_bot::SURFACE, ControlPart::new(new_bot::ROOT.part)),
+            Role::Dialog,
+        )
+        .with_label(t(cx.lang, Words::BotsNewBot))
+        .with_bounds(published.panel)
+        .modal()
+        .with_children(children),
+    )
+}
+
+pub(super) fn apply_dialog_action(
     dialog: &mut NewBotDialog,
     key: el::Key,
     action: Action,
@@ -1006,7 +1010,7 @@ fn apply_dialog_action(
     }
 }
 
-fn occurrence_of(cx: &Shell, key: el::Key) -> Occurrence {
+pub(super) fn occurrence_of(cx: &Shell, key: el::Key) -> Occurrence {
     let part = ControlPart::new(key.part);
     match key.object {
         el::Object::Model(id) => {
@@ -1016,7 +1020,7 @@ fn occurrence_of(cx: &Shell, key: el::Key) -> Occurrence {
     }
 }
 
-fn new_bot_key(target: Occurrence) -> Option<el::Key> {
+pub(super) fn new_bot_key(target: Occurrence) -> Option<el::Key> {
     let part = target.part.name();
     match target.object {
         ObjectKey::Surface(name) if name == new_bot::SURFACE => {

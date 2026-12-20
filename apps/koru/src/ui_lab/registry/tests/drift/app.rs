@@ -2846,7 +2846,7 @@ pub(super) const ROOTS: &[Root] = &[
         owner: "koru",
         file: "apps/koru/src/taskbar.rs",
         own: &["C-JUMP-LIST"],
-        modules: &[],
+        modules: &[("bots", Module::Records(&["C-JUMP-LIST"]))],
     },
     Root {
         owner: "koru",

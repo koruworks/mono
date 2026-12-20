@@ -87,8 +87,7 @@ impl MainView {
         } else {
             self.record_jump();
             let mut tab = Tab::welcome();
-            tab.label =
-                koru_i18n::t(crate::format::lang(), koru_i18n::Key::QueueAllThreads).to_owned();
+            tab.label = koru_i18n::t(crate::format::lang(), koru_i18n::Key::QueueInbox).to_owned();
             tab.view = TabView::BotQueue(Box::new(QueueView::new(
                 scope,
                 self.queue.sessions.clone(),

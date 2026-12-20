@@ -26,6 +26,7 @@ fn a_borrowed_surface_returns_with_its_draft_and_old_controls_retire() {
         },
         bot: "Research".into(),
         avatar: 1,
+        room_avatar: None,
         status: "Waiting".into(),
         title: "Page".into(),
         ink: Ink::Secondary,

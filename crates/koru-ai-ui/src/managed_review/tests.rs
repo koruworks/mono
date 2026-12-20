@@ -5,8 +5,8 @@ use crate::managed_surface::tests::surface;
 mod assignment;
 
 #[test]
-fn main_pill_freezes_menu_boundary_and_uses_the_named_routine_without_legacy_reads() {
-    let (mut v, _, _) = surface();
+fn main_pill_freezes_clear_boundary_and_opens_the_named_routine_in_chat() {
+    let (mut v, commands, _) = surface();
     let id = Uuid::new_v4();
     let mut pill = QueuePill {
         count: 6,
@@ -29,14 +29,6 @@ fn main_pill_freezes_menu_boundary_and_uses_the_named_routine_without_legacy_rea
     v.refresh_reviews();
     assert!(v.review.pending.is_none());
     assert_eq!(v.review_label().as_deref(), Some("6"));
-    assert!(v.pill_request());
-    assert!(matches!(
-        v.take_queue_request(),
-        Some(QueueRequest::Open {
-            routine: None,
-            direct: false
-        })
-    ));
     assert!(v.review_pill_context_menu());
     pill.through = Some(10);
     pill.results += 1;
@@ -52,23 +44,84 @@ fn main_pill_freezes_menu_boundary_and_uses_the_named_routine_without_legacy_rea
     ));
     assert!(v.review_pill_context_menu());
     assert!(v.review_action(Part::Show(1)));
-    assert!(
-        matches!(v.take_queue_request(),Some(QueueRequest::Open{routine:Some(r),direct:true}) if r==id)
-    );
-    pill.count = 1;
-    v.set_queue_pill(Some(pill));
-    assert!(v.pill_request());
+    assert!(v.take_queue_request().is_none());
+    assert!(v.review.open && !v.review.menu);
     assert!(matches!(
-        v.take_queue_request(),
-        Some(QueueRequest::Open {
-            routine: None,
-            direct: true
-        })
+        commands.try_recv().unwrap(),
+        Command::RoutineReview { command: wire::Command::Reviews {routine:Some(r), ..}, ..} if r==id
     ));
     v.set_queue_pill(Some(QueuePill::default()));
     assert!(v.review_label().is_none());
     assert!(!v.review_pill_context_menu());
-    assert!(v.review.pending.is_none());
+}
+
+#[test]
+fn main_pill_opens_the_original_card_on_the_composer_for_one_or_many_results() {
+    for count in [1, 6] {
+        let (mut v, commands, _) = surface();
+        let (bot, thread, _) = v.review_subject().unwrap();
+        v.review.pending = None;
+        v.set_queue_pill(Some(QueuePill {
+            count,
+            results: count,
+            ..Default::default()
+        }));
+        assert!(v.pill_request());
+        assert!(v.take_queue_request().is_none());
+        assert!(v.review.open && v.focus == Focus::Composer);
+        let Command::RoutineReview {
+            request,
+            command: wire::Command::Reviews { routine: None, .. },
+            ..
+        } = commands.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        let result = item();
+        assert!(v.review_response(
+            thread,
+            request,
+            Ok(wire::Response::Reviews {
+                page: wire::ReviewPage {
+                    bot: bot.as_uuid(),
+                    count,
+                    items: vec![result.clone()],
+                    next: None,
+                    routines: vec![]
+                }
+            })
+        ));
+        let Command::RoutineReview {
+            request,
+            command: wire::Command::Review { occurrence, .. },
+            ..
+        } = commands.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(occurrence, result.occurrence);
+        assert!(v.review_response(
+            thread,
+            request,
+            Ok(wire::Response::Review {
+                detail: wire::ReviewDetail {
+                    bot: bot.as_uuid(),
+                    item: result,
+                    text: "Result".into(),
+                    offset: 0,
+                    next: None,
+                    run: None,
+                    replied: None
+                }
+            })
+        ));
+        assert_eq!(
+            v.attached_review().unwrap().detail.item.occurrence,
+            occurrence
+        );
+        assert!(v.pill_request());
+        assert!(!v.review.open);
+    }
 }
 
 fn item() -> wire::ReviewItem {

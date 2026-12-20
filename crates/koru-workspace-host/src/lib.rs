@@ -216,6 +216,15 @@ pub struct SaveDocumentImage {
     pub title: String,
 }
 pub use settings::FloatingWindow;
+/// Logical default and minimum used for the chat and its bubble menu anchor.
+pub const FLOATING_CHAT_SIZE: ((f32, f32), (f32, f32)) = ((400., 614.), (320., 360.));
+
+/// The source window can ask to close once the destination accepts this
+/// particular request. Other requests queued by the same window stay independent.
+pub struct ContainerRequest {
+    pub payload: Box<dyn std::any::Any>,
+    pub close_on_success: bool,
+}
 
 /// The shared workspace icon and the window anchored to it. The native
 /// host is responsible for placement and focus, not the content inside.
@@ -1169,10 +1178,15 @@ pub trait View {
         None
     }
 
+    /// A live standalone Chats window takes the place of its workspace rail entry.
+    fn sync_standalone_chats(&mut self, _open: bool) -> bool {
+        false
+    }
+
     /// A request a peer window cannot serve itself. The shell supplies a
     /// visible container, reopening the primary if necessary. Only the
     /// application interprets the payload and validates its source scope.
-    fn take_container_request(&mut self) -> Option<Box<dyn std::any::Any>> {
+    fn take_container_request(&mut self) -> Option<ContainerRequest> {
         None
     }
     fn serve_container_request(&mut self, _request: Box<dyn std::any::Any>) -> bool {
@@ -4263,6 +4277,11 @@ pub trait Host {
     /// This is the same rule the tray's *Restore* path already follows. The
     /// listener only sets a flag and wakes; the shell does the showing.
     fn take_activation_focus(&self) -> bool {
+        false
+    }
+
+    /// A request from the standalone Bots taskbar menu.
+    fn take_floating_chat_activation(&self) -> bool {
         false
     }
 

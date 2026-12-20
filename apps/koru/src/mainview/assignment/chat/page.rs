@@ -238,6 +238,7 @@ fn header(summary: &ReferenceSummary, bot: &RosterBot, lang: Lang) -> Header {
         title: summary.title.clone(),
         bot: name.to_owned(),
         avatar: member.and_then(|p| p.avatar).unwrap_or(bot.avatar),
+        room_avatar: None,
         status: format!("{name} · {status}"),
         ink: if summary.status == ReferenceStatus::NeedsYou {
             Ink::Accent
@@ -752,9 +753,13 @@ impl MainView {
             p.error = Some(Key::AssignUnavailable);
             return true;
         }
+        let in_tab = p.workspace_owned && p.rooms.room.is_some();
         if self.panes.iter_groups().any(|(_,g)|matches!(&g.active_tab().view,TabView::Bot(v) if v.chat_id()==thread && v.bot()==Some(bot.id))){
             self.finish_page_chat(false,false);
             self.open_bot_conversation(bot,thread);
+            if find && let TabView::Bot(view) = self.active_view() {
+                view.find_in_chat();
+            }
             return true;
         }
         let owned = OwnedConversation {
@@ -772,6 +777,13 @@ impl MainView {
         chat.activate();
         if find {
             chat.open_find();
+        }
+        if in_tab {
+            // Use the same editor transfer as Open in main window. A parked
+            // draft or a background tab already owns this room's composer.
+            self.finish_page_chat(false, false);
+            self.return_assignment_chat(thread, chat, borrowed, bot, true);
+            return true;
         }
         let mut view = Box::new(SmallChatView::new(
             header(&data.summary, &bot, crate::format::lang()),
@@ -895,7 +907,10 @@ impl MainView {
                         OpenWhere::NewTab,
                     );
                 }
-                Request::Header(Control::Float) | Request::Queue(_) => {}
+                Request::Header(
+                    Control::Float | Control::Threads | Control::Context | Control::Pin,
+                )
+                | Request::Queue(_) => {}
             }
         }
         changed

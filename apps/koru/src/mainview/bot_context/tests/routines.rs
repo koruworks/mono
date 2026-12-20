@@ -557,6 +557,42 @@ fn routine_context_ambiguous_failure_clears_prior_content() {
 }
 
 #[test]
+fn routine_failure_explains_the_cause_and_keeps_the_run_navigable() {
+    let (mut v, _w) = on_document();
+    let bot = bot();
+    let p = page(&bot);
+    let id = p.items[0].schedule_id;
+    let key = occurrence_key(chat(&p).as_uuid());
+    let (commands, tx) = setup(&mut v, &bot, p);
+    select_detail(&mut v, &commands, &tx, &bot, id);
+    for (code, explanation) in [
+        ("provider", "Koru couldn’t finish setup with the provider."),
+        ("provider_timeout", "The agent did not respond in time."),
+        ("model_unavailable", "Configured model unavailable"),
+        (
+            "authentication_required",
+            "This Bot's account needs sign-in.",
+        ),
+        ("run_ended", "This Bot stopped unexpectedly."),
+        ("setup", "This Bot couldn't start."),
+        (
+            "private diagnostic",
+            "No specific failure reason was provided.",
+        ),
+    ] {
+        let snapshot = held(&mut v).routines.detail.snapshot.as_mut().unwrap();
+        let run = &mut std::rc::Rc::make_mut(snapshot).occurrences[0];
+        run.state = "failed".into();
+        run.reason = Some(code.into());
+        v.sync_bot_context();
+        let labels = lines(&v);
+        assert!(labels.contains(explanation), "{labels}");
+        assert!(!labels.contains("private diagnostic"));
+        assert!(v.bot_context.action(key).is_some());
+    }
+}
+
+#[test]
 fn routine_context_transport_stale_disables_navigation_until_refresh() {
     let (mut v, _w) = on_document();
     let bot = bot();

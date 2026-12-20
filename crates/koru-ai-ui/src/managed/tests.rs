@@ -660,6 +660,51 @@ fn running_bot_thread_uses_fast_observe_polls_between_full_refreshes() {
 }
 
 #[test]
+fn the_initial_card_scan_continues_immediately_and_settles_even_if_empty() {
+    let now = Instant::now();
+    let mut initial = opened();
+    initial.snapshot.turns.clear();
+    let first = Some(Uuid::new_v4());
+    let second = Some(Uuid::new_v4());
+    initial.navigation.next = first;
+    let mut state = State::new(&mut initial, now);
+    let boot = Uuid::new_v4();
+    for (after, next) in [(first, second), (second, None)] {
+        let poll = state.poll(now).expect("continue without idle backoff");
+        assert!(poll.full);
+        assert_eq!(poll.navigation_after, after);
+        assert!(state.poll(now).is_none());
+        let changed = state.refresh(
+            Refreshed {
+                navigation: crate::managed_navigation::Page {
+                    after,
+                    next,
+                    ..Default::default()
+                },
+                snapshot: state.snapshot.clone(),
+                messages: vec![],
+                attention: Default::default(),
+                questions: vec![],
+                after: 0,
+                feed: Feed {
+                    summary_rev: 0,
+                    boot,
+                    cursor: 0,
+                    gap: false,
+                    entries: vec![],
+                },
+            },
+            now,
+        );
+        if next.is_none() {
+            assert!(changed);
+        }
+    }
+    assert!(!state.navigation.opening);
+    assert!(state.poll(now).is_none());
+}
+
+#[test]
 fn idle_polling_backs_off_to_two_seconds_and_resets_on_activity() {
     let mut now = Instant::now();
     let mut initial = opened();

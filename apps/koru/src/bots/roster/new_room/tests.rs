@@ -44,7 +44,15 @@ fn snapshot(
         snapshot: Some(Arc::new(Snapshot {
             features,
             progress: None,
-            rooms,
+            archived_rooms: rooms
+                .iter()
+                .filter(|r| r.lifecycle == "archived")
+                .cloned()
+                .collect(),
+            rooms: rooms
+                .into_iter()
+                .filter(|r| r.lifecycle == "active")
+                .collect(),
             room_replies: vec![],
             bots: choices
                 .iter()
@@ -117,7 +125,7 @@ impl BotsRoster {
         let (link, commands, _) = BotsLink::test_pair();
         let previous = self.link.replace(link);
         assert!(self.maintain_room_form());
-        let Command::CreateRoom { command, reply } = commands.try_recv().unwrap() else {
+        let Command::Room { command, reply } = commands.try_recv().unwrap() else {
             panic!("expected room creation");
         };
         let Thread::CreateRoom {
@@ -159,20 +167,93 @@ fn prepared() -> (BotsRoster, Receiver<Command>, Vec<Choice>) {
 }
 
 #[test]
+fn room_menu_tracks_revision_and_archive_source_and_only_trashes_after_confirmation() {
+    use inbox::RoomAction::*;
+    let home = WorkspaceId::new();
+    let (mut roster, commands) = roster(home);
+    let bots = choices(2);
+    let chat = ChatId::new();
+    let mut room = created_room(
+        chat,
+        home.as_uuid(),
+        "Planning".into(),
+        Some(bots[0].id),
+        &bots,
+    );
+    roster.receive_snapshot(snapshot(home, &bots, true, vec![room.clone()]));
+    assert_eq!(roster.room_actions(chat), [Archive(1), Trash(1)]);
+    assert!(!roster.change_room(chat, Trash(1)));
+    assert!(!roster.change_room(chat, Cancel));
+    assert!(commands.try_recv().is_err());
+    assert!(roster.change_room(chat, Archive(1)));
+    assert!(!roster.change_room(chat, ConfirmTrash(1)));
+    let Command::Room { command, reply } = commands.try_recv().unwrap() else {
+        panic!()
+    };
+    let Thread::ArchiveRoom {
+        id,
+        thread,
+        revision: 1,
+    } = *command
+    else {
+        panic!()
+    };
+    assert_eq!(thread, chat);
+    reply.send(Ok(chat)).unwrap();
+    assert!(roster.poll_room_change());
+    assert_eq!(roster.take_changed_room(), Some(chat));
+    room.lifecycle = "archived".into();
+    room.revision = 2;
+    room.held_by = Some(id);
+    roster.receive_snapshot(snapshot(home, &bots, true, vec![room.clone()]));
+    assert!(!roster.visible_room(chat));
+    roster.toggle_archived();
+    assert!(roster.visible_room(chat));
+    assert_eq!(roster.room_actions(chat), [Unarchive(2, id), Trash(2)]);
+    assert!(!roster.change_room(chat, ConfirmTrash(1)));
+    assert!(!roster.change_room(chat, Unarchive(2, Uuid::new_v4())));
+    assert!(roster.change_room(chat, Unarchive(2, id)));
+    let Command::Room { command, reply } = commands.try_recv().unwrap() else {
+        panic!()
+    };
+    assert!(
+        matches!(*command, Thread::RestoreRoom {thread, revision: 2, source, ..} if thread==chat && source==id)
+    );
+    reply.send(Ok(chat)).unwrap();
+    assert!(roster.poll_room_change());
+    room.lifecycle = "active".into();
+    room.held_by = None;
+    room.revision = 3;
+    roster.receive_snapshot(snapshot(home, &bots, true, vec![room]));
+    assert!(roster.change_room(chat, ConfirmTrash(3)));
+    let Command::Room { command, reply } = commands.try_recv().unwrap() else {
+        panic!()
+    };
+    assert!(matches!(*command, Thread::TrashRoom {thread, revision: 3, ..} if thread==chat));
+    reply.send(Err(Failure::Unanswered)).unwrap();
+    assert!(roster.poll_room_change());
+    assert!(roster.notice().is_some());
+    assert!(roster.visible_room(chat));
+}
+
+#[test]
 fn new_room_requires_a_current_offer_and_an_eligible_local_bot() {
     let _theme = crate::tests::lock_theme();
     let home = WorkspaceId::new();
     let (mut r, rx) = roster(home);
     let choices = choices(3);
     r.receive_snapshot(snapshot(home, &choices, false, vec![]));
-    assert!(!r.keyboard_stops().contains(&inbox::NEW_ROOM));
+    assert!(!r.offers_room());
     assert!(!r.press_key(inbox::NEW_ROOM));
     assert!(r.visible_bot(&r.bots[0]));
     r.receive_snapshot(snapshot(home, &choices, true, vec![]));
-    assert!(r.keyboard_stops().contains(&inbox::NEW_ROOM));
+    assert!(r.offers_room());
+    assert!(!r.keyboard_stops().contains(&inbox::NEW_ROOM));
     r.bots[2].home = WorkspaceId::new();
-    assert!(r.focus_chat_control(inbox::NEW_ROOM));
+    assert!(r.focus_chat_control(inbox::ADD));
     assert!(r.key(Press::Open));
+    assert!(r.take_add_menu());
+    assert!(r.press_key(inbox::NEW_ROOM));
     let f = r.room_form_mut().unwrap();
     assert_eq!(f.choices.len(), 2);
     crate::input_engine::with(|e| f.topic.borrow_mut().set_text(e, "Room"));
@@ -207,7 +288,7 @@ fn receipt_is_single_use_retry_resends_the_same_id_and_the_other_list_updates() 
         assert!(f.activate(CREATE));
         assert!(!f.activate(CREATE));
         assert!(r.maintain_room_form());
-        let Command::CreateRoom { command, reply } = rx.try_recv().unwrap() else {
+        let Command::Room { command, reply } = rx.try_recv().unwrap() else {
             panic!()
         };
         let Thread::CreateRoom {
@@ -264,7 +345,7 @@ fn refusal_preserves_the_topic_and_lead_and_switching_workspace_retires_the_repl
     for denied in [true, false] {
         assert!(r.room_form_mut().unwrap().activate(CREATE));
         r.maintain_room_form();
-        let Command::CreateRoom { command, reply } = rx.try_recv().unwrap() else {
+        let Command::Room { command, reply } = rx.try_recv().unwrap() else {
             panic!()
         };
         let Thread::CreateRoom { id, .. } = *command else {

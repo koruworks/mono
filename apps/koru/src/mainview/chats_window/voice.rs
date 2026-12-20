@@ -22,7 +22,7 @@ impl Chats {
         }
     }
     pub(super) fn recording(&self) -> bool {
-        self.voice.target.is_some()
+        self.voice.target.is_some() || self.queue.as_ref().is_some_and(|q| q.recording_reply())
     }
     pub(super) fn can_speak(&self) -> bool {
         self.focus == Focus::Chat
@@ -35,6 +35,16 @@ impl Chats {
                 .is_some_and(|v| v.conversation_visible() && v.conversation().is_some())
     }
     pub(super) fn speech(&mut self, action: &DictationAction) -> bool {
+        if self.in_queue && self.voice.target.is_none() {
+            if matches!(action, DictationAction::Begin { .. })
+                && (self.focus != Focus::Chat
+                    || self.voice.consent.is_some()
+                    || self.menu.is_some())
+            {
+                return false;
+            }
+            return self.queue.as_mut().is_some_and(|q| q.dictate_reply(action));
+        }
         if matches!(action, DictationAction::Begin { .. }) {
             if self.recording() || !self.can_speak() {
                 return false;
@@ -83,8 +93,19 @@ impl Chats {
         }
     }
     pub(super) fn voice_press(&self, x: f32, y: f32) -> Option<DictationPress> {
+        if self.in_queue
+            && self
+                .queue
+                .as_ref()
+                .is_some_and(|q| q.reply_mic_hit(x - self.body.x, y - self.body.y))
+        {
+            return Some(DictationPress::Stop);
+        }
         let (id, _) = self.voice.target?;
-        if self.roster.room_form().is_some() || self.active != Some(id) || !self.body.contains(x, y)
+        if self.creation.visible()
+            || self.roster.room_form().is_some()
+            || self.active != Some(id)
+            || !self.body.contains(x, y)
         {
             return None;
         }

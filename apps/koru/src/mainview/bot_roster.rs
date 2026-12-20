@@ -2,8 +2,73 @@
 
 //! Navigator actions use the same settings and archive confirmation as a Bot tab.
 use super::*;
+use crate::bots::roster::inbox;
 use koru_ai_core::bots::BotId;
 use koru_chats_ui::inbox::ChatCommand;
+
+pub(super) fn room_menu_items(
+    roster: &crate::bots::roster::BotsRoster,
+    chat: koru_ai_core::ChatId,
+    detached: bool,
+) -> Vec<MenuAction> {
+    let mut items = Vec::new();
+    if roster
+        .listed_room(chat)
+        .is_some_and(|r| r.lifecycle == "active")
+    {
+        items.push(MenuAction::Inbox(ChatCommand::Find));
+    }
+    if detached {
+        items.push(MenuAction::Inbox(ChatCommand::OpenMain));
+    }
+    if roster.can_float_room(chat) {
+        items.push(MenuAction::FloatChat(koru_i18n::Key::SmallChatFloat));
+    }
+    let actions = roster.room_actions(chat);
+    if !actions.is_empty() && !items.is_empty() {
+        items.push(MenuAction::Divider);
+    }
+    items.extend(actions.into_iter().map(MenuAction::Room));
+    items
+}
+
+pub(super) fn confirm_room_trash(revision: u64) -> Vec<MenuAction> {
+    vec![
+        MenuAction::Room(inbox::RoomAction::Cancel),
+        MenuAction::Room(inbox::RoomAction::ConfirmTrash(revision)),
+    ]
+}
+
+/// The full thread list already has a + and names the bot in its bubble action.
+pub(super) fn bot_menu_items(
+    roster: &mut crate::bots::roster::BotsRoster,
+    bot: BotId,
+) -> Vec<MenuAction> {
+    let Some(row) = roster.menu_row(bot) else {
+        return vec![];
+    };
+    let mut items = context_menu::bot_action_items(row.archived, row.paused);
+    if roster.thread_options(bot).is_some() {
+        if let Some(key) = roster.bubble_menu_key(bot) {
+            items.splice(0..0, [MenuAction::ShowBotBubble(key), MenuAction::Divider]);
+        }
+    } else if !row.archived {
+        items.splice(0..0, [MenuAction::BotNewConversation, MenuAction::Divider]);
+        if let Some(word @ koru_i18n::Key::SmallChatFloat) = roster.float_action(bot) {
+            items.insert(1, MenuAction::FloatChat(word));
+        }
+    }
+    items
+}
+
+pub(super) fn chat_create_items(room: bool) -> Vec<MenuAction> {
+    use koru_i18n::Key;
+    let mut items = vec![MenuAction::ChatList(Key::BotsNewBot)];
+    if room {
+        items.push(MenuAction::ChatList(Key::RoomNew));
+    }
+    items
+}
 
 pub(crate) fn bot_workspace_names(
     profile: koru_core::ProfileId,
@@ -23,13 +88,23 @@ impl MainView {
         self.explore.bots().global_home(id)
     }
     pub(super) fn open_inbox_menu(&mut self, subject: MenuSubject, at: (f32, f32)) -> bool {
+        if let MenuSubject::RoomChat { chat, visit: None } = &subject {
+            let items = room_menu_items(self.explore.bots(), *chat, false);
+            return !items.is_empty() && self.open_subject_menu(subject, items, at);
+        }
         let mut items: Vec<_> = ChatCommand::menu(false)
             .iter()
             .copied()
             .map(MenuAction::Inbox)
             .collect();
+        if let MenuSubject::RoomChat { chat, .. } = &subject
+            && self.explore.bots().can_float_room(*chat)
+        {
+            items.push(MenuAction::FloatChat(koru_i18n::Key::SmallChatFloat));
+        }
         if let MenuSubject::BotChat { bot, .. } = &subject
-            && let Some(word) = self.explore.bots().float_action(*bot)
+            && let Some(word @ koru_i18n::Key::SmallChatFloat) =
+                self.explore.bots().float_action(*bot)
         {
             items.push(MenuAction::FloatChat(word));
         }
@@ -56,6 +131,25 @@ impl MainView {
         bot: Option<BotId>,
         action: MenuAction,
     ) -> bool {
+        if let (None, MenuAction::ChatUnread { unread, .. }) = (bot, action) {
+            return self.explore.bots_mut().set_unread_filter(unread);
+        }
+        if let (None, MenuAction::ChatList(word)) = (bot, action) {
+            use koru_i18n::Key;
+            return match word {
+                Key::BotsNewBot => self.open_new_bot_dialog(),
+                Key::RoomNew => self.explore.bots_mut().press_key(inbox::NEW_ROOM),
+                Key::InboxSearch => self.explore.bots_mut().press_key(inbox::SEARCH),
+                _ => false,
+            };
+        }
+        if let (Some(id), MenuAction::ShowBotBubble(key)) = (bot, action) {
+            return self.explore.bots().can_show_bubble(id, key)
+                && self
+                    .explore
+                    .bots_mut()
+                    .request_float(id, koru_i18n::Key::SmallChatFloat, None);
+        }
         if let Some(id) = bot
             && let MenuAction::FloatChat(word) = action
         {
@@ -208,20 +302,27 @@ impl MainView {
         {
             changed |= self.open_inbox_menu(MenuSubject::RoomChat { chat, visit: None }, at);
         }
+        if self.explore.bots_mut().take_filter_menu() {
+            changed |= self.open_subject_menu_hung(
+                MenuSubject::BotRoster { bot: None },
+                vec![MenuAction::ChatStatus(self.explore.bots().only_unread())],
+                self.explore
+                    .chat_header_anchor(self.explore_area(), inbox::FILTER),
+                MenuAnchor::Cursor,
+            );
+        }
+        if self.explore.bots_mut().take_add_menu() {
+            changed |= self.open_subject_menu_hung(
+                MenuSubject::BotRoster { bot: None },
+                chat_create_items(self.explore.bots().offers_room()),
+                self.explore
+                    .chat_header_anchor(self.explore_area(), inbox::ADD),
+                MenuAnchor::Cursor,
+            );
+        }
         if let Some((bot, at)) = self.explore.bots_mut().take_menu() {
             let items = if let Some(bot) = bot {
-                let row = self.explore.bots().menu_row(bot);
-                let archived = row.as_ref().is_some_and(|row| row.archived);
-                let paused = row.is_some_and(|row| row.paused);
-                let mut items = context_menu::bot_action_items(archived, paused);
-                if !archived {
-                    items.insert(0, MenuAction::Divider);
-                    items.insert(0, MenuAction::Inbox(ChatCommand::Find));
-                    if let Some(word) = self.explore.bots().float_action(bot) {
-                        items.insert(1, MenuAction::FloatChat(word));
-                    }
-                }
-                items
+                bot_menu_items(self.explore.bots_mut(), bot)
             } else {
                 let roster = self.explore.bots();
                 let mut items = context_menu::bots_menu_items(
@@ -229,8 +330,14 @@ impl MainView {
                     roster.team().control().map(|control| control.words),
                 );
                 items.splice(0..1, self.window_commands());
+                if roster.has_chat_header() {
+                    items.insert(0, MenuAction::ChatList(koru_i18n::Key::InboxSearch));
+                }
                 items
             };
+            if items.is_empty() {
+                return changed;
+            }
             let at = at.unwrap_or_else(|| self.explore.bots_menu_anchor(self.explore_area(), bot));
             changed |= self.open_subject_menu_hung(
                 MenuSubject::BotRoster { bot },

@@ -199,7 +199,6 @@ pub(super) struct Entry {
     pub when: String,
 }
 
-#[derive(Clone)]
 pub(super) struct Group {
     pub id: Uuid,
     pub bot: koru_ai_core::bots::BotId,
@@ -209,6 +208,76 @@ pub(super) struct Group {
     pub visible_limit: usize,
     pub filter: GroupFilter,
     pub lang: koru_i18n::Lang,
+    // This group belongs to one navigation layout. Resizing, changing
+    // faces, refreshing the data or toggling the drawer replaces the row.
+    pub(super) layout: std::cell::OnceCell<GroupLayout>,
+}
+
+/// Keep the tree and targets in row-local coordinates so even scrolling
+/// needs only a translation. Only interaction and theme vary between paints.
+pub(super) struct GroupLayout {
+    tree: koru_draw::el::El,
+    area: Rect,
+    hits: Vec<koru_draw::el::HitRegion>,
+    frame: std::cell::RefCell<Frame>,
+}
+
+impl GroupLayout {
+    pub(super) fn measure(tree: koru_draw::el::El, width: f32) -> Self {
+        let tree = koru_draw::el::col("Bot thread slot").child(tree);
+        let probe = Rect::new(0., 0., width, f32::from(u16::MAX));
+        let area = questions::elements::layout(&tree, probe, FrameCx::root())
+            .rect_of("Bot message thread")
+            .expect("thread row exists");
+        let frame = questions::elements::layout(&tree, area, FrameCx::root());
+        Self {
+            hits: frame.hits(),
+            tree,
+            area,
+            frame: std::cell::RefCell::new(frame),
+        }
+    }
+
+    pub(super) fn height(&self) -> f32 {
+        self.area.h
+    }
+
+    pub(super) fn hit(&self, rect: Rect, (x, y): (f32, f32)) -> Option<Key> {
+        // Match Frame::hit_at's half-open bounds at adjoining targets.
+        let (x, y) = (x - rect.x, y - rect.y);
+        self.hits
+            .iter()
+            .rev()
+            .find(|hit| {
+                let r = hit.region;
+                x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+            })
+            .map(|hit| hit.key)
+    }
+
+    pub(super) fn paint(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        rect: Rect,
+        pointer: Option<(f32, f32)>,
+        focused: Option<Key>,
+    ) {
+        let cx = FrameCx::root().with_interaction(koru_draw::el::Interaction {
+            hot: pointer.and_then(|p| self.hit(rect, p)),
+            pressed: None,
+            focused,
+        });
+        let mut frame = self.frame.borrow_mut();
+        if frame.cx.interaction != cx.interaction || !std::ptr::eq(frame.cx.palette(), cx.palette())
+        {
+            *frame = questions::elements::layout(&self.tree, self.area, cx);
+        }
+        let at = root * Affine::translate((rect.x as f64, rect.y as f64));
+        frame.paint(&self.tree, canvas, at, engine);
+        paint_group_border(&frame, canvas, at);
+    }
 }
 
 impl Group {
@@ -604,18 +673,18 @@ fn target(card: &wire::Card) -> Option<ReferenceTarget> {
 pub(crate) fn read(
     cards: &[wire::Card],
     previous: Option<Stamp>,
-    stamp: Stamp,
+    stamp: Option<Stamp>,
     mut fetch: impl FnMut(Vec<ReferenceTarget>) -> Option<Vec<ReferenceSummary>>,
 ) -> Batch {
-    if previous == Some(stamp) {
+    if stamp.is_some() && previous == stamp {
         return Batch {
-            stamp: Some(stamp),
+            stamp,
             unchanged: true,
             ..Default::default()
         };
     }
     let mut result = Batch {
-        stamp: Some(stamp),
+        stamp,
         ..Default::default()
     };
     for page in cards.chunks(MAX_REFERENCE_TARGETS) {
@@ -812,6 +881,7 @@ pub(super) fn collapse_entries(
             visible_limit: state.map_or(INITIAL_VISIBLE, |s| s.visible_limit),
             filter: state.map_or(GroupFilter::All, |s| s.filter),
             lang,
+            layout: Default::default(),
         };
         group.filter = group.active_filter();
         let (lead, detail) = group.collapsed_copy();
@@ -828,7 +898,7 @@ pub(super) fn collapse_entries(
             targets: Vec::new(),
             replies: Vec::new(),
             routine: false,
-            timeline_group: Some(group),
+            timeline_group: Some(std::rc::Rc::new(group)),
             stalled: None,
             tile: None,
             handoff: None,

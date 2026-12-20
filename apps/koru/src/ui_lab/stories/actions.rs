@@ -425,9 +425,18 @@ impl Widget for BubbleStory {
                 5 | 6 => Some("3".into()),
                 _ => None,
             },
-            face: (state == 5 || state == 6).then(|| (3, text(Key::BotsTitle).to_string())),
+            faces: if matches!(state, 3 | 5 | 6) {
+                [(3, text(Key::BotsTitle).to_string())].into()
+            } else {
+                Default::default()
+            },
+            room: None,
             read_only_badge: state == 5,
-            working: state == 3,
+            pose: if state == 3 {
+                koru_draw::face::FacePose::at(480, 3)
+            } else {
+                Default::default()
+            },
             unread: state == 1,
             stale: state == 4,
             hover: pointed.hovered == Some(0) || pointed.focused == Some(0),
@@ -488,6 +497,7 @@ impl SmallChatStory {
             title: story.text(Control::Label).to_owned(),
             bot: text(Key::BotsTitle).into(),
             avatar: 1,
+            room_avatar: None,
             status: text(Key::AssignmentNeedsYou).into(),
             ink: theme::Ink::Secondary,
         };

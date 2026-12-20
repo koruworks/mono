@@ -17,6 +17,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-ai-ui/src/agents.rs"),
     ),
     (
+        "crates/koru-ai-ui/src/allowance_banner.rs",
+        include_str!("../../../../../../../crates/koru-ai-ui/src/allowance_banner.rs"),
+    ),
+    (
         "crates/koru-ai-ui/src/approval_modes.rs",
         include_str!("../../../../../../../crates/koru-ai-ui/src/approval_modes.rs"),
     ),
@@ -1706,12 +1710,7 @@ pub(super) const CRATES: &[Crate] = &[
                     "C-AI-PROVIDER-SETUP",
                 ]),
             ),
-            (
-                "allowance_banner",
-                Module::Excluded(
-                    "Bots branch: composer-docked out-of-allowance banner for account switching and missed-routine reruns; UI Lab record pending",
-                ),
-            ),
+            ("allowance_banner", Module::Records(&["C-AI-CHAT-SURFACE"])),
             (
                 "approval_modes",
                 Module::Records(&["C-AI-CHAT-SURFACE", "H-AI-AGENT-PROVIDERS"]),

@@ -202,6 +202,7 @@ impl Reader for Service {
                 items: vec![],
                 next: None,
             }),
+            archived_rooms: vec![],
             room_replies: vec![],
             rooms: self.room.clone().into_iter().collect(),
             features: clock.features,
@@ -417,6 +418,12 @@ fn woke(listener: &Listener) -> bool {
 fn a_room_without_activity_appears_on_both_open_lists_and_a_downgrade_retires_creation() {
     use koru_ai_core::bots::references::{ReferenceParticipant, RoomInfo, RoomThread};
     let mut f = Fixture::new(0);
+    f.service.bots.push(crate::bots::tests::bot(
+        BotId::from_uuid(B.unwrap()),
+        f.scope.workspace,
+        "Beacon",
+        false,
+    ));
     f.service.clock.features.create_room = true;
     let a = f.list();
     let b = f.list();
@@ -461,6 +468,7 @@ fn a_room_without_activity_appears_on_both_open_lists_and_a_downgrade_retires_cr
     assert!(Arc::ptr_eq(&snapshot, &b.take().unwrap().snapshot.unwrap()));
     assert_eq!(snapshot.rooms[0].thread, thread);
     assert!(snapshot.activity.rooms.is_empty() && snapshot.activity.entries.is_empty());
+    Bubble::check_room_menu_fixture(f.scope, snapshot, thread);
     f.step();
     assert_eq!(f.service.summaries.len(), 2);
     f.service.clock.features.create_room = false;
@@ -1014,7 +1022,7 @@ fn cost_of_4097_marks_in_three_groups() {
 }
 
 #[test]
-fn room_directory_drops_archives_and_rejects_stale_partial_or_foreign_pages() {
+fn room_directory_keeps_archives_excludes_trash_and_rejects_stale_partial_or_foreign_pages() {
     use koru_ai_core::bots::references::{RoomInfo, RoomThread};
     let workspace = Uuid::new_v4();
     let room = |id, lifecycle: &str| RoomThread {
@@ -1057,8 +1065,8 @@ fn room_directory_drops_archives_and_rejects_stale_partial_or_foreign_pages() {
         })
     };
     assert_eq!(
-        read(Ok((vec![second.clone()], None))),
-        Ok(vec![active.clone(), second.clone()])
+        read(Ok((vec![second.clone(), room(4, "trashed")], None))),
+        Ok(vec![active.clone(), archived.clone(), second.clone()])
     );
     assert_eq!(read(Err(Problem::Offline)), Err(Problem::Offline));
     assert_eq!(read(Err(Problem::Update)), Err(Problem::Update));
@@ -1515,6 +1523,13 @@ fn personal_late_pause_moves_between_two_leads_and_no_lead_without_a_second_wake
     for v in &mut icons {
         v.collect_fixture(false, false);
     }
+}
+
+#[test]
+fn bubble_directory_targets_a_bot_without_changing_its_avatar() {
+    let mut f = Fixture::new(0);
+    let mut icons = f.icons(2);
+    icons[0].check_bot_menu_fixture(Uuid::from_u128(2));
 }
 
 #[test]

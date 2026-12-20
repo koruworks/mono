@@ -282,6 +282,48 @@ pub(crate) struct WordsLayout {
     pub height: f32,
 }
 
+/// The same formatted result as the chat card, for the Inbox reader.
+/// Keep the last layout across repaints and scrolling. The Inbox does
+/// not have a conversation's image loader or text selection.
+#[derive(Default)]
+pub struct ReviewBody(Option<WordsLayout>);
+
+impl ReviewBody {
+    pub fn run_facts(
+        lang: koru_i18n::Lang,
+        report: &koru_ai_core::bots::routines::RoutineRunReport,
+    ) -> String {
+        super::run_details::facts(lang, report)
+    }
+
+    pub fn element(
+        &mut self,
+        engine: &mut TextEngine,
+        source: &str,
+        width: f32,
+    ) -> koru_draw::el::El {
+        let width = width.max(1.);
+        if self
+            .0
+            .as_ref()
+            .is_none_or(|w| w.source != source || (w.width - width).abs() >= 0.5)
+        {
+            self.0 = Some(WordsLayout::new(engine, source, width, None));
+        }
+        let words = self.0.as_ref().unwrap();
+        super::controls::body(
+            words.blocks.clone(),
+            words.height,
+            None,
+            Default::default(),
+            false,
+            Default::default(),
+            false,
+            None,
+        )
+    }
+}
+
 impl WordsLayout {
     fn new(
         engine: &mut TextEngine,

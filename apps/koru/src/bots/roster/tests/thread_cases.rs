@@ -179,13 +179,24 @@ fn find_an_assignment_outside_the_three_run_its_menu_and_follow_a_second_window(
         r.sync_threads(v);
         v.listed_for_test(ranked_page(&b, stamp, &ids, assignment));
         r.sync_threads(v);
+        assert!(controls(r, lane::ROW).is_empty());
+        assert!(controls(r, "thread-all").is_empty());
+        let pick = r.thread_picker(b.id, b.main_chat)[0];
+        assert!(r.choose_thread(pick));
+        assert_eq!(r.sync_threads(v).1, Some(lane::Request::Open(ids[1])));
+        assert!(controls(r, lane::ROW).is_empty());
+        activate(r, "thread-toggle");
         let old = controls(r, lane::ROW);
-        assert_eq!(old.len(), 4);
-        assert_eq!(r.progress_label().as_deref(), Some("3 in progress"));
+        assert_eq!(old.len(), 3);
+        activate(r, "thread-toggle");
+        assert!(controls(r, lane::ROW).is_empty());
+        activate(r, "thread-toggle");
+        assert_eq!(controls(r, lane::ROW), old);
+        assert_eq!(r.queue_activity(), "3 running");
         let frame = frame_of(r);
         assert!(frame.diagnostics.is_empty(), "{:?}", frame.diagnostics);
         assert!(
-            matches!(frame.node(control(r,"thread-all")).unwrap().label.as_ref(),Some(Name::Text(label)) if label=="All 5 threads")
+            matches!(frame.node(control(r,"thread-all")).unwrap().label.as_ref(),Some(Name::Text(label)) if label=="Show all 4")
         );
         activate(r, "thread-all");
         assert_eq!(r.focus(), Some(control(r, lane::SEARCH)));
@@ -282,6 +293,103 @@ fn find_an_assignment_outside_the_three_run_its_menu_and_follow_a_second_window(
 }
 
 #[test]
+fn queue_activity_keeps_a_second_line_in_all_four_states() {
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let b = bot(BotId::mint(), home, "Scout", false);
+    let other = bot(BotId::mint(), home, "Growth", false);
+    let (mut r, _) = host(&b, &other);
+    for (waiting, running, label) in [
+        (0, 0, "All done"),
+        (6, 0, "6 needs you"),
+        (0, 3, "3 running"),
+        (6, 3, "6 needs you · 3 running"),
+    ] {
+        access(&mut r, 1, running);
+        std::sync::Arc::get_mut(r.snapshot.as_mut().unwrap())
+            .unwrap()
+            .waiting
+            .as_mut()
+            .unwrap()
+            .total
+            .to_answer = waiting;
+        assert_eq!(r.queue_activity(), label);
+        let frame = frame_of(&r);
+        assert!(frame.rect_of("Thread activity").is_some());
+        assert!(frame.rect_of("Waiting cards").is_none());
+    }
+}
+
+#[test]
+fn row_controls_follow_hover_and_double_click_toggles_inline_threads() {
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let b = bot(BotId::mint(), home, "Scout", false);
+    let other = bot(BotId::mint(), home, "Growth", false);
+    let (mut r, mut view) = host(&b, &other);
+    r.thread_fixture(&mut view, &b, ChatId::new());
+    let toggle = control(&r, "thread-toggle");
+    let new = control(&r, "thread-new");
+    let initial = frame_of(&r);
+    assert!(!initial.contains(toggle) && !initial.contains(new));
+    let (x, y) = initial.node(row_key(b.id)).unwrap().rect.centre();
+    r.mouse_move(area(), top(), x, y);
+    for key in [toggle, new] {
+        let (cx, cy) = frame_of(&r).node(key).unwrap().rect.centre();
+        r.mouse_move(area(), top(), cx, cy);
+        assert_eq!(frame_of(&r).hit_at(cx, cy), Some(key));
+    }
+    r.clear_hover();
+    assert!(!frame_of(&r).contains(toggle));
+    for expected in [1, 0] {
+        r.mouse_move(area(), top(), x, y);
+        assert!(r.mouse_down(area(), top(), x, y));
+        assert!(r.double_click_bot(area(), top(), x, y));
+        r.mouse_up();
+        assert!(r.take_wants_open().is_none());
+        assert_eq!(controls(&r, lane::ROW).len(), expected);
+    }
+
+    // The chevron on a different Bot must survive the switch to its tab.
+    let (x, y) = frame_of(&r).node(row_key(other.id)).unwrap().rect.centre();
+    r.mouse_move(area(), top(), x, y);
+    let key = Key::model(other.id.as_uuid().as_u128(), "bot-expand-threads");
+    let (x, y) = frame_of(&r).node(key).unwrap().rect.centre();
+    r.mouse_move(area(), top(), x, y);
+    assert!(r.mouse_down(area(), top(), x, y));
+    let target = r.take_wants_open().unwrap();
+    assert_eq!(target.id, other.id);
+    let mut next = BotView::opened(&target);
+    r.thread_fixture(&mut next, &other, ChatId::new());
+    assert_eq!(controls(&r, lane::ROW).len(), 1);
+}
+
+#[test]
+fn main_conversation_stays_on_the_bot_row_even_with_a_custom_title() {
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let b = bot(BotId::mint(), home, "Scout", false);
+    let other = bot(BotId::mint(), home, "Growth", false);
+    let (mut roster, mut view) = host(&b, &other);
+    let stamp = access(&mut roster, 1, 0);
+    roster.sync_threads(&mut view);
+    let mut page = ranked_page(&b, stamp, &[b.main_chat], ChatId::new());
+    page.chats[0].chat.title = "A custom main chat".to_owned();
+    view.listed_for_test(page);
+    roster.sync_threads(&mut view);
+    activate(&mut roster, "thread-toggle");
+    assert!(controls(&roster, lane::ROW).is_empty());
+    assert!(
+        roster
+            .thread_picker(b.id, b.main_chat)
+            .iter()
+            .all(|pick| pick.selected.is_none())
+    );
+    activate(&mut roster, "thread-all");
+    assert!(controls(&roster, lane::ROW).is_empty());
+}
+
+#[test]
 fn old_service_gets_legacy_order_without_the_search_filters_or_state() {
     let _theme = crate::tests::lock_theme();
     let home = WorkspaceId::new();
@@ -298,27 +406,30 @@ fn old_service_gets_legacy_order_without_the_search_filters_or_state() {
     else {
         panic!("legacy shape")
     };
+    let additional = ChatId::new();
     let data = page(
         b.id,
         &[
             (b.main_chat, BotChatPurpose::Main),
-            (ChatId::new(), BotChatPurpose::Additional),
+            (additional, BotChatPurpose::Additional),
         ],
         true,
     );
     v.thread_list().answer(seq, b.id, Ok(data));
     r.sync_threads(&mut v);
+    activate(&mut r, "thread-toggle");
     activate(&mut r, "thread-all");
     let frame = frame_of(&r);
     assert!(controls(&r, lane::SEARCH).is_empty() && controls(&r, "thread-assigned").is_empty());
+    assert_eq!(controls(&r, lane::ROW).len(), 1);
     let first = controls(&r, lane::ROW)[0];
     assert!(
-        matches!(frame.node(first).unwrap().label.as_ref(),Some(Name::Text(label)) if label.contains("Conversation 0"))
+        matches!(frame.node(first).unwrap().label.as_ref(),Some(Name::Text(label)) if label.contains("Conversation 1"))
     );
     assert!(r.press_key(first));
     assert_eq!(
         r.sync_threads(&mut v).1,
-        Some(lane::Request::Open(b.main_chat))
+        Some(lane::Request::Open(additional))
     );
     assert!(frame.node(control(&r, "thread-more")).is_some());
     assert!(r.search_key(

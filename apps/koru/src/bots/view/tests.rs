@@ -170,7 +170,7 @@ impl Fixture {
                 | Command::ReadLibrary { .. }
                 | Command::Artifacts { .. } => continue,
                 Command::List { .. }
-                | Command::CreateRoom { .. }
+                | Command::Room { .. }
                 | Command::Seen { .. }
                 | Command::CreateRoutine { .. }
                 | Command::RoutineStartup { .. }
@@ -2121,6 +2121,7 @@ fn only_live_scope_offers_can_change_access_and_late_replies_never_revert_anothe
                 progress: None,
                 waiting: None,
                 rooms: vec![],
+                archived_rooms: vec![],
                 room_replies: vec![],
                 creations: crate::bots::link::Listing::all(vec![]),
                 activity: BotActivityPage {

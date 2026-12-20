@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Window chrome, hit testing and keyboard ownership. The three child
 //! surfaces share their existing drawing, focus stops and input handlers.
+use super::super::panes;
 use super::*;
 use koru_ai_ui::DictationPress;
 use koru_draw::{
@@ -11,7 +12,7 @@ use koru_ui::caption;
 use koru_workspace::Workspace;
 use koru_workspace_host::{
     ImeTarget, ImeTargetId, Settings,
-    accessibility::{CaptionGeometry, Occurrence, SemanticNode, ViewSlot, WindowSlot},
+    accessibility::{CaptionGeometry, ControlPart, Occurrence, SemanticNode, ViewSlot, WindowSlot},
 };
 use vello::{Scene, kurbo::Affine};
 use winit::{
@@ -22,12 +23,262 @@ use winit::{
 
 const CAPTION: theme::Metric = theme::Metric::new("CAPTION_H", theme::CAPTION_H);
 const BUTTONS: theme::Metric = theme::Metric::new("caption buttons", theme::CAPTION_BTN * 3.);
-const TITLE: el::Key = el::Key::surface("chats-window", "title");
+
+const LIST_MIN: f32 = 224.;
+const AVATAR_RAIL: f32 =
+    crate::bots::faces::RAIL_TILE.value + 2. * Space::S1.px(theme::Profile::Desktop);
+const SPLIT_AT: f32 = 600.;
+const DOCK_AT: f32 = 800.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    List,
+    Details,
+}
+
+impl Side {
+    fn on_left(self) -> bool {
+        (self == Side::List) != crate::format::lang().is_rtl()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Resize {
+    side: Side,
+    start_x: f32,
+    width: f32,
+}
+
+#[derive(Default)]
+pub(super) struct Columns {
+    list: Option<f32>,
+    details: Option<f32>,
+    drag: Option<Resize>,
+    window: std::sync::Weak<winit::window::Window>,
+    wide: bool,
+    pub(super) select_on_widen: bool,
+}
+
+// Match the desktop width at common Windows scales. Leave enough logical
+// room for the compact header and composer at high DPI or large UI zoom.
+pub(super) fn fits_columns(width: f32, scale: f32) -> bool {
+    width * scale >= SPLIT_AT && width >= LIST_MIN + 256.
+}
 
 impl Chats {
+    // Keep the same SmallChatView alive across both breakpoints, including
+    // its draft, scroll position and open context tab.
+    pub(super) fn split_chat(&self) -> bool {
+        self.compact && self.columns.wide && self.scope.is_some()
+    }
+
+    pub(super) fn expand_avatar_rail(&mut self) {
+        if self.columns.list == Some(AVATAR_RAIL) {
+            self.columns.list = None;
+        }
+    }
+
+    pub(super) fn header_height(&self, normal: theme::Metric) -> theme::Metric {
+        if self.split_chat() && self.columns.list == Some(AVATAR_RAIL) {
+            crate::bots::faces::RAIL_TILE
+        } else {
+            normal
+        }
+    }
+
+    fn docked(&self) -> bool {
+        self.section.is_some()
+            && if self.compact {
+                self.split_chat() && self.viewport.0 >= DOCK_AT
+            } else {
+                self.viewport.0 >= theme::CONTEXT_W + 760.
+            }
+    }
+
+    fn column_widths(&self) -> (f32, f32) {
+        let available = self.viewport.0 - theme::CONTENT_MIN_W;
+        let reserve = if self.docked() { theme::CONTEXT_W } else { 0. };
+        let list = self
+            .columns
+            .list
+            .unwrap_or_else(|| (self.viewport.0 * 0.26).clamp(LIST_MIN, 328.))
+            .min((available - reserve).max(LIST_MIN));
+        let details = self
+            .columns
+            .details
+            .unwrap_or(theme::CONTEXT_W)
+            .min((available - list).max(theme::CONTEXT_W));
+        (list, details)
+    }
+
+    fn divider(&self, side: Side) -> Option<Rect> {
+        if self.compact && !self.split_chat() {
+            return None;
+        }
+        let r = match side {
+            Side::List => self.list,
+            Side::Details if self.docked() => self.panel.area,
+            Side::Details => return None,
+        };
+        let x = if side.on_left() { r.x + r.w } else { r.x };
+        // The docked panel leaves its caption clear for the window buttons.
+        // Its separator and grip still span the same height as the list.
+        let top = self.list.y;
+        Some(Rect::new(x, top, panes::DIVIDER_W, r.y + r.h - top))
+    }
+
+    fn divider_at(&self, x: f32, y: f32) -> Option<Side> {
+        if self.panel.floating || self.menu.is_some() || self.capture.is_some() {
+            return None;
+        }
+        [Side::List, Side::Details].into_iter().find(|&side| {
+            self.divider(side)
+                .is_some_and(|r| panes::divider_grip(r, panes::SplitAxis::Vertical).contains(x, y))
+        })
+    }
+
+    fn resize_column(&mut self, drag: Resize, x: f32) -> bool {
+        let delta = if drag.side.on_left() {
+            x - drag.start_x
+        } else {
+            drag.start_x - x
+        };
+        let available = self.viewport.0 - theme::CONTENT_MIN_W;
+        let (slot, current, min, max) = match drag.side {
+            Side::List => {
+                let other = if self.docked() { self.panel.area.w } else { 0. };
+                (
+                    &mut self.columns.list,
+                    self.list.w,
+                    LIST_MIN,
+                    theme::SIDEBAR_MAX_W.min(available - other),
+                )
+            }
+            Side::Details => (
+                &mut self.columns.details,
+                self.panel.area.w,
+                theme::CONTEXT_W,
+                theme::CONTEXT_MAX_W.min(available - self.list.w),
+            ),
+        };
+        let proposed = drag.width + delta;
+        let next = if drag.side == Side::List && proposed < (min + AVATAR_RAIL) / 2. {
+            AVATAR_RAIL
+        } else {
+            proposed.clamp(min, max.max(min))
+        };
+        if next == current {
+            return false;
+        }
+        *slot = Some(next);
+        self.layout();
+        true
+    }
+
+    fn draw_dividers(&self, scene: &mut Scene, root: Affine) {
+        let hot = self
+            .columns
+            .drag
+            .map(|d| d.side)
+            .or_else(|| self.divider_at(self.pointer.0, self.pointer.1));
+        for side in [Side::List, Side::Details] {
+            let Some(r) = self.divider(side) else {
+                continue;
+            };
+            let bounds = scene::rect(r.x, r.y, r.w, r.h);
+            let _scope =
+                koru_draw::inspect::scope("Chat divider", "separator", root, bounds, |_| {});
+            let color = if hot == Some(side) {
+                theme::p().accent
+            } else {
+                theme::p().panel_border
+            };
+            scene::fill(scene, root, color, &bounds);
+        }
+    }
+
+    // The native traffic lights or a right-hand list need their own lane.
+    // A temporary voice notice also owns the full caption while visible.
+    pub(super) fn shared_caption(&self) -> bool {
+        !self.compact
+            && !cfg!(target_os = "macos")
+            && !crate::format::lang().is_rtl()
+            && self.voice.notice.is_none()
+    }
+
+    // The same measured Bots heading is a drag handle in both windows.
+    // Let its buttons keep their full hit areas, including their padding.
+    fn list_header_drag_at(&self, x: f32, y: f32) -> bool {
+        self.roster
+            .with_input_frame(self.list, self.list.y, |_, frame| {
+                frame
+                    .rect_of("Chats header")
+                    .is_some_and(|r| r.contains(x, y))
+                    && frame.hit_at(x, y).is_none()
+            })
+    }
+
+    pub(super) fn caption_at(&self, x: f32, y: f32) -> bool {
+        let header = self.header();
+        if self.compact || !header.contains(x, y) || self.context_at(x, y) {
+            return false;
+        }
+        if !self.shared_caption() || caption::direct_hit(header, x, y).is_some() {
+            return true;
+        }
+        if self.panel.floating && self.panel.area.contains(x, y) {
+            return false;
+        }
+        if self.list.contains(x, y) {
+            return self.list_header_drag_at(x, y);
+        }
+        if self.room_button().is_some_and(|r| r.contains(x, y)) {
+            return false;
+        }
+        if let Some(bot) = self
+            .active
+            .and_then(|id| self.visits.get(&id))
+            .and_then(Visit::bot)
+        {
+            return bot
+                .with_frame(|_, frame| frame.hit_at(x - self.body.x, y - self.body.y).is_none());
+        }
+        true
+    }
+    pub(super) fn context_button(&self) -> Option<Rect> {
+        if self.compact {
+            return None;
+        }
+        self.visits.get(&self.active?)?.bot()?;
+        let first = caption::direct_controls(self.header())[0].rect;
+        Some(Rect::new(
+            first.x - theme::CAPTION_CONTROL_W,
+            first.y,
+            theme::CAPTION_CONTROL_W,
+            first.h,
+        ))
+    }
+    fn context_at(&self, x: f32, y: f32) -> bool {
+        self.context_button().is_some_and(|r| r.contains(x, y))
+    }
+    pub(super) fn toggle_details(&mut self) -> bool {
+        if self.active_bot().is_none() && self.section.is_none() {
+            return false;
+        }
+        self.set_section(self.section.is_none().then_some(Section::Threads));
+        self.layout();
+        true
+    }
     fn header(&self) -> Rect {
+        if self.split_chat() && self.in_queue {
+            return self
+                .chrome
+                .as_ref()
+                .and_then(|(_, f)| f.rect_of("Compact toolbar"))
+                .unwrap_or(Rect::new(0., 0., 0., 0.));
+        }
         let height = if self.compact {
-            if self.active.is_none() {
+            if !self.buttons().is_empty() {
                 compact::HEIGHT.value
             } else {
                 0.
@@ -77,39 +328,44 @@ impl Chats {
         self.layout();
     }
     fn shell(&self) -> el::El {
-        if self.compact {
+        if self.compact && !self.split_chat() {
             return self.compact_shell();
         }
         let lang = crate::format::lang();
-        let title = self.voice.notice.map_or(Words::ChatsTitle, |v| v.0);
-        let name = t(lang, title);
-        let mut header = el::row("Chats caption")
-            .h(CAPTION)
-            .pad_start(Space::S4)
-            .items_center();
-        if cfg!(target_os = "macos") {
-            header = header.child(el::row("Traffic lights").w(theme::Metric::new(
-                "traffic lights",
-                koru_window::traffic_lights::LANE_W,
-            )));
+        let shared = self.shared_caption();
+        let mut window = el::col("Chats window");
+        if !shared && !self.compact {
+            let mut header = el::row("Chats caption")
+                .h(CAPTION)
+                .pad_start(Space::S4)
+                .items_center();
+            if cfg!(target_os = "macos") {
+                header = header.child(el::row("Traffic lights").w(theme::Metric::new(
+                    "traffic lights",
+                    koru_window::traffic_lights::LANE_W,
+                )));
+            }
+            if let Some((notice, _)) = self.voice.notice {
+                header = header.child(el::text(t(lang, notice)).role(roles::ROW).truncate().fill());
+            } else {
+                header = header.child(el::spacer());
+            }
+            if self.context_button().is_some() {
+                header = header.child(el::row("Chat context control").w(theme::Metric::new(
+                    "CAPTION_CONTROL_W",
+                    theme::CAPTION_CONTROL_W,
+                )));
+            }
+            window = window.child(header.child(el::row("Window buttons").w(BUTTONS)));
         }
-        header = header
-            .child(
-                el::text(name.to_owned())
-                    .role(roles::ROW)
-                    .truncate()
-                    .fill()
-                    .id(TITLE)
-                    .semantics(el::Role::Heading)
-                    .name_text(name.to_owned()),
-            )
-            .child(el::row("Window buttons").w(BUTTONS));
-        let list = el::col("Chats list").w(theme::Metric::new(
-            "Chats width",
-            (self.viewport.0 * 0.26).clamp(224., 328.),
-        ));
+        let (list_w, details_w) = self.column_widths();
+        let list = el::col("Chats list").w(theme::Metric::new("Chats width", list_w));
         let mut body = el::col("Chat column").fill();
-        if let Some(room) = self.current_room()
+        if shared && self.active.is_none() {
+            body = body.child(el::row("Window controls").h(CAPTION));
+        }
+        if !self.compact
+            && let Some(room) = self.current_room()
             && let Some((title, members)) = self.room_label()
         {
             let label = format!("{} · {title} · {members}", t(lang, Words::QueueRoom));
@@ -135,16 +391,32 @@ impl Chats {
             body = body.child(
                 el::row("Room header")
                     .pad_x(Space::S3)
+                    .pad_end(if shared {
+                        Space::Px(BUTTONS.value)
+                    } else {
+                        Space::S3
+                    })
+                    .min_h(CAPTION)
                     .pad_y(Space::S1)
                     .items_center()
                     .gap(Space::S2)
                     .children(parts),
             );
         }
-        let body = body.child(el::col("Chats content").fill());
-        let panel = el::col("Chat details").w(theme::Metric::new("CONTEXT_W", theme::CONTEXT_W));
+        let body = if self.compact && self.in_queue {
+            self.compact_shell().fill()
+        } else {
+            body.child(el::col("Chats content").fill())
+        };
+        let mut panel = el::col("Chat details").fill();
+        if shared {
+            panel = el::col("Details column")
+                .child(el::row("Window controls").h(CAPTION))
+                .child(panel);
+        }
+        let panel = panel.w(theme::Metric::new("Chat details width", details_w));
         let mut row = el::row("Chats panes").fill();
-        let docked = self.section.is_some() && self.viewport.0 >= theme::CONTEXT_W + 760.;
+        let docked = self.docked();
         if lang.is_rtl() {
             if docked {
                 row = row.child(panel);
@@ -156,36 +428,64 @@ impl Chats {
                 row = row.child(panel);
             }
         }
-        el::col("Chats window").child(header).child(row)
+        window.child(row)
     }
 
     pub(super) fn layout(&mut self) {
+        if self
+            .columns
+            .drag
+            .is_some_and(|d| self.divider(d.side).is_none())
+        {
+            self.columns.drag = None;
+        }
+        if self.compact && !self.split_chat() && !self.on_list() && self.focus == Focus::List {
+            self.focus_on(Focus::Chat);
+        }
+        self.roster.set_compact(self.compact && !self.split_chat());
         let tree = self.shell();
         let bounds = Rect::new(0., 0., self.viewport.0, self.viewport.1);
         let focused = self
             .current_room()
             .filter(|_| self.room_chip)
             .map(|room| el::Key::model(room.thread.as_u128(), "room-chip"));
+        let filter = compact::Button::Unread;
+        let hot = self
+            .button_bounds(filter)
+            .filter(|r| r.contains(self.pointer.0, self.pointer.1));
         let frame = tree.layout(
             &mut self.engine,
             &mut self.cache,
             bounds,
             el::FrameCx::root().with_interaction(el::Interaction {
-                focused,
+                focused: focused.or_else(|| self.compact_focus.map(compact::Button::key)),
                 pressed: None,
-                hot: None,
+                hot: hot.map(|_| filter.key()),
             }),
         );
         let empty = Rect::new(0., 0., 0., 0.);
         self.list = frame.rect_of("Chats list").unwrap_or(empty);
         self.body = frame.rect_of("Chats content").unwrap_or(empty);
+        let list_header = self
+            .split_chat()
+            .then(|| self.header_height(koru_ai_ui::small_chat::HEIGHT));
+        if let Some(chat) = self.small_mut() {
+            chat.view.set_list_header(list_header);
+        }
         let body = self.body;
+        let shares = self.shared_caption() && frame.rect_of("Chat details").is_none();
+        if let Some(bot) = self.active_bot() {
+            bot.caption_buttons = shares;
+        }
         if let Some(view) = self.body_view_mut() {
             view.set_viewport(body.w, body.h);
         }
         if self.section.is_some() {
             let docked = frame.rect_of("Chat details");
             self.panel.floating = docked.is_none();
+            if docked.is_some() {
+                self.panel_entered = None;
+            }
             self.panel.area = docked.unwrap_or_else(|| {
                 let inset = theme::NAV_PAD;
                 let w = theme::CONTEXT_W.min((body.w - 2. * inset).max(0.));
@@ -194,7 +494,14 @@ impl Chats {
                 } else {
                     body.x + body.w - w - inset
                 };
-                Rect::new(x, body.y + inset, w, (body.h - 2. * inset).max(0.))
+                let y = if self.compact {
+                    body.y + self.header_height(koru_ai_ui::small_chat::HEIGHT).value + inset
+                } else if self.shared_caption() {
+                    body.y.max(CAPTION.value) + inset
+                } else {
+                    body.y + inset
+                };
+                Rect::new(x, y, w, (body.y + body.h - inset - y).max(0.))
             });
             self.sync_panel();
             if self.panel.floating {
@@ -205,6 +512,10 @@ impl Chats {
     }
 
     pub(super) fn focus_on(&mut self, focus: Focus) {
+        // An explicit visit to Inbox wins over a late default selection.
+        if focus == Focus::Chat && self.in_queue {
+            self.columns.select_on_widen = false;
+        }
         if std::mem::take(&mut self.room_chip) {
             self.layout();
         }
@@ -236,7 +547,7 @@ impl Chats {
     }
 
     fn cycle(&mut self, reverse: bool) -> bool {
-        if self.compact {
+        if self.compact && !self.split_chat() {
             self.compact_focus = if reverse {
                 self.buttons().last()
             } else {
@@ -253,12 +564,13 @@ impl Chats {
             (Focus::List, ..) | (Focus::Pane, true, _) => Focus::Chat,
             _ => Focus::List,
         };
-        if next == Focus::Chat && self.current_room().is_some() {
+        if !self.compact && next == Focus::Chat && self.current_room().is_some() {
             self.focus_chip();
             return true;
         }
         self.focus_on(next);
-        if next == Focus::Chat
+        if !self.compact
+            && next == Focus::Chat
             && let Some(view) = self.active_bot()
         {
             view.focus_header();
@@ -282,6 +594,11 @@ impl Chats {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
+        if let Some(dialog) = self.creation.dialog_mut() {
+            let outcome = dialog.key(key, text, mods);
+            self.settle_creation(outcome);
+            return true;
+        }
         if let Some(form) = self.roster.room_form_mut() {
             return form.key(&mut self.engine, key, text, mods);
         }
@@ -298,14 +615,24 @@ impl Chats {
                     let i = m.popup.hover;
                     return self.choose(i);
                 }
+                Key::Named(NamedKey::ArrowRight) => {
+                    self.open_filter_choices();
+                }
+                Key::Named(NamedKey::ArrowLeft | NamedKey::Escape) if m.parent.is_some() => {
+                    if let Some(parent) = m.parent.take() {
+                        m.popup = parent;
+                    }
+                }
                 Key::Named(NamedKey::Escape) => self.menu = None,
                 _ => {}
             }
             return true;
         }
-        if crate::mainview::keys::resolve(key, text, mods)
-            == Some(crate::mainview::keys::Chord::CloseTab)
-        {
+        let chord = crate::mainview::keys::resolve(key, text, mods);
+        if chord == Some(crate::mainview::keys::Chord::ToggleContext) && self.toggle_details() {
+            return true;
+        }
+        if chord == Some(crate::mainview::keys::Chord::CloseTab) {
             if self.compact {
                 return self.close_compact();
             }
@@ -313,6 +640,9 @@ impl Chats {
             return true;
         }
         if self.compact {
+            if self.split_chat() && matches!(key, Key::Named(NamedKey::F6)) {
+                return self.cycle(mods.shift_key());
+            }
             if self.compact_key(key, mods) {
                 return true;
             }
@@ -411,15 +741,33 @@ impl Chats {
 }
 
 impl View for Chats {
+    #[cfg(windows)]
+    fn attach_surface_host(&mut self, host: koru_workspace_host::native_surface::SurfaceHost) {
+        if self.compact {
+            self.columns.window = std::sync::Arc::downgrade(host.window());
+            self.set_viewport(self.viewport.0, self.viewport.1);
+        } else if self.taskbar.is_none() {
+            self.taskbar = crate::taskbar::bots::Identity::attach(host);
+        }
+    }
     fn window_family(&self) -> Option<&'static str> {
         (!self.compact).then_some("chats")
     }
+    #[cfg(windows)]
+    fn adopt_preferences(&mut self, settings: &Settings) {
+        if let Some(taskbar) = &mut self.taskbar {
+            let workspace = self
+                .scope
+                .map(|scope| koru_core::WorkspaceId::from_uuid(scope.workspace.as_uuid()));
+            taskbar.choose(workspace.and_then(|id| settings.floating_avatars.get(&id).copied()));
+        }
+    }
     fn companion_item(&self) -> Option<koru_workspace_host::FloatingWindow> {
-        let (scope, bot) = self.item?;
+        let (scope, id) = self.item?;
         Some(koru_workspace_host::FloatingWindow::Item {
             workspace: (!self.profile_item)
                 .then(|| koru_core::WorkspaceId::from_uuid(scope.workspace.as_uuid())),
-            id: bot.as_uuid(),
+            id,
         })
     }
     fn profile_item_home(&self, id: uuid::Uuid) -> Option<koru_core::WorkspaceId> {
@@ -469,16 +817,37 @@ impl View for Chats {
         self.refresh_small();
         true
     }
+    fn request_close(&mut self) -> bool {
+        if let Some(memory) = &self.inbox_memory {
+            let place = self
+                .scope
+                .zip(self.queue.as_deref())
+                .filter(|_| self.in_queue)
+                .map(|(scope, queue)| (scope, queue.bookmark()));
+            memory.0.set(place);
+        }
+        false
+    }
     fn floating_companion(&self) -> bool {
         self.compact
     }
     fn preferred_window_size(&self) -> Option<((f32, f32), (f32, f32))> {
         if self.compact {
-            return Some(((400., 614.), (320., 360.)));
+            return Some(koru_workspace_host::FLOATING_CHAT_SIZE);
         }
         Some(((1280., 760.), (720., 440.)))
     }
     fn take_wants_new_window(&mut self) -> Option<Box<dyn Any>> {
+        if !self.compact
+            && let Some(scope) = self.scope
+            && crate::taskbar::take_bots()
+        {
+            // The host reuses the named peer even after the main window closes.
+            return Some(Box::new(Open {
+                scope,
+                selected: None,
+            }));
+        }
         Some(Box::new(self.pop_out.take()?))
     }
     fn take_float_command(&mut self) -> Option<koru_workspace_host::FloatCommand> {
@@ -487,7 +856,7 @@ impl View for Chats {
             return Some(cmd);
         }
         let cmd = self.compact_command.take()?;
-        if let Some((home, bot)) = self.item {
+        if let Some((home, id)) = self.item {
             if self.scope != Some(home) {
                 return None;
             }
@@ -498,7 +867,7 @@ impl View for Chats {
             };
             return Some(FloatCommand::Item {
                 workspace: koru_core::WorkspaceId::from_uuid(home.workspace.as_uuid()),
-                id: bot.as_uuid(),
+                id,
                 action,
             });
         }
@@ -507,15 +876,27 @@ impl View for Chats {
     fn take_window_request(&mut self) -> Option<WindowRequest> {
         self.outgoing.take()
     }
-    fn take_container_request(&mut self) -> Option<Box<dyn Any>> {
-        Some(Box::new(self.outbox.pop_front()?))
+    fn take_container_request(&mut self) -> Option<koru_workspace_host::ContainerRequest> {
+        self.outbox.pop_front()
+    }
+    fn set_pinned(&mut self, pinned: bool) {
+        self.pinned = pinned;
+        if let Some(s) = self.small_mut() {
+            s.view.set_window_pin(pinned);
+        }
+        if self.compact {
+            self.list_tip.clear();
+            self.layout();
+        }
     }
     fn set_window_focused(&mut self, focused: bool) {
         self.focused = focused;
         if !focused {
+            self.header_press = None;
             self.list_tip.clear();
             self.menu = None;
             self.capture = None;
+            self.columns.drag = None;
         }
         self.focus_on(self.focus);
     }
@@ -524,6 +905,24 @@ impl View for Chats {
     }
     fn set_viewport(&mut self, w: f32, h: f32) {
         self.viewport = (w, h);
+        if let Some(dialog) = self.creation.dialog_mut() {
+            dialog.set_viewport(self.viewport);
+        }
+        if self.compact {
+            let scale = self
+                .columns
+                .window
+                .upgrade()
+                .map_or(1., |win| win.scale_factor() as f32);
+            let wide = fits_columns(w, scale);
+            if wide != self.columns.wide {
+                self.columns.wide = wide;
+                self.columns.select_on_widen =
+                    self.split_chat() && self.on_list() && self.item.is_none();
+                self.select_wide_chat();
+                self.fill_wide_pane();
+            }
+        }
         self.layout();
     }
     fn set_pane_context(
@@ -554,7 +953,14 @@ impl View for Chats {
             }
             return renamed;
         }
-        self.bind(next.filter(|s| self.item.is_none_or(|(home, _)| home == *s))) || renamed
+        let changed = self.bind(next.filter(|s| self.item.is_none_or(|(home, _)| home == *s)));
+        if changed || renamed {
+            self.creation.workspace_name = workspaces
+                .iter()
+                .find(|w| Some(w.id) == current && w.deleted_at.is_none())
+                .map(|w| w.name.clone());
+        }
+        changed || renamed
     }
     fn set_account_state(&mut self, state: koru_agent_wire::AccountState) -> bool {
         let changed = self.owner != state.active_scope
@@ -598,11 +1004,15 @@ impl View for Chats {
     fn window_shown(&mut self) {
         self.deadline = Some(Instant::now());
     }
+    fn animating(&self) -> bool {
+        self.panel_entered.is_some()
+    }
     fn maintenance_deadline(&self) -> Option<Instant> {
         [
             self.deadline,
             self.roster.activity_deadline(),
             self.list_tip.maintenance_deadline(),
+            self.creation.deadline(),
             self.body_view().and_then(|v| v.maintenance_deadline()),
         ]
         .into_iter()
@@ -610,6 +1020,10 @@ impl View for Chats {
         .min()
     }
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
+        #[cfg(windows)]
+        if let Some(taskbar) = &mut self.taskbar {
+            taskbar.receive_icon();
+        }
         let mut changed = self.tick(ws, now) | self.list_tip.maintain(now);
         if self.voice.notice.is_some_and(|(_, at)| at <= now) {
             self.voice.notice = None;
@@ -625,6 +1039,7 @@ impl View for Chats {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
+        self.list_tip.clear();
         let handled = self.key_in(ws, key, text, mods);
         self.requests() || handled
     }
@@ -634,6 +1049,9 @@ impl View for Chats {
         }
     }
     fn ime_target(&self) -> Option<ImeTarget> {
+        if self.creation.visible() {
+            return None;
+        }
         if let Some(form) = self.roster.room_form() {
             return form.ime_target();
         }
@@ -661,9 +1079,66 @@ impl View for Chats {
                 .body_view_mut()
                 .is_some_and(|v| v.ime(ws, target, event))
     }
+    fn navigate_history(&mut self, _: &WorkspaceDoc, delta: i32) -> bool {
+        if delta == 0
+            || !self.compact
+            || self.voice.consent.is_some()
+            || self.roster.room_form().is_some()
+        {
+            return false;
+        }
+        if delta > 0 {
+            return self.go_forward();
+        }
+        self.list_tip.clear();
+        if self.menu.take().is_some() {
+            return true;
+        }
+        if self.panel.floating {
+            if let (Some(id), Some(section)) = (self.active, self.section) {
+                self.forward_path
+                    .push(compact::Destination::Details(id, section));
+            }
+            return self.pane_action(library::Action::Escape);
+        }
+        let active = self.active;
+        if let Some(s) = self.small_mut() {
+            if s.view.showing_card() {
+                s.view.return_to_chat();
+                if let Some(id) = active {
+                    self.forward_path.push(compact::Destination::Card(id));
+                }
+                return true;
+            }
+            if s.view.surface_mut().dismiss_popovers() {
+                return true;
+            }
+        }
+        if self.in_queue {
+            return self.inbox_back();
+        }
+        if !self.on_list() {
+            return self.back_to_list();
+        }
+        let changed = self.roster.lane_expanded() && self.roster.key(roster::Press::Escape);
+        if changed {
+            if let Some(bot) = self.lane.as_ref().and_then(|l| l.bot()) {
+                self.forward_path.push(compact::Destination::Threads(bot));
+            }
+            self.layout();
+        }
+        changed
+    }
     fn mouse_down(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
+        self.panel_entered = None;
+        self.header_press = None;
         self.list_tip.clear();
         self.pointer = (x, y);
+        if let Some(dialog) = self.creation.dialog_mut() {
+            let outcome = dialog.mouse_down(x, y);
+            self.settle_creation(outcome);
+            return true;
+        }
         if let Some(form) = self.roster.room_form_mut() {
             return form.press(&mut self.engine, x, y);
         }
@@ -673,7 +1148,30 @@ impl View for Chats {
         }
         if let Some(menu) = self.menu.as_ref() {
             let i = menu.popup.item_at(self.viewport, x, y);
+            if i.is_none()
+                && menu
+                    .parent
+                    .as_ref()
+                    .is_some_and(|p| p.item_at(self.viewport, x, y).is_some())
+            {
+                return true;
+            }
             return self.choose(i);
+        }
+        if self.context_at(x, y) {
+            return self.toggle_details();
+        }
+        if let Some(side) = self.divider_at(x, y) {
+            let width = match side {
+                Side::List => self.list.w,
+                Side::Details => self.panel.area.w,
+            };
+            self.columns.drag = Some(Resize {
+                side,
+                start_x: x,
+                width,
+            });
+            return true;
         }
         if self.compact {
             self.compact_focus = None;
@@ -685,8 +1183,22 @@ impl View for Chats {
             {
                 return self.compact_action(b);
             }
-            if self.active.is_none() && self.header().contains(x, y) {
+            let list_drag = self.split_chat()
+                && !self.panel.floating
+                && self.list.contains(x, y)
+                && self.list_header_drag_at(x, y);
+            if list_drag || (self.active.is_none() && self.header().contains(x, y)) {
                 self.outgoing = Some(WindowRequest::Drag);
+                return true;
+            }
+            // The name also opens the thread picker. Commit its click only
+            // on release so a drag can start anywhere between the buttons.
+            if !self.panel.floating
+                && self
+                    .small()
+                    .is_some_and(|s| s.view.draggable_header(x - self.body.x, y - self.body.y))
+            {
+                self.header_press = Some((x, y));
                 return true;
             }
         }
@@ -694,7 +1206,7 @@ impl View for Chats {
             self.focus_chip();
             return self.current_menu((x, y));
         }
-        if !self.compact && self.header().contains(x, y) {
+        if self.caption_at(x, y) {
             return self.caption_press(x, y);
         }
         let zone = self.region(x, y);
@@ -720,7 +1232,18 @@ impl View for Chats {
         handled
     }
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        let old_divider = self.divider_at(self.pointer.0, self.pointer.1);
         self.pointer = (x, y);
+        if let Some(dialog) = self.creation.dialog_mut() {
+            return dialog.mouse_move(x, y);
+        }
+        if let Some((a, b)) = self.header_press {
+            if (a - x).hypot(b - y) > 4. {
+                self.header_press = None;
+                self.outgoing = Some(WindowRequest::Drag);
+            }
+            return true;
+        }
         if let Some(form) = self.roster.room_form_mut() {
             return form.hover(&mut self.engine, x, y);
         }
@@ -729,16 +1252,28 @@ impl View for Chats {
         }
         if let Some(menu) = self.menu.as_mut() {
             menu.popup.hover = menu.popup.item_at(self.viewport, x, y);
+            if menu.popup.hover == Some(0) && menu.parent.is_none() {
+                self.open_filter_choices();
+            }
             return true;
+        }
+        if let Some(drag) = self.columns.drag {
+            return self.resize_column(drag, x);
         }
         if self.panel.drag.is_some() {
             return self.panel.drag_to(y);
+        }
+        if self.divider_at(x, y).is_some() {
+            self.list_tip.clear();
+            self.roster.clear_hover();
+            self.panel.hot = None;
+            return old_divider.is_none();
         }
         let zone = self.capture.unwrap_or_else(|| self.region(x, y));
         let old = self.panel.hot;
         self.panel.hot = self.panel.hit(x, y);
         let body = self.body;
-        let mut changed = old != self.panel.hot;
+        let mut changed = old_divider.is_some() || old != self.panel.hot;
         if zone == Focus::List {
             changed |= self.roster.mouse_move(self.list, self.list.y, x, y);
         } else {
@@ -749,7 +1284,23 @@ impl View for Chats {
         {
             changed |= v.mouse_move(x - body.x, y - body.y);
         }
-        let tip = if zone == Focus::List && self.capture.is_none() {
+        let tip = if self.capture.is_some() {
+            None
+        } else if let Some(rect) = self.context_button().filter(|r| r.contains(x, y)) {
+            Some(
+                koru_ui::TooltipContent::new(
+                    1u64 << 61,
+                    rect,
+                    MenuAction::ThreadDetails.label().into_owned(),
+                )
+                .with_optional_shortcut(koru_keys::show_hint(
+                    koru_keys::ShortcutId::ToggleContext,
+                    koru_keys::Section::Tooltip,
+                )),
+            )
+        } else if let Some(tip) = self.compact_tooltip(x, y) {
+            Some(tip)
+        } else if zone == Focus::List {
             self.roster
                 .rail_tooltip(self.list, self.list.y, x, y)
                 .map(|(id, r, label)| koru_ui::TooltipContent::new(id, r, label).wrapped())
@@ -760,6 +1311,20 @@ impl View for Chats {
         changed || self.header().contains(x, y)
     }
     fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        if let Some(dialog) = self.creation.dialog_mut() {
+            return dialog.mouse_up();
+        }
+        if let Some((x, y)) = self.header_press.take() {
+            let body = self.body;
+            if let Some(s) = self.small_mut() {
+                s.view.click_header(x - body.x, y - body.y);
+            }
+            self.requests();
+            return true;
+        }
+        if self.columns.drag.take().is_some() {
+            return true;
+        }
         if let Some(form) = self.roster.room_form_mut() {
             self.capture = None;
             return form.release();
@@ -787,13 +1352,30 @@ impl View for Chats {
         self.requests() || handled
     }
     fn mouse_double_click(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
-        if self.voice.consent.is_some() || self.roster.room_form().is_some() {
+        if self.voice.consent.is_some()
+            || self.creation.visible()
+            || self.roster.room_form().is_some()
+        {
             return true;
         }
-        if !self.compact
-            && self.header().contains(x, y)
-            && caption::direct_hit(self.header(), x, y).is_none()
-        {
+        if let Some(side) = self.divider_at(x, y) {
+            self.columns.drag = None;
+            match side {
+                Side::List => {
+                    self.columns.list = (self.list.w > AVATAR_RAIL).then_some(AVATAR_RAIL);
+                }
+                Side::Details => self.columns.details = None,
+            }
+            self.layout();
+            return true;
+        }
+        if self.context_at(x, y) {
+            return true;
+        }
+        if self.menu.is_none() && !self.panel.floating && self.list.contains(x, y) {
+            return self.roster.double_click_bot(self.list, self.list.y, x, y);
+        }
+        if self.caption_at(x, y) && caption::direct_hit(self.header(), x, y).is_none() {
             self.outgoing = Some(WindowRequest::ToggleMaximise);
             return true;
         }
@@ -806,7 +1388,10 @@ impl View for Chats {
                 .is_some_and(|v| v.mouse_double_click(ws, x - r.x, y - r.y))
     }
     fn context_menu(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32) -> bool {
-        if self.voice.consent.is_some() || self.roster.room_form().is_some() {
+        if self.voice.consent.is_some()
+            || self.creation.visible()
+            || self.roster.room_form().is_some()
+        {
             return true;
         }
         self.menu = None;
@@ -841,6 +1426,10 @@ impl View for Chats {
             MouseScrollDelta::LineDelta(_, y) => y * theme::role::ui().metrics.line_height * 3.,
             MouseScrollDelta::PixelDelta(p) => p.y as f32,
         };
+        if let Some(dialog) = self.creation.dialog_mut() {
+            dialog.scroll_by(dy);
+            return;
+        }
         if let Some(form) = self.roster.room_form_mut() {
             form.scroll(dy);
             return;
@@ -861,6 +1450,9 @@ impl View for Chats {
         }
     }
     fn cursor_icon(&self) -> CursorIcon {
+        if let Some(dialog) = self.creation.dialog() {
+            return dialog.cursor(self.pointer.0, self.pointer.1);
+        }
         if let Some(form) = self.roster.room_form() {
             return form.cursor(self.pointer.0, self.pointer.1);
         }
@@ -868,6 +1460,12 @@ impl View for Chats {
             return dialog.cursor();
         }
         let (x, y) = self.pointer;
+        if self.columns.drag.is_some() || self.divider_at(x, y).is_some() {
+            return CursorIcon::ColResize;
+        }
+        if self.context_at(x, y) {
+            return CursorIcon::Pointer;
+        }
         if self.region(x, y) == Focus::Chat
             && self.menu.is_none()
             && let Some(body) = self.body_view()
@@ -888,6 +1486,10 @@ impl View for Chats {
         pointer: (f32, f32),
     ) {
         let bounds = scene::rect(0., 0., self.viewport.0, self.viewport.1);
+        #[cfg(windows)]
+        if let Some(taskbar) = &mut self.taskbar {
+            taskbar.sync(self.roster.icon_snapshot(), &mut self.engine);
+        }
         let _scope = koru_draw::inspect::scope("Chats window", "container", root, bounds, |_| {});
         if self.compact {
             scene::floating_panel(
@@ -900,26 +1502,38 @@ impl View for Chats {
                 &scene::Panel::popover(theme::NAV_PAD),
             );
         } else {
-            scene::fill(scene, root, theme::p().canvas, &bounds);
+            scene::fill(scene, root, theme::p().pane_bg, &bounds);
+        }
+        // Moving into or out of an Inbox detail swaps the static tray and
+        // the Back button, even when the queue changed asynchronously.
+        if self.split_chat()
+            && self.in_queue
+            && self.buttons().contains(&compact::Button::Back)
+                != self.button_bounds(compact::Button::Back).is_some()
+        {
+            if self.compact_focus == Some(compact::Button::Back) {
+                self.compact_focus = None;
+            }
+            self.layout();
         }
         let header = self.header();
+        // The filter can also be cleared from the list's Show all action.
+        // Refresh its cached plate only when the interaction state changes.
+        let filter = compact::Button::Unread;
+        if self.compact
+            && let Some((_, frame)) = &self.chrome
+            && let Some(n) = frame.node(filter.key())
+            && (n.state.selected != self.roster.only_unread()
+                || n.state.focused != (self.compact_focus == Some(filter))
+                || n.state.hovered != n.rect.contains(self.pointer.0, self.pointer.1))
+        {
+            self.layout();
+        }
         if let Some((tree, frame)) = &self.chrome {
             frame.paint(tree, scene, root, &mut self.engine);
         }
         if self.compact {
             self.draw_buttons(scene, root);
-        } else {
-            caption::draw_direct_controls(
-                scene,
-                root,
-                &mut self.engine,
-                header,
-                caption::State {
-                    hovered: caption::direct_hit(header, pointer.0, pointer.1),
-                    maximized: self.maximized,
-                    menu: caption::MenuVisual::Static,
-                },
-            );
         }
         let list = self.list;
         if list.w > 0. {
@@ -950,8 +1564,57 @@ impl View for Chats {
             );
             scene.pop_layer();
         }
-        if self.panel.data.is_some() {
+        if !self.compact {
+            if let Some(rect) = self.context_button() {
+                use koru_ui::icon_button;
+                icon_button::draw_toned(
+                    scene,
+                    root,
+                    &mut self.engine,
+                    rect,
+                    koru_draw::icons::PANEL_RIGHT,
+                    icon_button::State {
+                        hovered: rect.contains(pointer.0, pointer.1),
+                        active: self.section.is_some(),
+                        disabled: false,
+                    },
+                    icon_button::Tone::Quiet,
+                );
+            }
+            caption::draw_direct_controls(
+                scene,
+                root,
+                &mut self.engine,
+                header,
+                caption::State {
+                    hovered: caption::direct_hit(header, pointer.0, pointer.1),
+                    maximized: self.maximized,
+                    menu: caption::MenuVisual::Static,
+                },
+            );
+        }
+        if self.panel.data.is_some() || (self.compact && self.section.is_some()) {
             let a = self.panel.area;
+            // Reveal from the trailing edge without reflowing the conversation
+            // or the pane. Its hit targets stay in their final positions.
+            if let Some(start) = self.panel_entered {
+                let t = start.elapsed().as_secs_f32() * 1000. / theme::PANEL_SLIDE_MS;
+                if t >= 1. {
+                    self.panel_entered = None;
+                } else {
+                    let width = (a.w + 2. * theme::NAV_PAD) * koru_draw::anim::ease_out_cubic(t);
+                    let x = if crate::format::lang().is_rtl() {
+                        0.
+                    } else {
+                        self.viewport.0 - width
+                    };
+                    scene.push_clip_layer(
+                        vello::peniko::Fill::NonZero,
+                        root,
+                        &scene::rect(x, 0., width, self.viewport.1),
+                    );
+                }
+            }
             let bounds = scene::rect(a.x, a.y, a.w, a.h);
             let _pane =
                 koru_draw::inspect::scope("Chat details", "container", root, bounds, |_| {});
@@ -968,22 +1631,40 @@ impl View for Chats {
             } else {
                 scene::fill(scene, root, theme::p().pane_bg, &bounds);
             }
-            self.panel.paint(&mut self.engine, scene, root);
+            if self.panel.data.is_some() {
+                self.panel.paint(&mut self.engine, scene, root);
+            } else {
+                let loading = el::col("Loading chat details")
+                    .pad(Space::S4)
+                    .child(el::text(t(crate::format::lang(), Words::BotsLoading)).role(roles::ROW));
+                let frame =
+                    loading.layout(&mut self.engine, &mut self.cache, a, el::FrameCx::root());
+                frame.paint(&loading, scene, root, &mut self.engine);
+            }
+            if self.panel_entered.is_some() {
+                scene.pop_layer();
+            }
         }
-        if let Some(form) = self.roster.room_form_mut() {
+        self.draw_dividers(scene, root);
+        if let Some(dialog) = self.creation.dialog() {
+            dialog.draw(scene, root, &mut self.engine);
+        } else if let Some(form) = self.roster.room_form_mut() {
             form.draw(scene, root, &mut self.engine, self.viewport);
         } else if let Some(dialog) = self.voice.consent.as_ref() {
             dialog.draw(scene, root, &mut self.engine, self.viewport);
         } else if let Some(menu) = &self.menu {
+            if let Some(parent) = &menu.parent {
+                parent.draw_inspected(scene, root, &mut self.engine, self.viewport, &[true], None);
+            }
             menu.popup.draw_inspected(
                 scene,
                 root,
                 &mut self.engine,
                 self.viewport,
                 &vec![true; menu.popup.items().len()],
-                None,
+                menu.parent.as_ref().map(|p| p.row_instance(0)),
             );
-        } else if self.roster.room_form().is_none() && (!self.compact || self.on_list()) {
+        } else if self.roster.room_form().is_none() {
             self.list_tip.draw(
                 scene,
                 root,
@@ -996,8 +1677,17 @@ impl View for Chats {
 
     fn take_pane_request(&mut self) -> Option<koru_workspace_host::PaneRequest> {
         use koru_workspace_host::PaneRequest;
+        if self.creation.visible() {
+            return self.creation.folder_request();
+        }
         if let Some(request) = self.voice.pending.pop_front() {
             return Some(request);
+        }
+        if self.in_queue
+            && let Some(kind) = self.queue.as_mut().and_then(|q| q.take_reply_picker())
+        {
+            self.picker = None;
+            return Some(crate::mainview::chat_requests::computer_picker(kind));
         }
         let id = self.active?;
         let scope = self.scope?;
@@ -1027,9 +1717,16 @@ impl View for Chats {
             path: import.path,
         })
     }
+    fn ai_chat_folder_chosen(&mut self, chosen: std::path::PathBuf) -> bool {
+        self.creation.folder_chosen(&chosen)
+    }
     fn ai_computer_path_chosen(&mut self, chosen: std::path::PathBuf) -> bool {
         let Some((id, kind)) = self.picker.take() else {
-            return false;
+            return self.in_queue
+                && self
+                    .queue
+                    .as_mut()
+                    .is_some_and(|q| q.insert_reply_path(&chosen));
         };
         self.visits
             .get_mut(&id)
@@ -1072,7 +1769,9 @@ impl View for Chats {
         offer: koru_workspace_host::voice_install::VoiceOffer,
     ) -> bool {
         if self.voice.consent.is_some()
-            || self.active.is_none()
+            || self.creation.visible()
+            || (self.active.is_none()
+                && !(self.in_queue && self.queue.as_ref().is_some_and(|q| q.can_compose_reply())))
             || self.roster.room_form().is_some()
         {
             return false;
@@ -1104,6 +1803,9 @@ impl View for Chats {
         self.transfer(None)
     }
     fn take_wants_dictation(&mut self) -> bool {
+        if self.in_queue {
+            return self.queue.as_mut().is_some_and(|q| q.take_reply_voice());
+        }
         self.can_speak() && self.active_chat().is_some_and(|s| s.take_wants_dictation())
     }
     fn dictate(&mut self, _: &mut WorkspaceDoc, action: &koru_dictation::DictationAction) -> bool {
@@ -1160,9 +1862,18 @@ impl View for Chats {
     fn semantics(
         &self,
         view: ViewSlot,
-        _: koru_workspace_host::accessibility::Scope,
+        scope: koru_workspace_host::accessibility::Scope,
     ) -> Vec<SemanticNode> {
-        self.nodes(view)
+        let children = self.nodes(view);
+        self.surfaces.borrow_mut().publish_root(
+            Occurrence::surface(self.window, view, "chats-window", ControlPart::ROOT),
+            self.viewport,
+            children,
+            scope,
+        )
+    }
+    fn accessibility_retired(&self) -> Vec<Occurrence> {
+        self.surfaces.borrow_mut().take_retired()
     }
     fn accessibility_focus(&self, view: ViewSlot) -> Option<Occurrence> {
         self.focused_control(view)

@@ -318,6 +318,21 @@ pub(crate) fn run_report(
 fn occurrence(c: &Connection, key: Uuid) -> Result<Occurrence, Error> {
     let row=c.query_row("SELECT routine,definition_revision,occurrence_ms,manual,state,reason,message,reply,card,recorded_at_ms,updated_at_ms FROM routine_occurrences WHERE id=?1",[key.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get::<_,Option<String>>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,Option<String>>(8)?,r.get(9)?,r.get(10)?)))?;
     let mut state: String = row.4;
+    let mut reason: Option<String> = row.5;
+    // Older builds saved only "setup". A turn created at launch failure
+    // shares the exact transaction timestamp and carries the Routine id.
+    // Never guess from the latest turn or an ambiguous timestamp.
+    if state == "failed" && reason.as_deref() == Some("setup") {
+        let cause: Option<String> = c.query_row(
+            "SELECT CASE WHEN COUNT(*)=1 THEN MAX(json_extract(CAST(t.details AS TEXT),'$.setup_failure')) END
+             FROM turns t WHERE t.created_at_ms=?2 AND t.state='stopped'
+             AND json_extract(CAST(t.details AS TEXT),'$.routine')=?1
+             AND EXISTS(SELECT 1 FROM routines r WHERE r.id=?1 AND r.thread=t.thread AND r.bot=t.bot)",
+            params![row.0, row.10],
+            |r| r.get(0),
+        )?;
+        reason = cause.or(reason);
+    }
     if state=="running" && c.query_row("SELECT EXISTS(SELECT 1 FROM routine_occurrences r JOIN routines s ON s.id=r.routine JOIN obligations o ON o.message=r.message AND o.bot=s.bot AND o.thread=s.thread JOIN delivery_obligations x ON x.obligation=o.id JOIN deliveries d ON d.id=x.delivery AND d.state='accepted' JOIN turns t ON t.id=d.turn AND t.bot=s.bot AND t.thread=s.thread WHERE r.id=?1 AND o.state='delivered' AND t.state IN ('needs_you','parked') AND t.stopped=0)",[key.to_string()],|r|r.get::<_,bool>(0))? {
         state="needs_you".into();
     }
@@ -344,7 +359,7 @@ fn occurrence(c: &Connection, key: Uuid) -> Result<Occurrence, Error> {
         occurrence_ms: row.2,
         manual: row.3,
         state,
-        reason: row.5,
+        reason,
         message: row.6.map(id).transpose()?,
         reply: row.7.map(id).transpose()?,
         card: row.8.map(id).transpose()?,

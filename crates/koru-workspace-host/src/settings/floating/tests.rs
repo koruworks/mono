@@ -68,13 +68,22 @@ fn separate_and_shared_bubbles_keep_their_scopes_across_reload_and_removal() {
     ];
     for (n, key) in keys.into_iter().enumerate() {
         settings.remember_floating(key, (n as i32, 99));
+        settings
+            .floating_sizes
+            .insert(key, (420.5 + n as f32, 600.));
     }
+    settings.floating_avatars.insert(a, id);
     let body = settings.profile_body();
     let mut loaded = Settings::from_text(&body);
     assert_eq!(loaded.floating_places, settings.floating_places);
     assert_eq!(loaded.floating_places.len(), 5);
+    assert_eq!(loaded.floating_sizes, settings.floating_sizes);
+    assert_eq!(loaded.floating_avatars, settings.floating_avatars);
     loaded.retain_workspace_state(&[b].into_iter().collect());
+    assert!(loaded.floating_avatars.is_empty());
     assert_eq!(loaded.floating_places.len(), 3);
+    assert_eq!(loaded.floating_sizes.len(), 3);
+    assert_eq!(loaded.floating_sizes[&item(Some(b))], (423.5, 600.));
     assert_eq!(
         loaded.floating_position(FloatingWindow::Workspace(b)),
         Some((1, 99))
@@ -92,6 +101,10 @@ fn a_damaged_place_cannot_change_the_profile_scope_or_erase_a_neighbor() {
     ));
     assert_eq!(loaded.floating_places.len(), 1);
     assert_eq!(loaded.floating_places.values().next(), Some(&(-40, 320)));
+    let damaged = Settings::from_text(&format!(
+        "floating_size.{ws}=NaN,360\nfloating_size.{ws}.{id}=500,-1\nfloating_size.profile.{id}=999999,500\n"
+    ));
+    assert!(damaged.floating_sizes.is_empty());
 }
 
 #[test]
@@ -164,6 +177,7 @@ fn profile_item_uses_one_slot_through_restart_dock_and_scope_changes() {
     let mut s = Settings::default();
     let local = s.pin_item(id, a, false);
     s.remember_floating(local, (-520, 420));
+    s.floating_sizes.insert(local, (512., 695.));
     assert_eq!(local.item_in(b), None);
     let global = s.pin_item(id, a, true);
     assert_eq!(global.item_in(a), Some(id));
@@ -176,6 +190,7 @@ fn profile_item_uses_one_slot_through_restart_dock_and_scope_changes() {
     assert_eq!(restored.floating_homes.get(&id), Some(&a));
     assert_eq!(restored.floating_items, s.floating_items);
     assert_eq!(restored.floating_places, s.floating_places);
+    assert_eq!(restored.floating_sizes[&global], (512., 695.));
     restored.remember_floating(global, (400, 350));
     restored.unpin_item(global, false);
     let mut docked = Settings::from_text(&restored.profile_body());
@@ -184,10 +199,12 @@ fn profile_item_uses_one_slot_through_restart_dock_and_scope_changes() {
     assert_eq!(docked.floating_position(global), Some((400, 350)));
     assert_eq!(docked.pin_item(id, a, false), local);
     assert_eq!(docked.floating_position(local), Some((400, 350)));
+    assert_eq!(docked.floating_sizes[&local], (512., 695.));
     assert_eq!(docked.floating_places.len(), 1);
     assert!(docked.floating_homes.is_empty());
     docked.unpin_item(local, true);
     assert!(docked.floating_places.is_empty());
+    assert!(docked.floating_sizes.is_empty());
     s.retain_workspace_state(&[b].into_iter().collect());
     assert!(
         s.floating_items.is_empty() && s.floating_homes.is_empty() && s.floating_places.is_empty()

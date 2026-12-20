@@ -459,7 +459,7 @@ impl TabView {
             Self::NewTab(_) => Some(koru_draw::icons::PLUS),
             Self::Tasks(_) => Some(koru_draw::icons::LIST_CHECKS),
             Self::Reminders(_) => Some(koru_draw::icons::BELL),
-            Self::BotQueue(_) => Some(koru_draw::icons::ACTIVITY),
+            Self::BotQueue(_) => Some(koru_draw::icons::TRAY),
             Self::BotMetrics(_) => Some(koru_draw::icons::ACTIVITY),
             Self::Feedback(_) => Some(koru_draw::icons::USER_SOUND),
             Self::CodeHome(_) => Some(koru_draw::icons::CUBE),

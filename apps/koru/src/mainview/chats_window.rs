@@ -4,6 +4,7 @@
 
 mod accessibility;
 mod compact;
+mod creation;
 mod interaction;
 mod panel;
 #[cfg(test)]
@@ -50,7 +51,25 @@ pub(crate) struct Open {
     selected: Option<BotId>,
 }
 
+/// The shared bubble outlives its companion window. Keep its last Inbox
+/// destination in this process only, scoped to the account and workspace.
+#[derive(Clone, Default)]
+pub(crate) struct InboxMemory(std::rc::Rc<std::cell::Cell<Option<(Scope, queue::Bookmark)>>>);
+
+pub(crate) fn bubble_request(
+    scope: Scope,
+    room: Option<ChatId>,
+) -> koru_workspace_host::ContainerRequest {
+    koru_workspace_host::ContainerRequest {
+        payload: Box::new((scope, room.map_or(Forward::Workspace, Forward::Room))),
+        close_on_success: false,
+    }
+}
+
 enum Forward {
+    Workspace,
+    Dock,
+    BotAction(BotId, MenuAction),
     Request(ChatRequest),
     AllThreads,
     Chat(RosterBot, ChatId),
@@ -85,6 +104,12 @@ impl MainView {
             return false;
         }
         match request {
+            Forward::Workspace => true,
+            Forward::Dock => {
+                self.sync_standalone_chats(false);
+                self.show_navigator(crate::panes::explore::NavigatorMode::Bots)
+            }
+            Forward::BotAction(bot, action) => self.choose_bot_roster_action(Some(bot), action),
             Forward::Request(request) => self.handle_chat_request(request),
             Forward::AllThreads => self.open_queue(Default::default()),
             Forward::Chat(row, id) => self.open_bot_conversation(row, id),
@@ -127,7 +152,8 @@ enum Focus {
 
 struct Menu {
     popup: ContextMenu,
-    chat: ChatId,
+    parent: Option<ContextMenu>,
+    chat: Option<ChatId>,
     bot: Option<BotId>,
     from_list: bool,
 }
@@ -188,9 +214,11 @@ impl Visit {
 }
 
 pub(crate) struct Chats {
+    #[cfg(windows)]
+    taskbar: Option<crate::taskbar::bots::Identity>,
     scope: Option<Scope>,
     compact: bool,
-    item: Option<(Scope, BotId)>,
+    item: Option<(Scope, uuid::Uuid)>,
     // Only rebind a profile companion after the icon has authorized this
     // visit. The old visit's unsent editor stays parked in its own scope.
     profile_item: bool,
@@ -199,19 +227,27 @@ pub(crate) struct Chats {
     // A returning companion must wait for its own icon's fresh access check.
     item_ready: bool,
     in_queue: bool,
+    inbox_memory: Option<InboxMemory>,
+    forward_path: Vec<compact::Destination>,
     // Only the selected Bot has a lane. In the companion its list is
     // visible on Back, while the actual conversation stays parked.
     lane: Option<Box<BotView>>,
+    /// A row can be invoked before its BotView has connected to the owner.
+    pending_thread: Option<BotId>,
     compact_focus: Option<compact::Button>,
+    pinned: bool,
     compact_command: Option<koru_workspace_host::FloatCommand>,
     pop_out: Option<Open>,
     owner: u64,
     account: Option<Option<String>>,
     parked: HashMap<Scope, HashMap<ChatId, Visit>>,
     sessions: queue::Sessions,
-    selected: Option<BotId>,
+    // A floating item can arrive before the directory identifies it as
+    // a Bot or a Room. Keep the original id until the roster is ready.
+    selected: Option<uuid::Uuid>,
     // A creation receipt can precede the shared Room directory.
     opening_room: Option<ChatId>,
+    creation: creation::Creation,
     roster: BotsRoster,
     active: Option<ChatId>,
     origin: Option<ChatId>,
@@ -219,10 +255,11 @@ pub(crate) struct Chats {
     visit: u64,
     queue: Option<Box<QueueView>>,
     pill: QueueHost,
-    outbox: VecDeque<(Scope, Forward)>,
+    outbox: VecDeque<koru_workspace_host::ContainerRequest>,
     outgoing: Option<WindowRequest>,
     panel: library::Surface,
     section: Option<Section>,
+    panel_entered: Option<Instant>,
     menu: Option<Menu>,
     list_tip: koru_ui::Tooltip,
     focus: Focus,
@@ -233,11 +270,14 @@ pub(crate) struct Chats {
     list: Rect,
     body: Rect,
     pointer: (f32, f32),
+    header_press: Option<(f32, f32)>,
     capture: Option<Focus>,
+    columns: interaction::Columns,
     engine: TextEngine,
     cache: el::TextCache,
     chrome: Option<(el::El, el::Frame)>,
     window: koru_workspace_host::accessibility::WindowSlot,
+    surfaces: super::accessibility::SurfaceState,
     slot: koru_workspace_host::accessibility::ViewSlot,
     deadline: Option<Instant>,
     voice: voice::Voice,
@@ -246,12 +286,23 @@ pub(crate) struct Chats {
 }
 
 impl Chats {
+    pub(crate) fn attach_inbox_memory(&mut self, memory: InboxMemory) {
+        // Restore before the first wide viewport selects a default chat.
+        if let Some((scope, bookmark)) = memory.0.take()
+            && self.scope == Some(scope)
+            && self.show_queue(bookmark.open())
+            && let Some(queue) = &mut self.queue
+        {
+            queue.restore_bookmark(bookmark);
+        }
+        self.inbox_memory = Some(memory);
+    }
+
     pub(crate) fn attach_item(&mut self, id: uuid::Uuid) {
         if let Some(scope) = self.scope {
-            let bot = BotId::from_uuid(id);
-            self.item = Some((scope, bot));
+            self.item = Some((scope, id));
             self.item_ready = true;
-            self.selected = Some(bot);
+            self.selected = Some(id);
         }
     }
     pub(crate) fn compact(scope: Scope) -> Self {
@@ -265,6 +316,8 @@ impl Chats {
     }
     pub(crate) fn new(open: Open) -> Self {
         let mut view = Self {
+            #[cfg(windows)]
+            taskbar: None,
             scope: None,
             compact: false,
             item: None,
@@ -273,8 +326,12 @@ impl Chats {
             awaiting_item: None,
             item_ready: false,
             in_queue: false,
+            inbox_memory: None,
+            forward_path: Vec::new(),
             lane: None,
+            pending_thread: None,
             compact_focus: None,
+            pinned: false,
             compact_command: None,
             pop_out: None,
             owner: open.scope.owner,
@@ -283,6 +340,7 @@ impl Chats {
             sessions: Default::default(),
             selected: None,
             opening_room: None,
+            creation: Default::default(),
             roster: BotsRoster::default(),
             active: None,
             origin: None,
@@ -294,6 +352,7 @@ impl Chats {
             outgoing: None,
             panel: library::Surface::default(),
             section: None,
+            panel_entered: None,
             menu: None,
             list_tip: Default::default(),
             focus: Focus::List,
@@ -304,7 +363,9 @@ impl Chats {
             list: Rect::new(0., 0., 0., 0.),
             body: Rect::new(0., 0., 0., 0.),
             pointer: (-1., -1.),
+            header_press: None,
             capture: None,
+            columns: Default::default(),
             engine: TextEngine::new(),
             deadline: None,
             voice: Default::default(),
@@ -313,10 +374,11 @@ impl Chats {
             cache: Default::default(),
             chrome: None,
             window: koru_workspace_host::accessibility::WindowSlot::from_raw(0),
+            surfaces: Default::default(),
             slot: koru_workspace_host::accessibility::ViewSlot::from_raw(0),
         };
         view.bind(Some(open.scope));
-        view.selected = open.selected;
+        view.selected = open.selected.map(|bot| bot.as_uuid());
         view
     }
 
@@ -326,6 +388,7 @@ impl Chats {
         }
         self.cancel_recording();
         self.picker = None;
+        self.creation = Default::default();
         // Settle pending draft chips as retryable in their original scope.
         // A receipt that arrives after this point cannot enter a new scope.
         for (op, id) in self.imports.drain() {
@@ -354,6 +417,8 @@ impl Chats {
                 .push_back(koru_workspace_host::PaneRequest::VoiceConsent(false));
         }
         self.in_queue = false;
+        self.forward_path.clear();
+        self.columns.select_on_widen = false;
         self.lane = None;
         self.compact_focus = None;
         self.compact_command = None;
@@ -363,7 +428,7 @@ impl Chats {
         self.selected = self
             .item
             .filter(|(home, _)| Some(*home) == scope)
-            .map(|(_, bot)| bot);
+            .map(|(_, id)| id);
         self.opening_room = None;
         self.outbox.clear();
         self.scope = scope;
@@ -382,6 +447,7 @@ impl Chats {
             ))
         });
         self.deadline = scope.map(|_| Instant::now());
+        self.fill_wide_pane();
         self.layout();
         true
     }
@@ -402,6 +468,8 @@ impl Chats {
     }
 
     fn leave(&mut self) {
+        self.header_press = None;
+        self.pending_thread = None;
         self.list_tip.clear();
         self.menu = None;
         self.capture = None;
@@ -471,6 +539,7 @@ impl Chats {
         self.select_chat(chat)
     }
     fn select_chat(&mut self, chat: ChatId) -> bool {
+        self.columns.select_on_widen = false;
         self.selected = None;
         self.opening_room = None;
         if self.active != Some(chat) {
@@ -496,6 +565,13 @@ impl Chats {
         true
     }
     fn open_room(&mut self, chat: ChatId) -> bool {
+        if self
+            .roster
+            .listed_room(chat)
+            .is_some_and(|r| r.lifecycle == "archived")
+        {
+            return self.forward(Forward::Room(chat));
+        }
         let Some(room) = self
             .roster
             .rooms()
@@ -574,7 +650,9 @@ impl Chats {
         true
     }
     fn find_chat(&mut self) -> bool {
-        if let Some(bot) = self.active_bot() {
+        if !self.compact
+            && let Some(bot) = self.active_bot()
+        {
             return bot.find_in_chat();
         }
         self.active_chat().is_some_and(|s| s.open_find())
@@ -586,17 +664,23 @@ impl Chats {
         };
         self.selected = None;
         if self.compact {
+            self.columns.select_on_widen = false;
+            self.forward_path.clear();
             self.in_queue = true;
         }
-        if self.active.is_some() || self.compact {
+        let entering = self.active.is_some() || self.compact;
+        if entering {
             self.leave();
             self.origin = self.active.take();
             self.sync_selection();
-            self.layout();
         }
         if let Some(queue) = self.queue.as_mut() {
             queue.open(scope, open);
+            queue.floating = self.compact;
             queue.visibility(Some(scope), true);
+        }
+        if entering {
+            self.layout();
         }
         self.focus_on(Focus::Chat);
         true
@@ -613,15 +697,31 @@ impl Chats {
         let bot = bot.or_else(|| self.small().map(|v| v.bot.id));
         let selected = bot.zip(chat).or_else(|| {
             let lane = self.lane.as_ref().filter(|_| self.on_list())?;
-            Some((lane.bot()?, lane.chat_id()))
+            let bot = lane.bot()?;
+            Some((
+                bot,
+                self.roster
+                    .current_thread(bot)
+                    .unwrap_or_else(|| lane.chat_id()),
+            ))
         });
         self.roster.set_current_conversation(selected)
     }
     fn forward(&mut self, value: Forward) -> bool {
+        self.queue_forward(value, false)
+    }
+    fn open_in_main(&mut self, value: Forward) -> bool {
+        self.queue_forward(value, self.compact)
+    }
+    fn queue_forward(&mut self, value: Forward, close_on_success: bool) -> bool {
         let Some(scope) = self.scope else {
             return false;
         };
-        self.outbox.push_back((scope, value));
+        self.outbox
+            .push_back(koru_workspace_host::ContainerRequest {
+                payload: Box::new((scope, value)),
+                close_on_success,
+            });
         true
     }
     fn page(&mut self, document: uuid::Uuid) -> bool {
@@ -682,7 +782,23 @@ impl Chats {
 
     fn thread_requests(&mut self) -> bool {
         use roster::threads::Request;
-        let view = if self.on_list() {
+        if let Some(s) = self.small().filter(|s| !s.room) {
+            let bot = s.bot.id;
+            let enabled = !self.roster.writes_blocked()
+                && self.lane.as_mut().is_some_and(|v| {
+                    v.bot() == Some(bot)
+                        && v.identity_loaded()
+                        && v.rename_refusal(v.chat_id()).is_none()
+                        && !v.thread_list().creating()
+                });
+            if let Some(chat) = self.active_chat() {
+                chat.offer_new_thread(enabled);
+                if chat.take_new_thread_request() {
+                    return self.lane.as_mut().is_some_and(|v| v.new_conversation());
+                }
+            }
+        }
+        let view = if self.on_list() || self.small().is_some_and(|s| !s.room) {
             let Some(view) = self.lane.as_mut() else {
                 return false;
             };
@@ -694,15 +810,21 @@ impl Chats {
         } else {
             return false;
         };
+        if let Some(bot) = self.pending_thread {
+            if view.bot() != Some(bot) || self.roster.writes_blocked() {
+                self.pending_thread = None;
+            } else if view.identity_loaded() {
+                self.pending_thread = None;
+                if view.rename_refusal(view.chat_id()).is_none() {
+                    view.new_conversation();
+                }
+            }
+        }
         let (mut changed, request) = self.roster.sync_threads(view);
         if self.compact
-            && let Some(OpenRequest::Conversation(target)) = view.take_open_request()
+            && let Some(target) = view.take_open_request()
         {
-            return self
-                .roster
-                .row(target.bot)
-                .cloned()
-                .is_some_and(|row| self.open(row, target.chat));
+            return self.handle_chat_request(ChatRequest::Bot(target));
         }
         use crate::bots::view::assignment;
         let chat = view.chat_id();
@@ -761,7 +883,14 @@ impl Chats {
     }
 
     fn requests(&mut self) -> bool {
-        if self.voice.consent.is_some() || self.roster.room_form().is_some() {
+        if self.on_list() && (self.list.y > 0.) == self.roster.lane_expanded() {
+            self.compact_focus = None;
+            self.layout();
+        }
+        if self.voice.consent.is_some()
+            || self.creation.visible()
+            || self.roster.room_form().is_some()
+        {
             return false;
         }
         if self.voice_request() {
@@ -804,6 +933,12 @@ impl Chats {
         }
         if let Some(row) = self.roster.take_wants_open() {
             let id = row.main_chat;
+            if self.on_list() && self.roster.wants_inline_threads(row.id) {
+                self.lane = Some(Box::new(BotView::opened_on(&row, id, None)));
+                self.sync_selection();
+                self.layout();
+                return true;
+            }
             return self.open(row, id);
         }
         if self.roster.take_queue() {
@@ -823,7 +958,7 @@ impl Chats {
             return true;
         }
         if self.roster.take_wants_create() {
-            return self.forward(Forward::Create);
+            return self.start_creation();
         }
         if let Some((id, name)) = self.roster.take_abandon_ask() {
             return self.forward(Forward::Abandon(id, name));
@@ -840,10 +975,16 @@ impl Chats {
         if self.thread_requests() {
             return true;
         }
-        if self.active_bot().is_some_and(BotView::take_chat_context) {
-            self.set_section(self.section.is_none().then_some(Section::Threads));
-            self.layout();
-            return true;
+        if let Some(view) = self.active_bot()
+            && view.take_chat_context()
+        {
+            let at = view.thread_anchor();
+            if let Some(bot) = view.bot()
+                && self.thread_menu(bot, (at.0 + self.body.x, at.1 + self.body.y))
+            {
+                return true;
+            }
+            return self.toggle_details();
         }
         if let Some(request) = self.active_bot().and_then(ChatRequest::take_restore_memory) {
             return self.handle_chat_request(request);
@@ -882,6 +1023,23 @@ impl Chats {
             || self.open_chat_settings()
     }
 
+    fn open_selected(&mut self) -> bool {
+        let Some(id) = self.selected else {
+            return false;
+        };
+        if let Some(row) = self.roster.row(BotId::from_uuid(id)).cloned() {
+            let chat = row.main_chat;
+            return self.open(row, chat);
+        }
+        let chat = ChatId::from_uuid(id);
+        if self.item.is_some()
+            && let Some(owner) = self.roster.floating_room_owner(chat).cloned()
+        {
+            return self.open_small(owner, chat, true, None);
+        }
+        false
+    }
+
     fn tick(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
         let Some(scope) = self.scope else {
             return false;
@@ -889,20 +1047,32 @@ impl Chats {
         self.roster.set_lang(crate::format::lang());
         self.roster.start(crate::search::gateway_root());
         let mut changed = self.roster.maintain();
+        changed |= self.advance_creation(now);
+        changed |= self.select_wide_chat();
+        if let Some(chat) = self.roster.take_changed_room()
+            && self.active == Some(chat)
+        {
+            if self.split_chat() {
+                changed |= self.show_queue(Default::default());
+                self.origin = None;
+            } else {
+                changed |= self.back_to_list();
+            }
+        }
         if changed && self.focused && self.focus == Focus::List && self.roster.focus().is_none() {
             self.roster.focus_first();
         }
-        if let Some(row) = self.selected.and_then(|b| self.roster.row(b)).cloned() {
-            let id = row.main_chat;
-            changed |= self.open(row, id);
-        }
+        changed |= self.open_selected();
         if let Some(chat) = self.active
             && let Some(Visit::Bot(view)) = self.visits.get_mut(&chat)
         {
             changed |= view.sync_scope(Some(scope));
             changed |= view.know_mention_roster(self.roster.bots());
         }
-        if self.on_list()
+        let routines_changed = self
+            .small_mut()
+            .is_some_and(|s| !s.room && s.view.surface_mut().take_routines_changed());
+        if (self.on_list() || self.small().is_some_and(|s| !s.room))
             && let Some(lane) = self.lane.as_mut()
         {
             if lane
@@ -911,9 +1081,15 @@ impl Chats {
                 .is_some_and(|r| self.roster.visible_bot(r))
                 && !self.roster.writes_blocked()
             {
+                changed |= routines_changed && lane.routines.bot_changed();
                 changed |= lane.directory_pass(crate::search::gateway_root());
             } else {
                 self.lane = None;
+                if self.section.is_some() {
+                    self.set_section(None);
+                    self.layout();
+                    changed = true;
+                }
                 changed |= self.sync_selection();
             }
         }
@@ -956,6 +1132,12 @@ impl Chats {
 
 impl ChatHost for Chats {
     fn active_bot(&mut self) -> Option<&mut BotView> {
+        // The compact transcript belongs to SmallChatView. Its selected
+        // directory owns the same Bot details and commands as a full tab.
+        if self.compact {
+            let bot = self.small().filter(|s| !s.room)?.bot.id;
+            return self.lane.as_deref_mut().filter(|v| v.bot() == Some(bot));
+        }
         let Visit::Bot(view) = self.visits.get_mut(&self.active?)? else {
             return None;
         };

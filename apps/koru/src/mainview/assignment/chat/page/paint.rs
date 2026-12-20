@@ -28,7 +28,7 @@ pub(super) struct Bounds {
     pub(super) bubble: Rect,
     pub(super) chat: Option<Rect>,
 }
-pub(super) fn layout(area: Rect, rtl: bool, open: bool) -> Option<Bounds> {
+pub(super) fn layout(area: Rect, rtl: bool, open: bool, fill: bool) -> Option<Bounds> {
     if area.w < SIZE || area.h < SIZE {
         return None;
     }
@@ -44,7 +44,7 @@ pub(super) fn layout(area: Rect, rtl: bool, open: bool) -> Option<Bounds> {
     let bubble = Rect::new(x(SIZE), area.y + area.h - bottom - SIZE, SIZE, SIZE);
     let room = bubble.y - area.y - GAP - END;
     let chat = open.then(|| {
-        if area.w < PAGE_WIDTH || room < CHAT_HEIGHT / 2. {
+        if fill || area.w < PAGE_WIDTH || room < CHAT_HEIGHT / 2. {
             return area;
         }
         let h = CHAT_HEIGHT.min(room);
@@ -66,9 +66,16 @@ impl MainView {
         let lang = crate::format::lang();
         let rtl = lang.is_rtl();
         let area = self.focused_view_rect();
+        // Rooms without a live participant keep the history reader and its
+        // restore controls. Give it the same content area as a live room.
+        let reader = self
+            .assignment_slot
+            .current
+            .as_ref()
+            .is_some_and(|p| p.workspace_owned && p.thread.is_some());
         let bounds = self
             .page_visible()
-            .then(|| layout(area, rtl, self.assignment_slot.open()))
+            .then(|| layout(area, rtl, self.assignment_slot.open(), reader))
             .flatten();
         self.assignment_slot.page.bounds = bounds;
         self.assignment_slot.page.panel = bounds.and_then(|b| b.chat);
@@ -203,16 +210,13 @@ impl MainView {
             }
         }
         if let Some(r) = chat {
-            let radius = Radius::XL.px(Desktop, r.w, r.h);
-            let _panel = scene::floating_panel_scope(
-                scene,
-                root,
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                &scene::Panel::popover(radius),
-            );
+            let panel = if reader {
+                scene::Panel::popover(0.).borderless().shadow_alpha(0.)
+            } else {
+                scene::Panel::popover(Radius::XL.px(Desktop, r.w, r.h))
+            };
+            let radius = panel.radius;
+            let _panel = scene::floating_panel_scope(scene, root, r.x, r.y, r.w, r.h, &panel);
             scene.push_clip_layer(
                 Fill::NonZero,
                 root,

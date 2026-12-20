@@ -4,7 +4,10 @@
 use super::*;
 use koru_ai_core::{ChatId, bots::references::RoomThread};
 use koru_chats_ui::inbox::{ChatRow, Filters, Kind, RoomAvatar, Visibility};
-use koru_draw::{el::leaf, theme::Metric};
+use koru_draw::{
+    el::{leaf, spacer},
+    theme::{FontWeight, Metric},
+};
 use koru_ui::{
     el_leaves::TextInputLeaf,
     text_input::{InputStyle, TextInput},
@@ -13,17 +16,104 @@ use std::{collections::HashSet, rc::Rc};
 use uuid::Uuid;
 use winit::keyboard::{Key as Input, ModifiersState, NamedKey};
 
+/// The three decreasing strokes of the Chats filter, shared by both toolbars.
+pub(crate) fn filter_glyph() -> El {
+    leaf("Only unread", FilterGlyph).decorative()
+}
+
+pub(crate) const HEADER_HEIGHT: Metric = Metric::new("Chats header", 46.);
+pub(crate) fn scope_chip(key: Key, label: &str, selected: bool, pad: Space) -> El {
+    row("Chat scope")
+        .id(key)
+        .h(Metric::new("Chat scope height", 30.))
+        .items_center()
+        .pad_x(pad)
+        .radius(Radius::Full)
+        .states(&BOT_ROW_STATES)
+        .selected(selected)
+        .hit()
+        .focusable()
+        .action(Action::Focus)
+        .action(Action::Click)
+        .semantics(Role::Button)
+        .name_text(label)
+        .child(
+            text(label)
+                .role(roles::ROW)
+                .weight(FontWeight::Medium)
+                .ink(if selected {
+                    Ink::Primary
+                } else {
+                    Ink::Secondary
+                })
+                .truncate(),
+        )
+}
+
+struct FilterGlyph;
+impl koru_draw::el::Leaf for FilterGlyph {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (16., 16.)
+    }
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        _: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        _: koru_draw::el::ElState,
+    ) {
+        let (x, y) = at.centre();
+        for (dy, width) in [(-3., 13.), (0., 9.), (3., 5.)] {
+            koru_draw::scene::fill(
+                scene,
+                root,
+                cx.palette().text_dim,
+                &koru_draw::scene::rrect(x - width / 2., y + dy - 0.6, width, 1.2, 0.6),
+            );
+        }
+    }
+}
+
+pub(super) struct CountBadge(pub koru_ui::NumericBadge);
+impl koru_draw::el::Leaf for CountBadge {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        let r = self.0.rect();
+        (r.w, r.h)
+    }
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        _: &mut TextEngine,
+        at: Rect,
+        _: &FrameCx,
+        _: koru_draw::el::ElState,
+    ) {
+        let r = self.0.rect();
+        self.0.draw(
+            scene,
+            root * Affine::translate(((at.x - r.x) as f64, (at.y - r.y) as f64)),
+        );
+    }
+}
+
 pub(crate) const SEARCH: Key = Key::surface(SURFACE, "search-chats");
 pub(crate) const FIELD: Key = Key::surface(SURFACE, "search-field");
 pub(crate) const ALL: Key = Key::surface(SURFACE, "all-chats");
 pub(crate) const BOTS: Key = Key::surface(SURFACE, "bot-chats");
 pub(crate) const ROOMS: Key = Key::surface(SURFACE, "rooms");
 pub(crate) const UNREAD: Key = Key::surface(SURFACE, "only-unread");
+pub(crate) const FILTER: Key = Key::surface(SURFACE, "chat-filter");
 pub(crate) const SHOW: Key = Key::surface(SURFACE, "show-all-chats");
 pub(crate) const INFO: Key = Key::surface(SURFACE, "hidden-chats");
 pub(crate) const NEW_ROOM: Key = Key::surface(SURFACE, "new-room");
-pub(crate) const PARTS: [Key; 9] = [
-    ALL, BOTS, ROOMS, SEARCH, UNREAD, FIELD, SHOW, INFO, NEW_ROOM,
+pub(crate) const ADD: Key = Key::surface(SURFACE, "new-chat");
+pub(crate) const OPTIONS: Key = Key::surface(SURFACE, "list-options");
+pub(crate) const TITLE: Key = Key::surface(SURFACE, "chats-heading");
+pub(crate) const PARTS: [Key; 11] = [
+    ALL, BOTS, ROOMS, SEARCH, FILTER, FIELD, SHOW, INFO, ADD, OPTIONS, TITLE,
 ];
 pub(crate) const ROOM_PART: &str = "room-chat";
 pub(super) fn thread_number(l: koru_i18n::Lang, n: u64) -> String {
@@ -34,8 +124,26 @@ pub(crate) fn room_key(id: Uuid) -> Key {
     Key::model(id.as_u128(), ROOM_PART)
 }
 
+/// The revision belongs to the row the user saw, including across the
+/// second menu that confirms a move to Trash.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RoomAction {
+    Archive(u64),
+    Unarchive(u64, Uuid),
+    Trash(u64),
+    ConfirmTrash(u64),
+    Cancel,
+}
+
+type RoomReply = std::sync::mpsc::Receiver<Result<ChatId, Failure>>;
+
 #[derive(Default)]
 pub(super) struct Inbox {
+    pub pending_change: Option<RoomReply>,
+    pub change_error: Option<Words>,
+    pub changed_room: Option<ChatId>,
+    pub add_menu: bool,
+    pub filter_menu: bool,
     pub filters: Filters,
     pub rail: Cell<bool>,
     pub input: Option<Rc<RefCell<TextInput>>>,
@@ -77,20 +185,142 @@ impl BotsRoster {
             )
         })
     }
-    pub(crate) fn queue_label(&self) -> String {
-        let mut label = format!(
-            "{} · {}",
-            t(self.lang, Words::QueueAllThreads),
-            thread_number(self.lang, self.waiting_count().unwrap_or_default())
-        );
-        if let Some(line) = self.progress_label() {
-            label.push_str(" · ");
-            label.push_str(&line);
+    pub(super) fn queue_activity(&self) -> String {
+        let waiting = self.waiting_count().unwrap_or_default();
+        let running = self.progress_label();
+        if waiting == 0 {
+            return running.unwrap_or_else(|| t(self.lang, Words::QueueAllDone).to_owned());
         }
-        label
+        let needs = koru_i18n::fill(
+            t(self.lang, Words::QueueNeedsCount),
+            &[&thread_number(self.lang, waiting)],
+        );
+        match running {
+            Some(line) => format!("{needs} · {line}"),
+            None => needs,
+        }
+    }
+
+    pub(crate) fn queue_label(&self) -> String {
+        format!(
+            "{} · {}",
+            t(self.lang, Words::QueueInbox),
+            self.queue_activity()
+        )
     }
     pub(crate) fn rooms(&self) -> &[RoomThread] {
         self.snapshot.as_ref().map_or(&[], |s| s.rooms.as_slice())
+    }
+
+    pub(super) fn listed_rooms(&self) -> impl Iterator<Item = &RoomThread> {
+        self.rooms().iter().chain(
+            self.snapshot
+                .iter()
+                .filter(|_| self.archived_open)
+                .flat_map(|s| &s.archived_rooms),
+        )
+    }
+
+    pub(crate) fn listed_room(&self, chat: ChatId) -> Option<&RoomThread> {
+        self.listed_rooms().find(|r| r.thread == chat.as_uuid())
+    }
+
+    pub(crate) fn room_actions(&self, chat: ChatId) -> Vec<RoomAction> {
+        let Some(room) = self.listed_room(chat) else {
+            return vec![];
+        };
+        if self.writes_blocked()
+            || self.inbox.pending_change.is_some()
+            || self
+                .workspace
+                .is_none_or(|w| w.as_uuid() != room.room.workspace_id)
+        {
+            return vec![];
+        }
+        let rev = room.revision;
+        let mut actions = vec![];
+        match room.lifecycle.as_str() {
+            "active" => actions.push(RoomAction::Archive(rev)),
+            "archived" => {
+                if let Some(source) = room.held_by {
+                    actions.push(RoomAction::Unarchive(rev, source));
+                }
+            }
+            _ => return vec![],
+        }
+        actions.push(RoomAction::Trash(rev));
+        actions
+    }
+
+    pub(crate) fn can_change_room(&self, chat: ChatId, action: RoomAction) -> bool {
+        let requested = match action {
+            RoomAction::Cancel => return true,
+            RoomAction::ConfirmTrash(rev) => RoomAction::Trash(rev),
+            other => other,
+        };
+        self.visible_room(chat) && self.room_actions(chat).contains(&requested)
+    }
+
+    pub(crate) fn change_room(&mut self, thread: ChatId, action: RoomAction) -> bool {
+        use koru_api_client::bot_threads::Command as Thread;
+        if !self.can_change_room(thread, action) {
+            return false;
+        }
+        let id = Uuid::new_v4();
+        let command = match action {
+            RoomAction::Archive(revision) => Thread::ArchiveRoom {
+                id,
+                thread,
+                revision,
+            },
+            RoomAction::Unarchive(revision, source) => Thread::RestoreRoom {
+                id,
+                thread,
+                revision,
+                source,
+            },
+            RoomAction::ConfirmTrash(revision) => Thread::TrashRoom {
+                id,
+                thread,
+                revision,
+            },
+            RoomAction::Cancel | RoomAction::Trash(_) => return false,
+        };
+        let (reply, rx) = std::sync::mpsc::sync_channel(1);
+        if self.link.as_ref().is_some_and(|link| {
+            link.send(Command::Room {
+                command: Box::new(command),
+                reply,
+            })
+        }) {
+            self.inbox.pending_change = Some(rx);
+            self.inbox.change_error = None;
+        } else {
+            self.inbox.change_error = Some(Words::AssignOffline);
+        }
+        true
+    }
+
+    pub(super) fn poll_room_change(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = self.inbox.pending_change.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Err(TryRecvError::Empty) => return false,
+            Ok(Ok(chat)) => self.inbox.changed_room = Some(chat),
+            Ok(Err(Failure::Refused(_))) => self.inbox.change_error = Some(Words::BotsErrNotDone),
+            Ok(Err(Failure::Unanswered)) | Err(TryRecvError::Disconnected) => {
+                self.inbox.change_error = Some(Words::RoomUnknown)
+            }
+        }
+        self.inbox.pending_change = None;
+        self.fresh = false;
+        true
+    }
+
+    pub(crate) fn take_changed_room(&mut self) -> Option<ChatId> {
+        self.inbox.changed_room.take()
     }
 
     pub(crate) fn room_replies(&mut self) -> (&[(ChatId, u64)], bool) {
@@ -126,7 +356,7 @@ impl BotsRoster {
     }
 
     pub(crate) fn visible_room(&self, chat: ChatId) -> bool {
-        self.rooms().iter().any(|r| {
+        self.listed_rooms().any(|r| {
             r.thread == chat.as_uuid()
                 && self.inbox.filters.visibility(
                     Kind::Rooms,
@@ -201,7 +431,7 @@ impl BotsRoster {
                 ),
             );
         }
-        for r in self.rooms() {
+        for r in self.listed_rooms() {
             let chat = ChatId::from_uuid(r.thread);
             add(
                 Item::Room(r),
@@ -213,7 +443,7 @@ impl BotsRoster {
                 ),
             );
         }
-        if !self.rooms().is_empty() {
+        if self.listed_rooms().next().is_some() {
             out.items
                 .sort_by_key(|item| std::cmp::Reverse(item.recent()));
         }
@@ -236,14 +466,21 @@ impl BotsRoster {
             stops.extend(self.thread_keys());
             return;
         }
+        // Keep the pinned queue as the keyboard landing point.
+        if self.waiting_count().is_some() {
+            stops.push(ALL_THREADS);
+        }
         if self.snapshot.is_some() && !self.inbox.rail.get() {
-            stops.extend([ALL, BOTS, ROOMS, SEARCH, UNREAD]);
-            if self.inbox.input.is_some() {
+            if self.has_chat_header() {
+                stops.extend([FILTER, ADD, OPTIONS]);
+            }
+            if self.compact || self.inbox.input.is_some() {
                 stops.push(FIELD);
             }
-            if self.offers_room() {
-                stops.push(NEW_ROOM);
+            if self.inbox.input.is_some() {
+                stops.push(SEARCH);
             }
+            stops.extend([ALL, BOTS, ROOMS]);
         }
         for item in self.selection().items {
             match item {
@@ -282,7 +519,7 @@ impl BotsRoster {
             return false;
         }
         if key.part == ROOM_PART {
-            let Some(room) = self.rooms().iter().find(|r| room_key(r.thread) == key) else {
+            let Some(room) = self.listed_rooms().find(|r| room_key(r.thread) == key) else {
                 return false;
             };
             let chat = ChatId::from_uuid(room.thread);
@@ -293,6 +530,9 @@ impl BotsRoster {
             return true;
         }
         match key {
+            ADD if self.has_chat_header() => self.inbox.add_menu = true,
+            FILTER if self.has_chat_header() => self.inbox.filter_menu = true,
+            OPTIONS if self.has_chat_header() => self.navigation.menu = Some((None, None)),
             NEW_ROOM => return self.begin_room(),
             ALL => self.inbox.filters.kind = Kind::All,
             BOTS => self.inbox.filters.kind = Kind::Bots,
@@ -310,11 +550,14 @@ impl BotsRoster {
                 }
             }
             FIELD if self.inbox.input.is_some() => {}
+            FIELD if self.compact => return self.press_chat(SEARCH),
             _ => return false,
         }
         self.focus = Some(match key {
-            SHOW => UNREAD,
-            SEARCH if self.inbox.input.is_some() => FIELD,
+            SHOW | UNREAD if self.compact => ALL,
+            SHOW | UNREAD => FILTER,
+            SEARCH if self.inbox.input.is_some() || self.compact => FIELD,
+            SEARCH => ALL,
             _ => key,
         });
         self.scroll = 0.;
@@ -338,7 +581,7 @@ impl BotsRoster {
         if self.inbox.input.is_some() && matches!(key, Input::Named(NamedKey::Escape)) {
             return self.press_chat(SEARCH);
         }
-        if self.focus != Some(FIELD) {
+        if self.focus != Some(FIELD) || self.inbox.input.is_none() {
             if self.inbox.input.is_some()
                 || mods.alt_key()
                 || mods.control_key()
@@ -428,101 +671,189 @@ impl BotsRoster {
         }
         e
     }
-    pub(super) fn chat_filters(&self) -> Option<El> {
-        self.snapshot.as_ref()?;
-        let f = &self.inbox.filters;
-        let mut controls = vec![
-            self.filter_control(ALL, Words::QueueAll, f.kind == Kind::All, None),
-            self.filter_control(BOTS, Words::BotsTitle, f.kind == Kind::Bots, None),
-            self.filter_control(ROOMS, Words::RoomPaneRooms, f.kind == Kind::Rooms, None),
-            self.filter_control(
-                SEARCH,
-                if self.inbox.input.is_some() {
-                    Words::BotsDialogCancel
-                } else {
-                    Words::InboxSearch
-                },
-                self.inbox.input.is_some(),
-                Some(if self.inbox.input.is_some() {
-                    icons::WINDOW_CLOSE
-                } else {
-                    icons::SEARCH
-                }),
+    pub(crate) fn set_compact(&mut self, compact: bool) {
+        self.compact = compact;
+    }
+
+    pub(crate) fn has_chat_header(&self) -> bool {
+        self.snapshot.is_some() && !self.compact && !self.lane_expanded()
+    }
+
+    pub(crate) fn take_add_menu(&mut self) -> bool {
+        std::mem::take(&mut self.inbox.add_menu)
+    }
+
+    pub(crate) fn take_filter_menu(&mut self) -> bool {
+        std::mem::take(&mut self.inbox.filter_menu)
+    }
+
+    pub(crate) fn set_unread_filter(&mut self, unread: bool) -> bool {
+        self.only_unread() == unread || self.press_key(UNREAD)
+    }
+
+    pub(crate) fn only_unread(&self) -> bool {
+        self.inbox.filters.unread
+    }
+
+    pub(crate) fn filter_label(&self) -> Words {
+        if self.only_unread() {
+            Words::InboxShowAll
+        } else {
+            Words::InboxOnlyUnread
+        }
+    }
+
+    pub(super) fn header_button(&self, key: Key, words: Words, glyph: El) -> El {
+        let size = Metric::new("Chats header action", 30.);
+        row("Chats header action")
+            .id(key)
+            .w(size)
+            .h(size)
+            .items_center()
+            .radius(Radius::M)
+            .states(&BOT_ROW_STATES)
+            .hit()
+            .focusable()
+            .action(Action::Focus)
+            .action(Action::Click)
+            .semantics(Role::Button)
+            .name_text(t(self.lang, words))
+            .child(spacer())
+            .child(glyph)
+            .child(spacer())
+    }
+    pub(super) fn chat_header(&self) -> El {
+        use crate::panes::explore;
+        let button = |key, words, glyph| self.header_button(key, words, glyph);
+        let mut parts = vec![
+            explore::pane_title(TITLE, t(self.lang, Words::BotsTitle)),
+            button(FILTER, Words::A11yTaskFilters, filter_glyph()).selected(self.only_unread()),
+            button(
+                ADD,
+                Words::ChatsNew,
+                icon(icons::PLUS, IconSize::M)
+                    .decorative()
+                    .ink(Ink::Secondary),
             ),
-            self.filter_control(
-                UNREAD,
-                if f.unread {
-                    Words::InboxShowAll
-                } else {
-                    Words::InboxOnlyUnread
-                },
-                f.unread,
-                Some(icons::FADERS),
+            button(
+                OPTIONS,
+                Words::A11yMoreActions,
+                icon(icons::DOTS_THREE, IconSize::M)
+                    .decorative()
+                    .ink(Ink::Secondary),
             ),
         ];
         if self.lang.is_rtl() {
-            controls.reverse();
+            parts.reverse();
         }
-        let mut filters = col("Chat filters").gap(Space::S1).pad_x(Space::S1).child(
-            row("Chat scopes")
-                .items_center()
-                .gap(Space::S0_5)
-                .children(controls),
-        );
-        if let Some(input) = &self.inbox.input {
+        row("Chats header")
+            .h(HEADER_HEIGHT)
+            .items_center()
+            .gap(Space::S0_5)
+            .pad_x(Space::S2)
+            .pad_start(Space::S4)
+            .children(parts)
+    }
+
+    pub(super) fn chat_filters(&self, width: f32) -> Option<El> {
+        self.snapshot.as_ref()?;
+        let f = &self.inbox.filters;
+        let mut filters = col("Chat filters").gap(Space::S2).pad_x(Space::S2);
+        if self.compact || self.inbox.input.is_some() {
             let placeholder = t(self.lang, Words::InboxSearch);
             let focused = self.focus == Some(FIELD);
-            filters = filters.child(
+            let field = if let Some(input) = &self.inbox.input {
                 leaf(
                     "Chat search",
                     TextInputLeaf {
                         input: input.clone(),
-                        style: InputStyle::form(focused),
+                        // The whole row owns the form plate, including the close button.
+                        style: InputStyle {
+                            fill: None,
+                            border: None,
+                            ..InputStyle::form(focused)
+                        },
                         focused,
                         placeholder: placeholder.into(),
-                        height: 32.,
+                        height: 34.,
                     },
                 )
                 .semantic()
-                .id(FIELD)
-                .hit()
-                .focusable()
-                .action(Action::Focus)
-                .action(Action::Click)
-                .semantics(Role::TextInput)
-                .name_text(placeholder.to_owned()),
-            );
-        }
-        if self.offers_room() {
-            let label = t(self.lang, Words::RoomNew);
-            let mut parts = vec![
-                icon(icons::PLUS, IconSize::M).decorative(),
-                text(label).role(roles::ROW).fill().truncate(),
-            ];
-            if self.lang.is_rtl() {
-                parts.reverse();
-            }
-            filters = filters.child(
-                row("New room")
-                    .id(NEW_ROOM)
-                    .min_h(metrics::NAV_ROW_MIN)
+            } else {
+                row("Chat search")
                     .items_center()
-                    .gap(Space::S2)
-                    .pad_x(Space::S2)
+                    .pad_x(Space::S3)
+                    .h(Metric::new("Search height", 34.))
                     .radius(Radius::M)
+                    .bg(Surface::Chip)
                     .states(&BOT_ROW_STATES)
+                    .child(
+                        text(placeholder)
+                            .role(roles::UI)
+                            .ink(Ink::Secondary)
+                            .fill()
+                            .truncate(),
+                    )
+            };
+            let mut parts = vec![
+                field
+                    .fill()
+                    .id(FIELD)
                     .hit()
                     .focusable()
                     .action(Action::Focus)
                     .action(Action::Click)
-                    .semantics(Role::Button)
-                    .name_text(label.to_owned())
-                    .children(parts),
-            );
+                    .semantics(Role::TextInput)
+                    .name_text(placeholder),
+            ];
+            if self.inbox.input.is_some() {
+                parts.push(self.filter_control(
+                    SEARCH,
+                    Words::BotsDialogCancel,
+                    false,
+                    Some(icons::WINDOW_CLOSE),
+                ));
+            }
+            if self.lang.is_rtl() {
+                parts.reverse();
+            }
+            let mut search = row("Search chats").items_center().children(parts);
+            if self.inbox.input.is_some() {
+                search = search
+                    .bg(Surface::Raised)
+                    .radius(Radius::L)
+                    .pad_x(Space::S1);
+            }
+            filters = filters.child(search);
         }
-        Some(filters)
+        let mut controls = [
+            (ALL, Words::QueueAll, Kind::All),
+            (BOTS, Words::BotsTitle, Kind::Bots),
+            (ROOMS, Words::RoomPaneRooms, Kind::Rooms),
+        ]
+        .map(|(key, words, kind)| {
+            let pad = if width < 210. {
+                Space::S2
+            } else {
+                Space::Px(13.)
+            };
+            scope_chip(key, t(self.lang, words), f.kind == kind, pad)
+                .max_w(Metric::new("Chat scope limit", (width - 28.) / 3.))
+        });
+        if self.lang.is_rtl() {
+            controls.reverse();
+        }
+        let scopes = row("Chat scopes")
+            .pad_start(Space::S2)
+            .items_center()
+            .gap(Space::S0_5)
+            .children(controls);
+        Some(filters.child(if self.lang.is_rtl() {
+            row("Chat scope alignment").child(spacer()).child(scopes)
+        } else {
+            scopes
+        }))
     }
-
     pub(super) fn rail_chats(&self) -> Vec<El> {
         self.selection()
             .items
@@ -547,6 +878,9 @@ impl BotsRoster {
             .join(", ");
         if preview.is_empty() {
             preview = t(self.lang, Words::QueueRoom).into();
+        }
+        if r.lifecycle == "archived" {
+            preview = format!("{} · {preview}", t(self.lang, Words::BotsArchived));
         }
         let avatar = if let Some(faces) = RoomAvatar::new(r, 36) {
             leaf("Room faces", faces).decorative()
@@ -610,13 +944,11 @@ impl BotsRoster {
             match item {
                 Item::Bot(b) => {
                     rows.push(self.bot_row(b));
-                    if self.selected == Some(b.id) && self.lane_shown() {
-                        rows.push(
-                            col("Open Bot threads")
-                                .pad_x(Space::S2)
-                                .gap(Space::S0_5)
-                                .children(self.thread_rows()),
-                        );
+                    if self.selected == Some(b.id)
+                        && self.lane_shown()
+                        && let Some(group) = self.nested_threads()
+                    {
+                        rows.push(group);
                     }
                 }
                 Item::Room(r) => rows.push(self.room_row(r, false)),
@@ -659,6 +991,7 @@ impl BotsRoster {
     pub(crate) fn inbox_revision(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.compact.hash(&mut h);
         self.snapshot.is_some().hash(&mut h);
         self.snapshot
             .as_ref()
@@ -674,7 +1007,8 @@ impl BotsRoster {
         self.search_text().hash(&mut h);
         self.inbox.open.hash(&mut h);
         self.navigation.current.hash(&mut h);
-        for r in self.rooms() {
+        for r in self.listed_rooms() {
+            r.lifecycle.hash(&mut h);
             r.thread.hash(&mut h);
             r.title.hash(&mut h);
             r.updated_at_ms.hash(&mut h);

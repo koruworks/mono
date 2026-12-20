@@ -762,6 +762,8 @@ pub struct ExploreView {
     /// The order the rail's views sit in, which the person drags
     /// (`sidebar::rail_order`, `apps_rail_drag`).
     rail_order: RailOrder,
+    /// Temporary while the standalone window is open. Never saved in rail_order.
+    standalone_chats: bool,
     /// A view's square held by the pointer.
     rail_drag: Option<apps_rail_drag::RailDrag>,
     pub(crate) mini_app_pins: Vec<koru_settings::pins::Pin>,
@@ -5322,6 +5324,16 @@ impl ExploreView {
         if self.showing_bots_rail(area) {
             return area.y + self.lane_height() + HEADER_PAD;
         }
+        if self.roster_owns_heading() {
+            let top = area.y + self.lane_height();
+            if self.bots.lane_expanded() {
+                return top;
+            }
+            // Center the roster's own title row on the navigator heading.
+            return top
+                + HEADER_PAD
+                + (HEADER_H - crate::bots::roster::inbox::HEADER_HEIGHT.value) * 0.5;
+        }
         self.heading_band(area).y + HEADER_H + theme::NAV_PAD + self.quick_band()
     }
 
@@ -5911,7 +5923,12 @@ impl ExploreView {
     ///
     /// [`content_area`]: Self::content_area
     pub(crate) fn above_footer(&self, area: Rect) -> Rect {
-        let inner = self.content_area(area);
+        // The shared Chats list supplies its own gutters in every host.
+        let inner = if self.roster_owns_heading() && !self.showing_bots_rail(area) {
+            area
+        } else {
+            self.content_area(area)
+        };
         Rect::new(
             inner.x,
             inner.y,
@@ -6858,6 +6875,11 @@ impl ExploreView {
     pub fn toggle_fold_at(&mut self, area: Rect, viewport: (f32, f32), x: f32, y: f32) -> bool {
         if self.popover_at(area, viewport, x, y).is_some() {
             return false;
+        }
+        if self.showing_bots() {
+            return self
+                .bots
+                .double_click_bot(self.above_footer(area), self.rows_top(area), x, y);
         }
         if self.showing_tasks() {
             let top = self.rows_top(area);
@@ -8261,7 +8283,7 @@ impl ExploreView {
                 },
             );
         }
-        if !self.showing_bots_rail(area) {
+        if !self.showing_bots_rail(area) && !self.roster_owns_heading() {
             {
                 let band = self.heading_band(area);
                 let _section = koru_draw::inspect::scope(
@@ -9909,6 +9931,7 @@ mod apps_rail_drag;
 mod apps_rail_elements;
 mod canvases;
 mod heading_elements;
+pub(crate) use heading_elements::pane_title;
 pub mod home_nav;
 pub(crate) mod organization_sync;
 pub(crate) mod quick_filter;

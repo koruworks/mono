@@ -7,8 +7,63 @@ fn header(host: Host) -> Header {
         title: "ملخص · A long assignment title ".repeat(8),
         bot: "Research".into(),
         avatar: 0,
+        room_avatar: None,
         status: "A long status ".repeat(12),
         ink: Ink::Secondary,
+    }
+}
+
+#[test]
+fn floating_name_hugs_the_picker_in_one_row_even_when_the_title_elides() {
+    let mut engine = TextEngine::new();
+    for lang in [Lang::En, Lang::Ar] {
+        let mut h = header(Host::Desktop { can_float: true });
+        h.title = "Claudio".into();
+        h.status.clear();
+        let mut chat = KoruSmallChat::new(h);
+        chat.enable_thread_picker(true);
+        chat.set_window_pin(false);
+        for (width, split) in [(900., true), (380., false), (256., true)] {
+            chat.set_list_header(split.then_some(HEIGHT));
+            for long in [false, true] {
+                if long {
+                    chat.update(header(Host::Desktop { can_float: true }));
+                }
+                chat.layout(&mut engine, Rect::new(10., 15., width, 450.), lang);
+                let frame = &chat.frame.as_ref().unwrap().1;
+                assert!(frame.diagnostics.is_empty(), "{:?}", frame.diagnostics);
+                assert_eq!(chat.header_rect().unwrap().h, HEIGHT.value);
+                let face = frame.node(FACE).unwrap().rect;
+                assert_eq!((face.w, face.h), (24., 24.));
+                let (_, label, title) = chat.identity().unwrap();
+                assert!(label.contains(chat.title()));
+                assert!(title.h < 30.);
+                let button = |control| chat.controls().iter().find(|b| b.control == control);
+                assert_eq!(button(Control::Back).is_some(), !split);
+                let picker = button(Control::Threads).unwrap().rect;
+                let gap = if lang.is_rtl() {
+                    title.x - picker.x - picker.w
+                } else {
+                    picker.x - title.x - title.w
+                };
+                assert!((-0.01..=4.01).contains(&gap));
+                if !long {
+                    assert!(title.w < 100.);
+                }
+                assert_eq!(face.centre().1, title.centre().1);
+                assert_eq!(picker.centre().1, title.centre().1);
+                assert!(button(Control::Close).is_some());
+                let (x, y) = title.centre();
+                assert_eq!(chat.hit(x, y).unwrap().control, Control::Threads);
+                let mut short = chat.header.clone();
+                short.title = "Claudio".into();
+                short.status.clear();
+                chat.update(short);
+            }
+        }
+        chat.enter(true);
+        chat.layout(&mut engine, Rect::new(0., 0., 900., 450.), lang);
+        assert!(chat.controls().iter().any(|b| b.control == Control::Back));
     }
 }
 

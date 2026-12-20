@@ -199,6 +199,9 @@ impl MainView {
     }
 
     pub(crate) fn open_workspace_room(&mut self, thread: ChatId) -> bool {
+        if self.page_showing(thread) {
+            return self.finish_page_chat(true, false);
+        }
         self.begin_page_thread(Some(thread), true, false)
     }
 
@@ -224,8 +227,16 @@ impl MainView {
         if !self.room_can_find(chat, visit) {
             return false;
         }
-        if visit.is_none() && !self.open_workspace_room(chat) {
-            return false;
+        if visit.is_none() {
+            if !self.open_workspace_room(chat) {
+                return false;
+            }
+            if !self.assignment_slot.open() {
+                return match self.active_view() {
+                    TabView::Bot(view) if view.chat_id() == chat => view.find_in_chat(),
+                    _ => false,
+                };
+            }
         }
         let Some(p) = self.assignment_slot.current.as_mut() else {
             return false;

@@ -80,7 +80,7 @@ pub(crate) mod new_room;
 mod summary;
 pub(crate) mod threads;
 pub(crate) use allowance_strip::AllowanceAction;
-pub(crate) use navigation::{float_key, more_key};
+pub(crate) use navigation::more_key;
 
 /// The surface every key below that names no Bot belongs to.
 pub(crate) const SURFACE: &str = "bots";
@@ -194,7 +194,7 @@ pub(crate) fn row_key(bot: BotId) -> Key {
 
 /// A Bot row's treatments, the library's: the open Bot on the card, the
 /// pointer's row tinted, the keyboard's ringed.
-static BOT_ROW_STATES: StateRecipe = StateRecipe {
+pub(crate) static BOT_ROW_STATES: StateRecipe = StateRecipe {
     name: "bot row",
     base: Look::NONE,
     selected: Look::bg(Surface::Selected),
@@ -328,6 +328,7 @@ impl Press {
 
 #[derive(Default)]
 pub(crate) struct BotsRoster {
+    compact: bool,
     threads: threads::Lane,
     navigation: navigation::Navigation,
     inbox: inbox::Inbox,
@@ -524,6 +525,11 @@ impl BotsRoster {
 
     pub(crate) fn bots(&self) -> &[RosterBot] {
         &self.bots
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn icon_snapshot(&self) -> Option<&std::sync::Arc<crate::bots_hub::Snapshot>> {
+        self.snapshot.as_ref()
     }
 
     /// What the roster has done, for a test to count.
@@ -859,13 +865,15 @@ impl BotsRoster {
             && !self.archived_fresh
             && self.ask_archived();
         let answered = self.poll();
-        let room = self.maintain_room_form();
+        let room = self.maintain_room_form() | self.poll_room_change();
         let activity = !shared && self.ask_activity();
         let team = !self.writes_blocked() && self.ask_team();
         let acc_gen = crate::agent_accounts::generation();
         let allow_gen = super::allowance::generation();
-        let gen_moved = acc_gen != self.allowance.last_accounts_gen
-            || allow_gen != self.allowance.last_allowance_gen;
+        // No allowance row can change before the roster has loaded.
+        let gen_moved = self.load == Load::Ready
+            && (acc_gen != self.allowance.last_accounts_gen
+                || allow_gen != self.allowance.last_allowance_gen);
         let allowance_changed = if gen_moved {
             self.allowance.last_accounts_gen = acc_gen;
             self.allowance.last_allowance_gen = allow_gen;
@@ -1625,6 +1633,7 @@ impl BotsRoster {
     pub(crate) fn awaiting(&self) -> bool {
         self.shown
             && (self.room_pending()
+                || self.inbox.pending_change.is_some()
                 || self.in_flight
                 || self.activity_in_flight
                 || self.archived_in_flight
@@ -1692,9 +1701,6 @@ impl BotsRoster {
         // as `bot_row` draws them: the pointer and an assistive technology
         // press those too.
         let mut stops: Vec<Key> = Vec::new();
-        if self.waiting_count().is_some() {
-            stops.push(ALL_THREADS);
-        }
         self.chat_stops(&mut stops);
         if self.inbox.rail.get() || self.is_filtered() {
             return stops;
@@ -1894,16 +1900,9 @@ impl BotsRoster {
     /// background must not fall through to the view beside the column.
     pub(crate) fn mouse_down(&mut self, area: Rect, top: f32, x: f32, y: f32) -> bool {
         let hit = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y));
-        if let Some(key) = hit.filter(|k| matches!(k.part, "bot-float" | "bot-put-back")) {
-            if let Some(bot) = self
-                .bots
-                .iter()
-                .find(|b| float_key(b.id, self.floating(b.id)) == key && self.visible_bot(b))
-                .map(|b| b.id)
-                && let Some(word) = self.float_action(bot)
-            {
-                self.request_float(bot, word, None);
-            }
+        if let Some(key) = hit
+            && self.press_inactive_thread_control(key)
+        {
             return true;
         }
         if let Some(key) = hit.filter(|k| k.part.starts_with("thread-")) {
@@ -1911,6 +1910,9 @@ impl BotsRoster {
                 && self.press_thread(key)
             {
                 self.thread_click(key, rect, x, y);
+                if let Some(bot) = self.thread_control_owner(key) {
+                    self.focus = Some(row_key(bot));
+                }
             }
             return true;
         }
@@ -2021,8 +2023,8 @@ impl BotsRoster {
                             || k.part.starts_with("thread-")
                     })
             });
-        let hover = if archived.is_some() {
-            None
+        let hover = if let Some(key) = archived {
+            self.thread_control_owner(key)
         } else {
             self.bot_at(area, top, x, y)
         };
@@ -2051,10 +2053,10 @@ impl BotsRoster {
             return None;
         }
         let key = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y))?;
-        self.rows().map(|bot| bot.id).find(|bot| {
-            row_key(*bot) == key
-                || more_key(*bot) == key
-                || float_key(*bot, self.floating(*bot)) == key
+        self.thread_control_owner(key).or_else(|| {
+            self.rows()
+                .map(|bot| bot.id)
+                .find(|bot| row_key(*bot) == key || more_key(*bot) == key)
         })
     }
 
@@ -2078,7 +2080,7 @@ impl BotsRoster {
             Load::Unavailable => Some(Words::BotsUnavailable),
             Load::Denied => Some(Words::BotsNoAccess),
             Load::UpdateRequired => Some(Words::BotsUpdateRequired),
-            Load::Cold | Load::Ready => None,
+            Load::Cold | Load::Ready => self.inbox.change_error,
         }
     }
 
@@ -2101,11 +2103,12 @@ impl BotsRoster {
         } else {
             name
         };
-        let preview = if self.floating(bot.id) {
-            t(self.lang, Words::FloatBotActive).to_owned()
+        let name = if self.floating(bot.id) {
+            format!("{name}, {}", t(self.lang, Words::FloatBotActive))
         } else {
-            summary::caption(bot, self.lang)
+            name
         };
+        let preview = summary::caption(bot, self.lang);
         let name = if preview.is_empty() {
             name
         } else {
@@ -2139,8 +2142,6 @@ impl BotsRoster {
         });
         let preview = if let Some(status) = allowance_subline {
             status
-        } else if self.floating(bot.id) {
-            t(self.lang, Words::FloatBotActive).into()
         } else if bot.paused {
             t(self.lang, Words::BotsPaused).into()
         } else if self.held_with_team(bot) {
@@ -2159,10 +2160,9 @@ impl BotsRoster {
             },
         )
         .decorative();
-        let mut tail = vec![self.more_button(bot.id)];
-        if let Some(button) = self.float_button(bot) {
-            tail.push(button);
-        }
+        let mut tail = vec![];
+        let nested = selected && self.lane_shown();
+        tail.push(self.more_button(bot.id));
         if allowance_exhausted.is_some() {
             tail.push(
                 koru_draw::el::leaf("Bot allowance paused dot", allowance_strip::AmberDotLeaf)
@@ -2171,23 +2171,24 @@ impl BotsRoster {
         } else if self.has_unread(bot.id) {
             tail.push(self.unread_mark());
         }
+        tail.extend(self.bot_thread_buttons(bot.id, nested));
+        let tail = row("Bot controls").items_center().children(tail);
         let primary = koru_chats_ui::inbox::ChatRow {
             key,
             kind: koru_chats_ui::inbox::Kind::Bots,
             name: &bot.display_name(self.lang),
             preview,
             label: self.accessible_name(bot),
-            selected,
+            selected: selected && !nested,
             stale: self.writes_blocked(),
             rtl: self.lang.is_rtl(),
         }
-        .element(avatar, tail)
+        .element(avatar, [tail])
         .fill();
         // The margins press the row's primary, so the whole band is the row.
         col("Bot block").child(
             row("Bot row")
                 .min_h(super::faces::ROW_MIN)
-                .pad_x(alias::ROW_PLATE_INSET)
                 .hit_as(key)
                 .child(primary),
         )
@@ -2229,14 +2230,9 @@ impl BotsRoster {
             let key = frame.hit_at(x, y)?;
             if !Self::is_rail(area) {
                 let id = match key {
-                    inbox::SEARCH => (1u64 << 61) + 1,
-                    inbox::UNREAD => (1u64 << 61) + 2,
-                    _ if matches!(key.part, "bot-float" | "bot-put-back") => {
-                        let koru_draw::el::Object::Model(id) = key.object else {
-                            return None;
-                        };
-                        (1u64 << 62) ^ id as u64
-                    }
+                    inbox::ADD => (1u64 << 61) + 1,
+                    inbox::OPTIONS => (1u64 << 61) + 3,
+                    inbox::FILTER => (1u64 << 61) + 2,
                     _ => return None,
                 };
                 let node = frame.node(key)?;
@@ -2321,7 +2317,7 @@ impl BotsRoster {
                                 name: bot.name.clone(),
                                 pose: self.face_pose(bot),
                                 live: Some(self.live_face(bot.id)),
-                                size: super::faces::LIST_FACE,
+                                size: super::faces::RAIL_FACE,
                                 badge: self.has_unread(bot.id),
                             },
                         )
@@ -2349,50 +2345,110 @@ impl BotsRoster {
         Some(count.to_answer + count.to_read)
     }
 
-    fn all_threads(&self, rail: bool) -> Option<El> {
+    fn all_threads(&self, rail: bool, engine: &mut TextEngine) -> Option<El> {
+        use koru_draw::el::{leaf, spacer};
+        use koru_draw::theme::{FontWeight, Metric};
         let count = self.waiting_count()?;
-        let label = t(self.lang, Words::QueueAllThreads);
-        let badge = koru_i18n::time::LocaleFormat::for_system(Some(self.lang.tag()), None)
-            .whole_number_input(count.min(u32::MAX as u64) as u32);
-        let mut children = vec![];
-        if !rail {
-            let mut lines = col("Thread counts")
-                .gap(Space::S0_5)
-                .fill()
-                .child(text(label).role(roles::UI).truncate());
-            if let Some(words) = self.progress_label() {
-                lines = lines.child(text(words).role(roles::META).ink(Ink::Secondary).truncate());
+        let rtl = self.lang.is_rtl();
+        let label = t(self.lang, Words::QueueInbox);
+        let badge = (rail && count > 0)
+            .then(|| {
+                koru_ui::NumericBadge::measure(
+                    engine,
+                    Rect::new(0., 0., 0., 0.),
+                    &inbox::thread_number(self.lang, count),
+                )
+            })
+            .flatten()
+            .map(|badge| leaf("Waiting cards", inbox::CountBadge(badge)).decorative());
+        let mut parts = vec![];
+        let side = super::faces::LIST_FACE;
+        let glyph = icon(icons::TRAY, IconSize::L)
+            .decorative()
+            .ink(if count > 0 {
+                Ink::Accent
+            } else {
+                Ink::Secondary
+            });
+        if rail {
+            parts.push(spacer());
+            parts.push(badge.unwrap_or(glyph));
+            parts.push(spacer());
+        } else {
+            parts.push(
+                row("Threads avatar")
+                    .w(side)
+                    .h(side)
+                    .radius(Radius::L)
+                    .bg(Surface::Chip)
+                    .items_center()
+                    .child(spacer())
+                    .child(glyph)
+                    .child(spacer()),
+            );
+            let mut lines = col("Thread counts").fill().gap(Space::S0_5).child(
+                text(label)
+                    .role(roles::UI)
+                    .weight(FontWeight::SemiBold)
+                    .truncate(),
+            );
+            lines = lines.child(
+                text(self.queue_activity())
+                    .named("Thread activity")
+                    .role(roles::META)
+                    .ink(if count > 0 {
+                        Ink::Accent
+                    } else {
+                        Ink::Secondary
+                    })
+                    .truncate(),
+            );
+            parts.push(lines);
+            if rtl {
+                parts.reverse();
             }
-            children.push(lines);
         }
-        children.push(text(badge.clone()).role(roles::UI).ink(Ink::Accent));
-        if self.lang.is_rtl() {
-            children.reverse();
-        }
-        Some(
-            row("All threads")
-                .id(ALL_THREADS)
+        let entry = row("Inbox")
+            .id(ALL_THREADS)
+            .items_center()
+            .states(&BOT_ROW_STATES)
+            .hit()
+            .focusable()
+            .action(Action::Click)
+            .action(Action::Focus)
+            .semantics(Role::Button)
+            .name_text(self.queue_label())
+            .children(parts);
+        Some(if rail {
+            row("Inbox rail slot")
+                .child(spacer())
+                .child(
+                    entry
+                        .w(super::faces::RAIL_TILE)
+                        .h(super::faces::RAIL_TILE)
+                        .radius(Radius::L),
+                )
+                .child(spacer())
+                .pad_bottom(Space::S1)
+        } else {
+            col("Pinned chats")
                 .pad_x(Space::S2)
-                .min_h(metrics::NAV_ROW_MIN)
-                .items_center()
-                .radius(Radius::M)
-                .states(&BOT_ROW_STATES)
-                .hit()
-                .focusable()
-                .action(Action::Click)
-                .action(Action::Focus)
-                .semantics(Role::Button)
-                .name_text(self.queue_label())
-                .children(children),
-        )
+                .pad_top(Space::S1)
+                .child(
+                    entry
+                        .pad_x(Space::S2)
+                        .gap(Space::S2_5)
+                        .min_h(Metric::new("Pinned chat", 52.))
+                        .radius(Radius::M),
+                )
+        })
     }
-
-    fn tree_for(&self, rail: bool) -> El {
+    fn tree_for(&self, area: Rect, engine: &mut TextEngine) -> El {
+        let rail = Self::is_rail(area);
         if rail {
             return col("Bots roster")
                 .id(Key::surface(SURFACE, "roster"))
-                .pad_top(Space::S1)
-                .children(self.all_threads(true))
+                .children(self.all_threads(true, engine))
                 .child(
                     scroll_y("Bots list")
                         .id(LIST)
@@ -2407,13 +2463,16 @@ impl BotsRoster {
         }
         let mut root = col("Bots roster")
             .id(Key::surface(SURFACE, "roster"))
-            .pad_top(Space::S1)
-            .gap(Space::S1);
+            .gap(Space::S0_5);
+        if self.has_chat_header() {
+            // Keep the title, filters and avatars on the navigator's text inset.
+            root = root.pad_start(Space::S0_5).child(self.chat_header());
+        }
         if let Some(notice) = self.notice() {
             root = root.child(Self::sentence("Bots notice", NOTICE, t(self.lang, notice)));
         }
         if self.lane_expanded() {
-            return root.child(
+            return root.child(self.thread_header()).child(
                 scroll_y("Bot threads")
                     .id(LIST)
                     .fill()
@@ -2422,12 +2481,13 @@ impl BotsRoster {
                     .gap(Space::S1)
                     .semantics(Role::List)
                     .name(Words::BotThreads)
+                    .pad_x(Space::S2)
                     .children(self.thread_rows()),
             );
         }
         root = root
-            .children(self.chat_filters())
-            .children(self.all_threads(false))
+            .children(self.chat_filters(area.w))
+            .children(self.all_threads(false, engine))
             .children(self.team_section());
         root = root.children(allowance_strip::build(
             &self.allowance,
@@ -2436,7 +2496,7 @@ impl BotsRoster {
         ));
         if self.load == Load::Ready
             && self.bots.is_empty()
-            && self.rooms().is_empty()
+            && self.listed_rooms().next().is_none()
             && !self.is_filtered()
         {
             // No active Bot: one short line (O155: the pitch and *New bot*
@@ -2461,6 +2521,7 @@ impl BotsRoster {
         root.child(
             scroll_y("Bots list")
                 .id(LIST)
+                .pad_x(Space::S2)
                 .fill()
                 .offset(self.scroll)
                 .scrollbar()
@@ -3175,7 +3236,7 @@ impl BotsRoster {
 
     #[cfg(test)]
     fn layout(&self, engine: &mut TextEngine, area: Rect, top: f32) -> (El, Frame) {
-        let tree = self.tree_for(Self::is_rail(area));
+        let tree = self.tree_for(area, engine);
         let frame = tree.layout(
             engine,
             &mut self.cache.borrow_mut(),
@@ -3201,7 +3262,7 @@ impl BotsRoster {
             let mut slot = self.cached_frame.borrow_mut();
             let miss = slot.as_ref().is_none_or(|cached| cached.key != key);
             if miss {
-                let tree = self.tree_for(Self::is_rail(area));
+                let tree = self.tree_for(area, engine);
                 let frame = tree.layout(
                     engine,
                     &mut self.cache.borrow_mut(),
@@ -3251,6 +3312,28 @@ impl BotsRoster {
         }
         let clamped = self.with_cached_layout(engine, area, top, |tree, frame, engine| {
             frame.paint(tree, scene, root, engine);
+            if self.inbox.input.is_some()
+                && let Some(r) = frame.rect_of("Search chats")
+            {
+                let style = koru_ui::text_input::InputStyle::form(self.focus == Some(inbox::FIELD));
+                if let Some(color) = style.border {
+                    let shape = koru_draw::scene::rrect(r.x, r.y, r.w, r.h, style.radius);
+                    let _scope = koru_draw::inspect::scope(
+                        "Search chats",
+                        "input",
+                        root,
+                        koru_draw::scene::rect(r.x, r.y, r.w, r.h),
+                        |_| {},
+                    );
+                    koru_draw::scene::stroke(
+                        scene,
+                        root,
+                        color,
+                        koru_draw::theme::BORDER_W,
+                        &shape,
+                    );
+                }
+            }
             frame
                 .node(LIST)
                 .and_then(|node| node.scroll)
@@ -3320,7 +3403,12 @@ impl BotsRoster {
                 }
                 None
             })?;
-            let face_rect = super::faces::centred(face_node.rect, super::faces::LIST_FACE.value);
+            let side = if rail {
+                super::faces::RAIL_FACE
+            } else {
+                super::faces::LIST_FACE
+            };
+            let face_rect = super::faces::centred(face_node.rect, side.value);
             let badge = rail && self.has_unread(bot.id);
             let pad = 1.0;
             let extra_br = if badge { 4.5 } else { pad };

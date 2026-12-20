@@ -38,8 +38,8 @@ const ANSWER_CAPACITY: usize = 8;
 pub(crate) const SCOPES: &[&str] = &["ai.chat", "bots.manage"];
 
 pub(crate) enum Command {
-    /// The form owns the receiving end. Closing a workspace retires it.
-    CreateRoom {
+    /// The requesting roster owns the receiver. Closing a workspace retires it.
+    Room {
         command: Box<koru_api_client::bot_threads::Command>,
         reply: SyncSender<Result<ChatId, Failure>>,
     },
@@ -582,6 +582,21 @@ fn room_receipt(
     response: koru_api_client::bot_threads::Response,
 ) -> Result<ChatId, Failure> {
     use koru_api_client::bot_threads::{Command, Response};
+    if let Response::RoomChanged { request, room, .. } = &response {
+        let expected = match command {
+            Command::ArchiveRoom { id, thread, .. } => Some((id, thread, "archived")),
+            Command::RestoreRoom { id, thread, .. } => Some((id, thread, "active")),
+            Command::TrashRoom { id, thread, .. } => Some((id, thread, "trashed")),
+            _ => None,
+        };
+        if let Some((id, thread, lifecycle)) = expected {
+            return (id == request
+                && thread.as_uuid() == room.thread
+                && room.lifecycle == lifecycle)
+                .then_some(*thread)
+                .ok_or(Failure::Unanswered);
+        }
+    }
     match (command, response) {
         (
             Command::CreateRoom {
@@ -618,7 +633,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
     let mut client: Option<koru_api_client::Client> = None;
     while let Ok(command) = commands.recv() {
         match command {
-            Command::CreateRoom { command, reply } => {
+            Command::Room { command, reply } => {
                 if client.is_none() {
                     match connect_checked(root.as_deref()) {
                         Ok(connected) => client = Some(connected),

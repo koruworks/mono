@@ -11,8 +11,19 @@ impl Chats {
             }
             _ => section,
         };
+        if section.is_none() {
+            self.panel_entered = None;
+        } else if self.compact
+            && self.section.is_none()
+            && !koru_workspace_host::environment::reduced_motion().unwrap_or(false)
+        {
+            self.panel_entered = Some(Instant::now());
+        }
         self.section = section;
         self.panel = library::Surface::default();
+        if let Some(s) = self.small_mut() {
+            s.view.set_context_open(section.is_some());
+        }
         if let Some(view) = self.active_bot() {
             view.set_chat_context_visible(section.is_some());
             if section == Some(Section::Threads) {
@@ -24,6 +35,9 @@ impl Chats {
         }
         if section.is_none() && self.focus == Focus::Pane {
             self.focus_on(Focus::Chat);
+            if let Some(s) = self.small_mut().filter(|s| !s.view.showing_card()) {
+                s.view.focus_composer();
+            }
         }
     }
 
@@ -31,23 +45,23 @@ impl Chats {
         let Some(section) = self.section else {
             return false;
         };
-        let data = self
-            .active
-            .and_then(|id| self.visits.get(&id))
-            .and_then(Visit::bot)
-            .and_then(|view| match section {
-                Section::Threads => view.context_threads(self.visit),
-                Section::Routines => {
-                    let mut data = view.context_subject(self.visit)?;
-                    data.section = Section::Routines;
-                    data.routines = Some(
-                        context_routines::Data::from_state(&view.routines)
-                            .with_creation(view.can_create_routine()),
-                    );
-                    Some(data)
-                }
-                _ => view.context_library_data(self.visit),
-            });
+        let visit = self.visit;
+        let mut data = self.active_bot().and_then(|view| match section {
+            Section::Threads => view.context_threads(visit),
+            Section::Routines => {
+                let mut data = view.context_subject(visit)?;
+                data.section = Section::Routines;
+                data.routines = Some(
+                    context_routines::Data::from_state(&view.routines)
+                        .with_creation(view.can_create_routine()),
+                );
+                Some(data)
+            }
+            _ => view.context_library_data(visit),
+        });
+        if let (Some(data), Some(chat)) = (&mut data, self.active) {
+            data.current = chat;
+        }
         self.panel
             .update(data, self.panel.area, self.panel.floating)
     }
@@ -102,21 +116,71 @@ impl Chats {
             .copied()
             .map(MenuAction::Inbox)
             .collect();
-        if let Some(word) = bot.and_then(|b| self.roster.float_action(b)) {
-            items.push(MenuAction::FloatChat(word));
+        if bot.is_none() && self.roster.listed_room(chat).is_some() {
+            items = super::super::bot_roster::room_menu_items(&self.roster, chat, true);
+        } else if let Some(bot) = bot {
+            if from_list {
+                items = super::super::bot_roster::bot_menu_items(&mut self.roster, bot);
+                if items.is_empty() {
+                    return false;
+                }
+                items.push(MenuAction::Divider);
+                items.push(MenuAction::Inbox(ChatCommand::OpenMain));
+            } else if self.roster.float_action(bot) == Some(Words::SmallChatFloat) {
+                items.push(MenuAction::FloatChat(Words::SmallChatFloat));
+            }
         }
-        let mut popup =
-            ContextMenu::new(&mut self.engine, MenuSubject::BotRoster { bot }, at, items);
+        let subject = if bot.is_none() {
+            MenuSubject::RoomChat { chat, visit: None }
+        } else {
+            MenuSubject::BotRoster { bot }
+        };
+        let mut popup = ContextMenu::new(&mut self.engine, subject, at, items);
         let enabled = vec![true; popup.items().len()];
         popup.step(&enabled, 1);
         self.menu = Some(Menu {
             popup,
+            parent: None,
             bot,
-            chat,
+            chat: Some(chat),
             from_list,
         });
         true
     }
+    pub(super) fn thread_menu(&mut self, bot: BotId, at: (f32, f32)) -> bool {
+        let Some(chat) = self.active else {
+            return false;
+        };
+        let mut items: Vec<_> = self
+            .roster
+            .header_thread_picker(bot, chat)
+            .into_iter()
+            .map(MenuAction::ThreadPick)
+            .collect();
+        if items.is_empty() {
+            return false;
+        }
+        if !self.compact {
+            items.push(MenuAction::ThreadDetails);
+        }
+        let mut popup = ContextMenu::new(
+            &mut self.engine,
+            MenuSubject::BotRoster { bot: Some(bot) },
+            at,
+            items,
+        );
+        let enabled = vec![true; popup.items().len()];
+        popup.step(&enabled, 1);
+        self.menu = Some(Menu {
+            popup,
+            parent: None,
+            bot: Some(bot),
+            chat: Some(chat),
+            from_list: false,
+        });
+        true
+    }
+
     pub(super) fn current_menu(&mut self, at: (f32, f32)) -> bool {
         let Some(chat) = self.active else {
             return false;
@@ -127,14 +191,75 @@ impl Chats {
             .or_else(|| self.small().filter(|s| !s.room).map(|s| s.bot.id));
         self.show_menu(bot, chat, at, false)
     }
+    pub(super) fn list_menu(&mut self, key: koru_draw::el::Key) -> bool {
+        let at = if self.compact && !self.split_chat() {
+            self.button_bounds(compact::Button::Create)
+        } else {
+            self.roster
+                .with_input_frame(self.list, self.list.y, |_, frame| {
+                    frame.node(key).map(|n| n.rect)
+                })
+        }
+        .map_or(self.pointer, |r| (r.x, r.y + r.h));
+        let items = if key == roster::inbox::FILTER {
+            vec![MenuAction::ChatStatus(self.roster.only_unread())]
+        } else if key == roster::inbox::ADD {
+            super::super::bot_roster::chat_create_items(self.roster.offers_room())
+        } else {
+            let mut items = vec![
+                MenuAction::ChatList(Words::InboxSearch),
+                MenuAction::BotArchived(self.roster.archived_open()),
+            ];
+            if !self.compact {
+                items.extend([
+                    MenuAction::Divider,
+                    MenuAction::ChatList(Words::FloatChatDock),
+                ]);
+            }
+            items
+        };
+        let mut popup = ContextMenu::new(
+            &mut self.engine,
+            MenuSubject::BotRoster { bot: None },
+            at,
+            items,
+        );
+        let enabled = vec![true; popup.items().len()];
+        popup.step(&enabled, 1);
+        self.menu = Some(Menu {
+            popup,
+            parent: None,
+            chat: None,
+            bot: None,
+            from_list: true,
+        });
+        true
+    }
+
     pub(super) fn menu_requests(&mut self) -> bool {
+        if self.roster.take_filter_menu() {
+            return self.list_menu(roster::inbox::FILTER);
+        }
+        if self.roster.take_add_menu() {
+            return self.list_menu(roster::inbox::ADD);
+        }
         if let Some((chat, at)) = self.roster.take_room_menu() {
             return self.show_menu(None, chat, at, true);
         }
-        if let Some((Some(bot), at)) = self.roster.take_menu()
-            && let Some(row) = self.roster.row(bot)
-        {
-            return self.show_menu(Some(bot), row.main_chat, at.unwrap_or(self.pointer), true);
+        if let Some((bot, at)) = self.roster.take_menu() {
+            let Some(bot) = bot else {
+                return self.list_menu(roster::inbox::OPTIONS);
+            };
+            if let Some(chat) = self.roster.row(bot).map(|r| r.main_chat) {
+                let anchor = at.or_else(|| {
+                    let key = self.roster.thread_options(bot)?;
+                    self.roster
+                        .with_input_frame(self.list, self.list.y, |_, frame| {
+                            frame.node(key).map(|n| (n.rect.x, n.rect.y + n.rect.h))
+                        })
+                });
+                return self.show_menu(Some(bot), chat, anchor.unwrap_or(self.pointer), true);
+            }
         }
         if let Some((chat, (x, y))) = self.active_bot().and_then(BotView::take_chat_menu) {
             let bot = self.active_bot().and_then(|v| v.bot());
@@ -143,16 +268,61 @@ impl Chats {
         false
     }
 
+    pub(super) fn open_filter_choices(&mut self) -> bool {
+        let Some(m) = self.menu.as_mut() else {
+            return false;
+        };
+        let [action @ MenuAction::ChatStatus(_)] = m.popup.items() else {
+            return false;
+        };
+        let Some(items) = super::super::context_menu::submenu(*action) else {
+            return false;
+        };
+        let mut choices = ContextMenu::as_submenu(
+            &mut self.engine,
+            m.popup.subject.clone(),
+            m.popup.item_rect(self.viewport, 0),
+            items,
+            self.viewport,
+        );
+        choices.hover = choices
+            .items()
+            .iter()
+            .position(|item| matches!(item, MenuAction::ChatUnread { selected: true, .. }));
+        m.popup.hover = Some(0);
+        m.parent = Some(std::mem::replace(&mut m.popup, choices));
+        true
+    }
+
     pub(super) fn choose(&mut self, index: Option<usize>) -> bool {
+        if index == Some(0) && self.open_filter_choices() {
+            return true;
+        }
         let Some(menu) = self.menu.take() else {
             return false;
         };
         let Some(action) = index.and_then(|i| menu.popup.items().get(i)).copied() else {
             return true;
         };
-        let id = menu.chat;
+        let Some(id) = menu.chat else {
+            return match action {
+                MenuAction::BotArchived(_) => self.roster.toggle_archived(),
+                MenuAction::ChatList(Words::FloatChatDock) if !self.compact => {
+                    self.queue_forward(Forward::Dock, true)
+                }
+                MenuAction::ChatUnread { unread, .. } => self.roster.set_unread_filter(unread),
+                MenuAction::ChatList(Words::BotsNewBot) => self.start_creation(),
+                MenuAction::ChatList(Words::RoomNew) => {
+                    self.roster.press_key(roster::inbox::NEW_ROOM)
+                }
+                MenuAction::ChatList(Words::InboxSearch) => {
+                    self.roster.press_key(roster::inbox::SEARCH)
+                }
+                _ => false,
+            };
+        };
         let row = menu.bot.and_then(|b| self.roster.row(b)).cloned();
-        let room = self.roster.rooms().iter().any(|r| r.thread == id.as_uuid());
+        let room = self.roster.listed_room(id).is_some();
         if menu.from_list
             && !(if room {
                 self.roster.visible_room(id)
@@ -164,6 +334,90 @@ impl Chats {
             return true;
         }
         if !menu.from_list && self.active != Some(id) {
+            return true;
+        }
+        if let MenuAction::Room(action) = action {
+            use roster::inbox::RoomAction;
+            if !room || menu.bot.is_some() || !self.roster.can_change_room(id, action) {
+                return true;
+            }
+            match action {
+                RoomAction::Cancel => {}
+                RoomAction::Trash(rev) => {
+                    let mut popup = ContextMenu::new(
+                        &mut self.engine,
+                        MenuSubject::RoomChat {
+                            chat: id,
+                            visit: None,
+                        },
+                        self.pointer,
+                        super::super::bot_roster::confirm_room_trash(rev),
+                    );
+                    popup.hover = Some(0);
+                    self.menu = Some(Menu { popup, ..menu });
+                }
+                _ => {
+                    self.roster.change_room(id, action);
+                }
+            }
+            return true;
+        }
+        if menu.from_list
+            && !room
+            && let Some(row) = row.as_ref()
+        {
+            if self.roster.writes_blocked() {
+                return true;
+            }
+            match action {
+                MenuAction::ShowBotBubble(key) => {
+                    if self.roster.can_show_bubble(row.id, key) {
+                        self.roster
+                            .request_float(row.id, Words::SmallChatFloat, None);
+                    }
+                    return true;
+                }
+                MenuAction::BotNewConversation if !row.archived => {
+                    if self
+                        .active_bot()
+                        .and_then(|v| v.bot())
+                        .or_else(|| self.small().filter(|v| !v.room).map(|s| s.bot.id))
+                        != Some(row.id)
+                    {
+                        self.open(row.clone(), id);
+                    }
+                    self.pending_thread = Some(row.id);
+                    self.thread_requests();
+                    return true;
+                }
+                MenuAction::BotSettings
+                | MenuAction::BotMetrics
+                | MenuAction::PauseBot
+                | MenuAction::ResumeBot
+                | MenuAction::ArchiveBot
+                | MenuAction::TrashBot
+                | MenuAction::UnarchiveBot => {
+                    return self.forward(Forward::BotAction(row.id, action));
+                }
+                _ => {}
+            }
+        }
+        if let MenuAction::ThreadPick(pick) = action {
+            if self.roster.choose_thread(pick) && pick.key.part == roster::threads::ALL {
+                if self.compact && !self.split_chat() {
+                    return self.back_to_list();
+                }
+                self.expand_avatar_rail();
+                self.focus_on(Focus::List);
+                self.layout();
+            }
+            return true;
+        }
+        if action == MenuAction::ThreadDetails {
+            return self.toggle_details();
+        }
+        if room && action == MenuAction::FloatChat(Words::SmallChatFloat) {
+            self.roster.request_float_room(id);
             return true;
         }
         if let MenuAction::FloatChat(word) = action
@@ -193,9 +447,9 @@ impl Chats {
             }
             ChatCommand::OpenMain => {
                 if room {
-                    self.forward(Forward::Room(id));
+                    self.open_in_main(Forward::Room(id));
                 } else if let Some(row) = row {
-                    self.forward(Forward::Chat(row, id));
+                    self.open_in_main(Forward::Chat(row, id));
                 }
             }
         }

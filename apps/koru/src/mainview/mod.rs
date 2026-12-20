@@ -5290,6 +5290,12 @@ impl MainView {
             // the Bot is still being delivered: the owner would refuse them
             // (`bot_operation_pending`), and the tab says which change.
             MenuSubject::RoomChat { chat, visit } => {
+                if let MenuAction::FloatChat(koru_i18n::Key::SmallChatFloat) = action {
+                    return self.explore.bots().can_float_room(*chat);
+                }
+                if let MenuAction::Room(action) = action {
+                    return visit.is_none() && self.explore.bots().can_change_room(*chat, action);
+                }
                 matches!(
                     action,
                     MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find)
@@ -5299,6 +5305,8 @@ impl MainView {
                 (matches!(
                     action,
                     MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find)
+                        | MenuAction::ThreadPick(_)
+                        | MenuAction::ThreadDetails
                 ) || matches!(action,MenuAction::FloatChat(word) if self.explore.bots().float_action(*bot)==Some(word)))
                     && self.tabs().active_tab().id == *tab
                     && self.asking_bot_tab(*tab, *bot).is_some_and(|view| {
@@ -5306,6 +5314,20 @@ impl MainView {
                     })
             }
             MenuSubject::BotRoster { bot } => match (bot, action) {
+                (None, MenuAction::ChatStatus(_) | MenuAction::ChatUnread { .. }) => {
+                    self.explore.bots().has_chat_header()
+                }
+                (None, MenuAction::ChatList(word)) => match word {
+                    koru_i18n::Key::BotsNewBot => {
+                        self.current_workspace().is_some() && !self.explore.bots().writes_blocked()
+                    }
+                    koru_i18n::Key::RoomNew => self.explore.bots().offers_room(),
+                    koru_i18n::Key::InboxSearch => self.explore.bots().has_chat_header(),
+                    _ => false,
+                },
+                (Some(bot), MenuAction::ShowBotBubble(key)) => {
+                    self.explore.bots().can_show_bubble(*bot, key)
+                }
                 (Some(bot), MenuAction::FloatChat(word)) => {
                     self.explore.bots().float_action(*bot) == Some(word)
                         && self
@@ -5907,12 +5929,46 @@ impl MainView {
                 _ => false,
             },
             MenuSubject::RoomChat { chat, visit } => {
+                if let MenuAction::FloatChat(koru_i18n::Key::SmallChatFloat) = action {
+                    return self.explore.bots_mut().request_float_room(chat);
+                }
+                if let MenuAction::Room(action) = action {
+                    use crate::bots::roster::inbox::RoomAction;
+                    if visit.is_some() || !self.explore.bots().can_change_room(chat, action) {
+                        return false;
+                    }
+                    return match action {
+                        RoomAction::Cancel => true,
+                        RoomAction::Trash(rev) => self.open_subject_menu(
+                            MenuSubject::RoomChat { chat, visit },
+                            bot_roster::confirm_room_trash(rev),
+                            self.pointer,
+                        ),
+                        _ => self.explore.bots_mut().change_room(chat, action),
+                    };
+                }
                 matches!(
                     action,
                     MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find)
                 ) && self.find_room(chat, visit)
             }
             MenuSubject::BotChat { bot, tab, chat } => {
+                if matches!(
+                    action,
+                    MenuAction::ThreadPick(_) | MenuAction::ThreadDetails
+                ) {
+                    if self.tabs().active_tab().id != tab
+                        || !self
+                            .asking_bot_tab(tab, bot)
+                            .is_some_and(|v| v.chat_id() == chat)
+                    {
+                        return false;
+                    }
+                    if let MenuAction::ThreadPick(pick) = action {
+                        return self.explore.bots_mut().choose_thread(pick);
+                    }
+                    return self.toggle_chat_context();
+                }
                 if let MenuAction::FloatChat(word) = action {
                     return self.tabs().active_tab().id == tab
                         && self
@@ -7342,6 +7398,11 @@ impl MainView {
         }
         self.explore.start_bots(crate::search::gateway_root());
         let mut changed = self.explore.bots_mut().maintain();
+        if let Some(chat) = self.explore.bots_mut().take_changed_room()
+            && self.assignment_slot.opening_thread() == Some(chat)
+        {
+            changed |= self.close_assignment_chat();
+        }
         if self.explore.bots_mut().take_queue() {
             changed |= self.open_queue(Default::default());
         }
@@ -17341,6 +17402,18 @@ impl View for MainView {
         self.dock.offer(dockable, &mut self.engine)
     }
 
+    fn sync_standalone_chats(&mut self, open: bool) -> bool {
+        if !self.explore.set_standalone_chats(open, self.rail_area()) {
+            return false;
+        }
+        if open && self.explore.showing_bots() {
+            self.explore.show_documents();
+            self.sync_sidebar_mode_width();
+        }
+        self.explore_stale = true;
+        true
+    }
+
     fn take_wants_dock(&mut self) -> bool {
         self.dock.take_pressed()
     }
@@ -17384,6 +17457,12 @@ impl View for MainView {
         true
     }
     fn take_wants_new_window(&mut self) -> Option<Box<dyn std::any::Any>> {
+        if self.pane_context.is_some()
+            && self.current_workspace().is_some()
+            && crate::taskbar::take_bots()
+        {
+            self.ask_chats_window();
+        }
         if let Some(open) = self.launched.chats.take() {
             return Some(Box::new(open));
         }

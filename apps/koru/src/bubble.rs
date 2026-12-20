@@ -29,6 +29,16 @@ mod tests;
 const OPEN: u32 = 1;
 const DOCK: u32 = 2;
 const HIDE: u32 = 3;
+const AUTOMATIC: u32 = 4;
+const WORKSPACE: u32 = 5;
+const FIRST_CHOICE: u32 = 6;
+
+#[derive(Clone, Copy)]
+enum Choice {
+    Avatar(uuid::Uuid),
+    Bot(uuid::Uuid),
+    Room(uuid::Uuid),
+}
 const COLLECT: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +61,7 @@ pub(crate) struct Bubble {
     snapshot: Option<Arc<Snapshot>>,
     painted: Option<Arc<Snapshot>>,
     visibility: Visibility,
+    hidden_room_position: Option<u64>,
     reply: Option<(koru_ai_core::ChatId, u64)>,
     observed: (u64, u64),
     problem: Option<Problem>,
@@ -59,15 +70,20 @@ pub(crate) struct Bubble {
     drag: bool,
     press: Option<(f32, f32)>,
     popup: Option<Popup>,
+    avatar: Option<uuid::Uuid>,
+    choices: Vec<Choice>,
+    workspace_request: Option<koru_workspace_host::ContainerRequest>,
     tooltip: Option<HoverLabel>,
     host: Option<SurfaceHost>,
     due: Instant,
     viewport: (f32, f32),
     icon: Icon,
+    faces: koru_draw::face::FaceClock,
     label: String,
     cache: el::TextCache,
     engine: TextEngine,
     window: WindowSlot,
+    surfaces: crate::mainview::accessibility::SurfaceState,
     slot: ViewSlot,
     generation: u64,
     revision: u64,
@@ -75,6 +91,10 @@ pub(crate) struct Bubble {
 
 impl Bubble {
     pub(crate) fn new(scope: Scope) -> Self {
+        let mut faces = koru_draw::face::FaceClock::new();
+        faces.set_reduced_motion(
+            koru_workspace_host::environment::reduced_motion().unwrap_or(false),
+        );
         let mut b = Self {
             scope,
             workspace: String::new(),
@@ -87,6 +107,7 @@ impl Bubble {
             snapshot: None,
             painted: None,
             visibility: Visibility::Shown,
+            hidden_room_position: None,
             reply: None,
             observed: (0, 0),
             problem: None,
@@ -95,15 +116,20 @@ impl Bubble {
             drag: false,
             press: None,
             popup: None,
+            avatar: None,
+            choices: Vec::new(),
+            workspace_request: None,
             tooltip: None,
             host: None,
             due: Instant::now(),
             viewport: (SIZE, SIZE),
             icon: Default::default(),
+            faces,
             label: String::new(),
             cache: Default::default(),
             engine: TextEngine::new(),
             window: WindowSlot::from_raw(0),
+            surfaces: Default::default(),
             slot: ViewSlot::from_raw(0),
             generation: 0,
             revision: 0,
@@ -123,6 +149,18 @@ impl Bubble {
         snapshot: &Snapshot,
         id: uuid::Uuid,
     ) -> Option<(koru_core::WorkspaceId, bool)> {
+        if let Some(room) = snapshot.rooms.iter().find(|r| r.thread == id) {
+            // A Room belongs to its workspace even when its owner is a
+            // profile Bot. A retained history has no live compact reader.
+            return (self.profile_home.is_none()
+                && room.lifecycle == "active"
+                && room.room.workspace_id == self.scope.workspace.as_uuid()
+                && snapshot
+                    .bots
+                    .iter()
+                    .any(|b| Some(b.id.as_uuid()) == room.bot && b.lifecycle.is_active()))
+            .then(|| (self.local(), false));
+        }
         let bot = snapshot
             .bots
             .iter()
@@ -149,6 +187,23 @@ impl Bubble {
             None => Groups::SharedExcept(self.peers.clone()),
         }
     }
+    fn item_name(&self) -> Option<&str> {
+        self.item?;
+        self.icon
+            .room
+            .as_ref()
+            .map(|(_, name)| name.as_str())
+            .or_else(|| self.icon.faces.first().map(|(_, name)| name.as_str()))
+    }
+
+    fn room_position(&self, snapshot: &Snapshot) -> Option<u64> {
+        let id = self.item?;
+        snapshot
+            .room_replies
+            .iter()
+            .find(|(chat, _)| chat.as_uuid() == id)
+            .map(|&(_, pos)| pos)
+    }
     fn route(&self, cmd: FloatCommand) -> FloatCommand {
         let Some(id) = self.item else { return cmd };
         let action = match cmd {
@@ -174,6 +229,9 @@ impl Bubble {
         self.snapshot = None;
         self.painted = None;
         self.popup = None;
+        self.avatar = None;
+        self.choices.clear();
+        self.workspace_request = None;
         self.press = None;
         self.drag = false;
         self.reply = None;
@@ -205,6 +263,9 @@ impl Bubble {
         self.intent = None;
         self.command = None;
         self.popup = None;
+        self.avatar = None;
+        self.choices.clear();
+        self.workspace_request = None;
         self.press = None;
         self.drag = false;
         self.snapshot = None;
@@ -219,6 +280,64 @@ impl Bubble {
         self.describe();
     }
 
+    fn face_bot<'a>(
+        &self,
+        bots: &'a [koru_ai_core::bots::Bot],
+    ) -> Option<&'a koru_ai_core::bots::Bot> {
+        if let Some(id) = self.item {
+            return bots
+                .iter()
+                .find(|bot| bot.lifecycle.is_active() && bot.id.as_uuid() == id);
+        }
+        Self::workspace_face(bots, self.avatar)
+    }
+
+    /// The taskbar uses the leading face from the workspace bubble.
+    pub(crate) fn workspace_face(
+        bots: &[koru_ai_core::bots::Bot],
+        avatar: Option<uuid::Uuid>,
+    ) -> Option<&koru_ai_core::bots::Bot> {
+        let active = bots.iter().filter(|bot| bot.lifecycle.is_active());
+        if let Some(id) = avatar
+            && let Some(bot) = active.clone().find(|bot| bot.id.as_uuid() == id)
+        {
+            return Some(bot);
+        }
+        // min_by_key keeps the first row on ties, including a roster
+        // with no conversation activity yet.
+        active.min_by_key(|bot| std::cmp::Reverse(Self::activity(bot)))
+    }
+
+    fn activity(bot: &koru_ai_core::bots::Bot) -> i64 {
+        bot.summary.as_ref().map_or(0, |s| s.active_at_ms)
+    }
+
+    fn icon_faces(&self, bots: &[koru_ai_core::bots::Bot]) -> Arc<[(u8, String)]> {
+        let Some(lead) = self.face_bot(bots) else {
+            return Arc::default();
+        };
+        let face = |bot: &koru_ai_core::bots::Bot| (bot.avatar(), bot.config.name.clone());
+        if self.item.is_some() || self.avatar == Some(lead.id.as_uuid()) {
+            return [face(lead)].into();
+        }
+        // Keep a bounded selection in activity order. Ties follow the
+        // roster, including Bots without history. Never sort during paint.
+        let mut top = Vec::with_capacity(4);
+        top.push(lead);
+        for bot in bots
+            .iter()
+            .filter(|b| b.lifecycle.is_active() && b.id != lead.id)
+        {
+            let activity = Self::activity(bot);
+            let index = top.partition_point(|b| Self::activity(b) >= activity);
+            if index < 4 {
+                top.truncate(3);
+                top.insert(index, bot);
+            }
+        }
+        top.into_iter().map(face).collect()
+    }
+
     fn describe(&mut self) {
         let lang = crate::format::lang();
         let mut words = vec![if self.workspace.is_empty() {
@@ -228,27 +347,40 @@ impl Bubble {
         }];
         let snapshot = self.snapshot.as_deref();
         let groups = self.groups();
-        self.icon.face = self.item.and_then(|id| {
-            snapshot?
-                .bots
-                .iter()
-                .find(|b| b.id.as_uuid() == id)
-                .map(|bot| (bot.avatar(), bot.config.name.clone()))
+        self.icon.faces = snapshot
+            .map(|s| self.icon_faces(&s.bots))
+            .unwrap_or_default();
+        self.icon.room = self.item.and_then(|id| {
+            let room = snapshot?.rooms.iter().find(|r| r.thread == id)?;
+            let title = if room.title.trim().is_empty() {
+                t(lang, Word::QueueRoom)
+            } else {
+                &room.title
+            };
+            Some((
+                koru_chats_ui::inbox::RoomAvatar::new(room, 41),
+                title.to_owned(),
+            ))
         });
-        if let Some((_, name)) = &self.icon.face {
-            words.insert(0, name.clone());
+        // A representative face doesn't change the workspace action or name.
+        if let Some(name) = self.item_name() {
+            words.insert(0, name.to_owned());
         }
-        let waiting = snapshot.and_then(|s| s.waiting.as_ref()).map(|r| {
-            if self.item.is_none() && self.peers.is_empty() {
-                return r.total;
-            }
-            let mut total = koru_ai_core::bots::queue::Count::default();
-            for group in r.groups.iter().filter(|g| groups.includes(g.bot)) {
-                total.to_answer = total.to_answer.saturating_add(group.count.to_answer);
-                total.to_read = total.to_read.saturating_add(group.count.to_read);
-            }
-            total
-        });
+        // Inbox totals are per Bot. A Room only owns its own replies.
+        let waiting = snapshot
+            .filter(|_| self.icon.room.is_none())
+            .and_then(|s| s.waiting.as_ref())
+            .map(|r| {
+                if self.item.is_none() && self.peers.is_empty() {
+                    return r.total;
+                }
+                let mut total = koru_ai_core::bots::queue::Count::default();
+                for group in r.groups.iter().filter(|g| groups.includes(g.bot)) {
+                    total.to_answer = total.to_answer.saturating_add(group.count.to_answer);
+                    total.to_read = total.to_read.saturating_add(group.count.to_read);
+                }
+                total
+            });
         self.icon.read_only_badge =
             self.item.is_some() && waiting.is_some_and(|c| c.to_answer == 0 && c.to_read > 0);
         let waiting = waiting.map(|c| c.to_answer.saturating_add(c.to_read));
@@ -269,7 +401,7 @@ impl Bubble {
         if self.icon.unread {
             words.push(t(lang, Word::ChatsStatusUnread).into());
         }
-        self.icon.working = false;
+        let mut working = false;
         if let Some(problem) = self.problem {
             words.push(
                 t(
@@ -285,10 +417,13 @@ impl Bubble {
             );
         } else if let Some(s) = snapshot {
             if let Some(active) = s.activity.entries.iter().find(|e| {
-                groups.includes(Some(e.bot_id.as_uuid()))
-                    && e.state == koru_ai_core::bots::BotActivityState::Running
+                (if self.icon.room.is_some() {
+                    Some(e.chat_id.as_uuid()) == self.item
+                } else {
+                    groups.includes(Some(e.bot_id.as_uuid()))
+                }) && e.state == koru_ai_core::bots::BotActivityState::Running
             }) {
-                self.icon.working = true;
+                working = true;
                 if let Some(bot) = s.bots.iter().find(|b| b.id == active.bot_id) {
                     words.push(fill(t(lang, Word::BotsChildWorking), &[&bot.config.name]));
                 }
@@ -296,6 +431,10 @@ impl Bubble {
         } else {
             words.push(t(lang, Word::BotsLoading).into());
         }
+        self.faces.set_working(
+            working && (!self.icon.faces.is_empty() || self.icon.room.is_some()),
+            Instant::now(),
+        );
         if self.icon.open {
             words.push(t(lang, Word::ViewerClose).into());
         }
@@ -310,6 +449,18 @@ impl Bubble {
         self.revision = self.revision.wrapping_add(1);
     }
     fn arm(&mut self, snapshot: Option<&Snapshot>) -> bool {
+        if let Some(id) = self.item
+            && snapshot.is_some_and(|s| s.rooms.iter().any(|r| r.thread == id))
+        {
+            // The shared directory delivers exact Room reply positions.
+            // Bot-wide marks could wake this Room for an unrelated chat.
+            self.hidden_room_position = snapshot.and_then(|s| self.room_position(s));
+            if self.hidden_room_position.is_none() {
+                return false;
+            }
+            self.visibility = Visibility::Hidden;
+            return true;
+        }
         let Some((listener, rows)) = self
             .listener
             .as_ref()
@@ -329,13 +480,13 @@ impl Bubble {
         self.generation = self.generation.wrapping_add(1);
         self.revision = self.revision.wrapping_add(1);
         self.intent = Some(BackgroundIntent::SetVisible(false));
-        if self.icon.open {
-            self.command = Some(FloatCommand::CloseCompanion);
-        }
+        // Also close a minimized companion when hiding the bubble.
+        self.command = Some(FloatCommand::CloseCompanion);
         tracing::debug!(target:"koru::bubble",workspace=%self.scope.workspace.as_uuid(),"workspace icon hidden");
         true
     }
     fn show(&mut self) {
+        self.hidden_room_position = None;
         if let Some(l) = &self.listener {
             l.show();
         }
@@ -423,13 +574,19 @@ impl Bubble {
         } else if update.snapshot.is_some() && (self.item.is_none() || self.problem.is_none()) {
             self.snapshot = update.snapshot;
         }
+        if self.visibility == Visibility::Hidden
+            && let (Some(thread), Some(baseline)) = (self.item, self.hidden_room_position)
+            && let Some(position) = self.snapshot.as_deref().and_then(|s| self.room_position(s))
+            && position > baseline
+        {
+            reason = Some(crate::bots_hub::Wake::Reply { thread, position });
+        }
         let wake = self.visibility != Visibility::Shown && (reason.is_some() || invalid);
         if wake {
-            if !invalid && let Some(crate::bots_hub::Wake::Reply { thread, position }) = update.wake
-            {
+            if !invalid && let Some(crate::bots_hub::Wake::Reply { thread, position }) = reason {
                 self.reply = Some((koru_ai_core::ChatId::from_uuid(thread), position));
             }
-            tracing::debug!(target:"koru::bubble",reason=?update.wake, "returning workspace icon");
+            tracing::debug!(target:"koru::bubble",?reason, "returning workspace icon");
             self.show();
         } else if self.visibility == Visibility::Baseline && self.problem.is_none() {
             let snapshot = self.snapshot.clone();
@@ -456,36 +613,139 @@ impl Bubble {
         });
         true
     }
+    fn choose_menu(&mut self, tag: Option<u32>) -> bool {
+        match tag {
+            Some(OPEN)
+                if self.visible_after_restore()
+                    && (self.item.is_none() || self.problem.is_none()) =>
+            {
+                self.command = Some(FloatCommand::Focus)
+            }
+            Some(DOCK) => self.command = Some(FloatCommand::Dock),
+            Some(HIDE) => {
+                self.hide();
+            }
+            Some(WORKSPACE) => {
+                self.workspace_request = Some(crate::mainview::chats_window::bubble_request(
+                    self.scope, None,
+                ));
+            }
+            Some(AUTOMATIC) if self.item.is_none() => {
+                self.avatar = None;
+                self.describe();
+            }
+            Some(tag) if tag >= FIRST_CHOICE && self.item.is_none() => {
+                let Some(&choice) = self.choices.get((tag - FIRST_CHOICE) as usize) else {
+                    return false;
+                };
+                let Some(snapshot) = self.snapshot.as_ref().filter(|_| self.problem.is_none())
+                else {
+                    return false;
+                };
+                match choice {
+                    Choice::Bot(id) if self.authorized(snapshot, id).is_some() => {
+                        self.command = Some(FloatCommand::Item {
+                            workspace: self.local(),
+                            id,
+                            action: ItemAction::Pin(None),
+                        });
+                    }
+                    Choice::Room(id) if snapshot.rooms.iter().any(|r| r.thread == id) => {
+                        self.workspace_request =
+                            Some(crate::mainview::chats_window::bubble_request(
+                                self.scope,
+                                Some(koru_ai_core::ChatId::from_uuid(id)),
+                            ));
+                    }
+                    Choice::Avatar(id) if self.authorized(snapshot, id).is_some() => {
+                        self.avatar = Some(id);
+                        self.describe();
+                    }
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        }
+        self.choices.clear();
+        self.popup = None;
+        true
+    }
     fn menu(&mut self) -> bool {
+        use koru_draw::icons;
         if !self.visible_after_restore() {
             return false;
         }
         let Some(host) = &self.host else { return false };
         let l = crate::format::lang();
         let open = self
-            .icon
-            .face
-            .as_ref()
-            .map(|(_, name)| fill(t(l, Word::FloatBotOpen), &[name]));
-        let mut rows = vec![
-            (open.as_deref().unwrap_or(t(l, Word::FloatChatBots)), OPEN),
-            (
-                t(
-                    l,
-                    if self.item.is_some() {
-                        Word::FloatBotBack
-                    } else {
-                        Word::FloatChatDock
-                    },
-                ),
-                DOCK,
-            ),
-        ];
-        if self.problem.is_none() && self.painted.as_ref().is_some_and(|s| s.waiting.is_some()) {
+            .item_name()
+            .map(|name| fill(t(l, Word::FloatBotOpen), &[name]));
+        let mut rows = vec![(open.as_deref().unwrap_or(t(l, Word::FloatChatBots)), OPEN)];
+        let mut glyphs = vec![icons::CHAT_CIRCLE];
+        if self.problem.is_none()
+            && self.painted.as_ref().is_some_and(|s| {
+                if self.icon.room.is_some() {
+                    self.room_position(s).is_some()
+                } else {
+                    s.waiting.is_some()
+                }
+            })
+        {
             rows.push((t(l, Word::FloatChatHide), HIDE));
+            glyphs.push(icons::EYE_SLASH);
         }
-        let popup = Popup::new(&rows);
-        popup.show(host.window());
+        rows.push((t(l, Word::FloatOpenWorkspace), WORKSPACE));
+        glyphs.push(icons::HOUSE);
+        let mut popup = Popup::new(&rows);
+        self.choices.clear();
+        if self.item.is_none() {
+            let mut bots = Vec::new();
+            let mut rooms = Vec::new();
+            let mut tag = |choice| {
+                self.choices.push(choice);
+                FIRST_CHOICE + (self.choices.len() - 1) as u32
+            };
+            let mut choices = vec![(
+                t(l, Word::AiToolModeAutomatic),
+                AUTOMATIC,
+                self.avatar.is_none(),
+            )];
+            if let Some(snapshot) = self.snapshot.as_ref().filter(|_| self.problem.is_none()) {
+                for bot in snapshot.bots.iter().filter(|bot| bot.lifecycle.is_active()) {
+                    let id = bot.id.as_uuid();
+                    let name = bot.config.name.as_str();
+                    bots.push((name, tag(Choice::Bot(id))));
+                    choices.push((name, tag(Choice::Avatar(id)), self.avatar == Some(id)));
+                }
+                for room in &snapshot.rooms {
+                    let title = if room.title.trim().is_empty() {
+                        t(l, Word::QueueRoom)
+                    } else {
+                        room.title.as_str()
+                    };
+                    rooms.push((title, tag(Choice::Room(room.thread))));
+                }
+            }
+            for (title, icon, entries) in [
+                (Word::BotsTitle, icons::ROBOT, bots),
+                (Word::RoomPaneRooms, icons::CHATS_CIRCLE, rooms),
+            ] {
+                popup = popup.with_directory(
+                    t(l, title),
+                    t(l, Word::A11ySearch),
+                    t(l, Word::AiFindNone),
+                    &entries,
+                );
+                glyphs.push(icon);
+            }
+            if choices.len() > 1 || self.avatar.is_some() {
+                popup = popup.with_choices(t(l, Word::BotsChangeAvatar), &choices);
+                glyphs.push(icons::IMAGE);
+            }
+        }
+        popup = popup.with_final_action(t(l, Word::FloatCloseBubble), DOCK);
+        glyphs.push(icons::WINDOW_CLOSE);
+        popup.show_beside(host, &glyphs);
         self.popup = Some(popup);
         true
     }
@@ -599,6 +859,9 @@ impl View for Bubble {
         self.tooltip = HoverLabel::new(host.window(), &self.label);
         self.host = Some(host);
     }
+    fn animating(&self) -> bool {
+        self.visible_after_restore() && self.faces.animating()
+    }
     fn background_deadline(&self) -> Option<Instant> {
         (!self.away).then_some(self.due)
     }
@@ -633,7 +896,7 @@ impl View for Bubble {
     fn visible_after_restore(&self) -> bool {
         !self.away
             && self.visibility == Visibility::Shown
-            && (self.item.is_none() || self.icon.face.is_some())
+            && (self.item.is_none() || self.item_name().is_some())
     }
     fn sync_floating_items(&mut self, ids: &[uuid::Uuid]) -> bool {
         if self.item.is_some() || self.peers == ids {
@@ -651,6 +914,24 @@ impl View for Bubble {
     fn take_background_intent(&mut self) -> Option<BackgroundIntent> {
         self.intent.take()
     }
+    fn adopt_preferences(&mut self, settings: &koru_workspace_host::Settings) {
+        if self.item.is_none() {
+            let avatar = settings.floating_avatars.get(&self.local()).copied();
+            if self.avatar != avatar {
+                self.avatar = avatar;
+                self.describe();
+            }
+        }
+    }
+    fn capture(&self, settings: &mut koru_workspace_host::Settings) {
+        if self.item.is_none() {
+            if let Some(id) = self.avatar {
+                settings.floating_avatars.insert(self.local(), id);
+            } else {
+                settings.floating_avatars.remove(&self.local());
+            }
+        }
+    }
     fn sync_workspace_float(&mut self, _: bool, open: bool, reveal: bool) -> bool {
         if reveal && !self.visible_after_restore() {
             self.show();
@@ -666,6 +947,9 @@ impl View for Bubble {
     }
     fn take_float_command(&mut self) -> Option<FloatCommand> {
         self.command.take().map(|cmd| self.route(cmd))
+    }
+    fn take_container_request(&mut self) -> Option<koru_workspace_host::ContainerRequest> {
+        self.workspace_request.take()
     }
     fn take_window_request(&mut self) -> Option<koru_window::WindowRequest> {
         std::mem::take(&mut self.drag).then_some(koru_window::WindowRequest::Drag)
@@ -717,21 +1001,8 @@ impl View for Bubble {
         self.menu()
     }
     fn popup_chosen(&mut self, id: &str) -> bool {
-        match self.popup.as_ref().and_then(|p| p.tag_of_str(id)) {
-            Some(OPEN)
-                if self.visible_after_restore()
-                    && (self.item.is_none() || self.problem.is_none()) =>
-            {
-                self.command = Some(FloatCommand::Focus)
-            }
-            Some(DOCK) => self.command = Some(FloatCommand::Dock),
-            Some(HIDE) => {
-                self.hide();
-            }
-            _ => return false,
-        }
-        self.popup = None;
-        true
+        let tag = self.popup.as_ref().and_then(|p| p.tag_of_str(id));
+        self.choose_menu(tag)
     }
     fn scroll_by(&mut self, _: MouseScrollDelta) {}
     fn set_viewport(&mut self, w: f32, h: f32) {
@@ -751,7 +1022,13 @@ impl View for Bubble {
         _: bool,
         _: (f32, f32),
     ) {
-        let tree = self.icon.clone().element(self.label.clone());
+        let mut icon = self.icon.clone();
+        if let Some((face, _)) = icon.faces.first() {
+            icon.pose = self.faces.pose(*face, self.animating(), Instant::now());
+        } else if icon.room.is_some() {
+            icon.pose = self.faces.pose(0, self.animating(), Instant::now());
+        }
+        let tree = icon.element(self.label.clone());
         let bounds = koru_draw::geometry::Rect::new(0., 0., self.viewport.0, self.viewport.1);
         let frame = tree.layout(
             &mut self.engine,
@@ -772,17 +1049,26 @@ impl View for Bubble {
     fn semantics(
         &self,
         slot: ViewSlot,
-        _: koru_workspace_host::accessibility::Scope,
+        scope: koru_workspace_host::accessibility::Scope,
     ) -> Vec<SemanticNode> {
-        if !self.visible_after_restore() {
-            return Vec::new();
+        let mut children = Vec::new();
+        if self.visible_after_restore() {
+            children.push(
+                SemanticNode::new(self.target(slot), accesskit::Role::Button)
+                    .with_label(self.label.clone())
+                    .with_bounds(self.icon.shape(self.viewport).body)
+                    .with_actions([accesskit::Action::Click, accesskit::Action::ShowContextMenu]),
+            );
         }
-        vec![
-            SemanticNode::new(self.target(slot), accesskit::Role::Button)
-                .with_label(self.label.clone())
-                .with_bounds(self.icon.shape(self.viewport).body)
-                .with_actions([accesskit::Action::Click, accesskit::Action::ShowContextMenu]),
-        ]
+        self.surfaces.borrow_mut().publish_root(
+            Occurrence::surface(self.window, slot, "workspace-bubble", ControlPart::ROOT),
+            self.viewport,
+            children,
+            scope,
+        )
+    }
+    fn accessibility_retired(&self) -> Vec<Occurrence> {
+        self.surfaces.borrow_mut().take_retired()
     }
     fn accessibility_action(
         &mut self,

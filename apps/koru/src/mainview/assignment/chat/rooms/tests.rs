@@ -828,10 +828,10 @@ fn assign_two_add_one_switch_tab_and_reopen_the_same_draft_through_rooms() {
             revision: summary.participants.len() as u64,
         });
         assert!(v.maintain_assignment_chat());
-        assert!(v.page_showing(thread));
         info
     };
     resolve(&mut v, &summary);
+    assert!(v.page_showing(thread));
     let text = "unsent";
     assert_eq!(
         v.page_key(
@@ -925,11 +925,17 @@ fn assign_two_add_one_switch_tab_and_reopen_the_same_draft_through_rooms() {
     assert_eq!(picked, thread);
     assert!(v.open_workspace_room(picked));
     resolve(&mut v, &summary);
-    let details = v.assignment_slot.current.as_ref().unwrap();
-    assert_eq!(details.rooms.members(), 3);
-    assert!(details.names(Lang::En).contains(&third.name));
-    assert_eq!(
-        v.page_surface().unwrap().composer_text_for_host_test(),
-        text
-    );
+    assert!(!v.assignment_slot.open());
+    assert_eq!(v.active_view().chat_id(), Some(thread));
+    let count = v.tabs().len();
+    assert!(v.open_workspace_room(picked));
+    resolve(&mut v, &summary);
+    assert_eq!(v.tabs().len(), count);
+    assert!(!v.page_showing(thread));
+    let chat = v
+        .active_view()
+        .chat_view_mut()
+        .unwrap()
+        .dictation_surface_mut();
+    assert_eq!(chat.composer_text_for_host_test(), text);
 }

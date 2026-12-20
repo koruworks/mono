@@ -920,7 +920,7 @@ fn a_run_that_could_not_start_fails_and_the_next_firing_runs() {
     assert!(
         history.iter().any(|r| r.occurrence_ms == 60_000
             && r.state == "failed"
-            && r.reason.as_deref() == Some("setup")),
+            && r.reason.as_deref() == Some("provider")),
         "the run that could not start is a failed run"
     );
     assert!(
@@ -979,7 +979,7 @@ fn three_scheduled_firings_can_fail_in_a_single_startup_attempt() {
     assert!(
         history
             .iter()
-            .all(|r| r.state == "failed" && r.reason.as_deref() == Some("setup"))
+            .all(|r| r.state == "failed" && r.reason.as_deref() == Some("provider"))
     );
     let (count, details): (u64, Vec<u8>) =
         f.db.connection
@@ -995,6 +995,24 @@ fn three_scheduled_firings_can_fail_in_a_single_startup_attempt() {
     assert_eq!(saved["routine_manual"], false);
     assert_eq!(saved["account"]["kind"], "system_default");
     assert!(saved["run_stats"].is_null());
+
+    // Legacy history only has a generic reason. Recover the matching
+    // launch failure without borrowing a different firing's cause.
+    f.db.connection
+        .execute(
+            "UPDATE routine_occurrences SET reason='setup',
+         updated_at_ms=CASE WHEN occurrence_ms=60000 THEN 60001 ELSE updated_at_ms END",
+            [],
+        )
+        .unwrap();
+    for run in f.history(&row) {
+        let expected = if run.occurrence_ms == 60_000 {
+            "setup"
+        } else {
+            "provider"
+        };
+        assert_eq!(run.reason.as_deref(), Some(expected));
+    }
 }
 
 #[test]

@@ -92,6 +92,8 @@ mod tests;
 /// its own module note.
 #[cfg(test)]
 mod integration;
+#[cfg(test)]
+pub(crate) use integration::Window as TestWindow;
 
 /// The window's own furniture, as one object. A locator then reads
 /// `.../s:shell#tabs` and a person can see which layer a control came from.
@@ -250,24 +252,12 @@ impl MainView {
             bodies.retirement_is_moot();
         }
         drop(bodies);
-        let root = SemanticNode::new(cx.surface(SHELL, parts::ROOT), Role::Group)
-            .with_bounds(Rect::new(0.0, 0.0, self.viewport.0, self.viewport.1))
-            .with_children(children);
-        // **What the chrome just published, so the next chrome can say what has
-        // gone.** The last thing before the tree leaves, and after the blocker
-        // decision, so an open menu's set really is *the menu alone*.
-        let mut surfaces = self.surfaces.borrow_mut();
-        surfaces.published(std::iter::once(&root));
-        // Emptied **after** the comparison, not before it, for the same reason
-        // `bodies` is: a whole snapshot replaces the host's map outright, so it
-        // says by omission everything this list could say — including whatever
-        // the comparison just found. Clearing first would leave those entries
-        // queued behind a snapshot that had already dealt with them.
-        if scope == Scope::Whole {
-            surfaces.retirement_is_moot();
-        }
-        drop(surfaces);
-        vec![root]
+        self.surfaces.borrow_mut().publish_root(
+            cx.surface(SHELL, parts::ROOT),
+            self.viewport,
+            children,
+            scope,
+        )
     }
 
     /// Controls this view has taken away since the last publish. See
@@ -1507,6 +1497,28 @@ pub(crate) struct Surfaces {
 }
 
 impl Surfaces {
+    /// The host sends the window node only in a whole snapshot. Keep one
+    /// stable child of that window even when the view is empty, so a delta
+    /// always includes the parent of newly visible controls.
+    pub(crate) fn publish_root(
+        &mut self,
+        occurrence: Occurrence,
+        viewport: (f32, f32),
+        children: Vec<SemanticNode>,
+        scope: Scope,
+    ) -> Vec<SemanticNode> {
+        let root = SemanticNode::new(occurrence, Role::Group)
+            .with_bounds(Rect::new(0.0, 0.0, viewport.0, viewport.1))
+            .with_children(children);
+        self.published(std::iter::once(&root));
+        // A whole snapshot replaces the host's map. Clear retirements after
+        // the comparison so even the ones it just found are discarded.
+        if scope == Scope::Whole {
+            self.retired.clear();
+        }
+        vec![root]
+    }
+
     /// The chrome has just been built. Anything the last one carried and this
     /// one does not has left the window.
     fn published<'a>(&mut self, tree: impl IntoIterator<Item = &'a SemanticNode>) {
@@ -1517,15 +1529,8 @@ impl Surfaces {
         self.published = now;
     }
 
-    fn take_retired(&mut self) -> Vec<Occurrence> {
+    pub(crate) fn take_retired(&mut self) -> Vec<Occurrence> {
         std::mem::take(&mut self.retired)
-    }
-
-    /// A whole snapshot empties the host's occurrence map outright, so there is
-    /// nothing left to take away — and a list nobody drains is a list that
-    /// grows for the life of the window.
-    fn retirement_is_moot(&mut self) {
-        self.retired.clear();
     }
 }
 

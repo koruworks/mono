@@ -50,7 +50,7 @@ pub(crate) struct ChatFind {
     pub(crate) query: TextInput,
     pub(crate) matches: Vec<FindMatch>,
     pub(crate) current: Option<usize>,
-    hover: Option<FindHit>,
+    pub(super) hover: Option<FindHit>,
 }
 
 impl ChatFind {

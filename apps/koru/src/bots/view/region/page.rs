@@ -559,7 +559,7 @@ impl BotView {
                         face,
                         name: name.into(),
                         pose: koru_draw::face::FacePose::STILL,
-                        side: faces::LIST_FACE,
+                        side: faces::RAIL_FACE,
                     },
                 )
                 .semantic()

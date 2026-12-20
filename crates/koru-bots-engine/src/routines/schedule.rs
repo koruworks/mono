@@ -80,7 +80,7 @@ fn utc(ms: i64) -> String {
 /// **A Routine run that could not start is a failed run, not a request.**
 /// Nobody waits on an automatic firing, so it neither asks the person for a
 /// Retry nor blocks the Routine: its unstarted firings are recorded
-/// `failed` (reason `setup`), their owed work is cancelled, and the turn
+/// `failed` with the turn's setup failure code, their owed work is cancelled, and the turn
 /// ends. The next due firing starts afresh. The thread keeps its setup note.
 ///
 /// Applies only in a Routine's own thread whose unanswered work is all
@@ -122,8 +122,12 @@ pub(crate) fn fail_setup(
         |r| r.get(0),
     )?;
     let updated = c.execute(
-        &format!("UPDATE routine_occurrences SET state='failed',reason='setup',updated_at_ms=?3 {MATCHING}"),
-        params![thread.to_string(), routine, now],
+        &format!(
+            "UPDATE routine_occurrences SET state='failed',updated_at_ms=?3,
+             reason=COALESCE((SELECT json_extract(CAST(details AS TEXT),'$.setup_failure')
+                              FROM turns WHERE id=?4 AND thread=?1),'setup') {MATCHING}"
+        ),
+        params![thread.to_string(), routine, now, turn],
     )?;
     if updated > 0 {
         c.execute(

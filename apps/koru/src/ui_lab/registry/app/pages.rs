@@ -665,6 +665,8 @@ pub(super) const RECORDS: &[Entry] = &[
                     TASKBAR,
                     Declared::Enum,
                     &[
+                        literal("Bots"),
+                        literal("FloatingChat"),
                         literal("NewDocument"),
                         literal("OpenDocument"),
                         literal("Open"),

@@ -185,7 +185,20 @@ fn failure(failure: &sessions::Failure) -> SetupFailure {
         {
             SetupFailure::AuthenticationRequired
         }
-        sessions::Failure::Provider(_) => SetupFailure::Provider,
+        sessions::Failure::Provider(failure) => match failure.diagnostic {
+            ProviderDiagnostic::ReasoningRejected => SetupFailure::ReasoningRejected,
+            _ if failure.code == koru_session_protocol::ErrorCode::ProviderModelUnavailable => {
+                SetupFailure::ModelUnavailable
+            }
+            ProviderDiagnostic::MissingExecutable => SetupFailure::MissingExecutable,
+            ProviderDiagnostic::VersionRejected | ProviderDiagnostic::InvalidVersion => {
+                SetupFailure::ProviderVersion
+            }
+            ProviderDiagnostic::Timeout => SetupFailure::ProviderTimeout,
+            ProviderDiagnostic::HandshakeRejected => SetupFailure::ProviderHandshake,
+            ProviderDiagnostic::UnexpectedExit => SetupFailure::ProviderExited,
+            _ => SetupFailure::Provider,
+        },
         sessions::Failure::ProviderEnded => SetupFailure::RunEnded,
         sessions::Failure::RetirementUnconfirmed => SetupFailure::Retirement,
         sessions::Failure::Engine(Error::InputTooSmall) => SetupFailure::Input,

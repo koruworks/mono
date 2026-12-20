@@ -48,7 +48,6 @@ struct Entry {
     chat: ChatId,
     title: String,
     initial: String,
-    main: bool,
     activity: Option<Row>,
     unread: bool,
     // An occurrence is scoped to this Bot and this particular listing.
@@ -80,6 +79,9 @@ pub(super) struct Lane {
     load: ListLoad,
     notice: Option<Words>,
     expanded: bool,
+    /// The row's chevron or double-click changes the inline preview. Opening the
+    /// full list or picking a conversation leaves this choice alone.
+    inline_open: bool,
     filter: Option<Filter>,
     search: Option<Rc<RefCell<TextInput>>>,
     menu: Option<ChatId>,
@@ -87,16 +89,57 @@ pub(super) struct Lane {
     parked: Option<(ChatId, String, Rc<RefCell<TextInput>>)>,
     intent: Option<Intent>,
     revision: u64,
+    picker_labels: Vec<Rc<str>>,
+}
+
+// Menu actions are Copy. Keep the text on the owning lane and look it up
+// by publication key so two open windows cannot replace each other's titles.
+thread_local! {
+    static PICKER_LABELS: RefCell<std::collections::HashMap<Key, std::rc::Weak<str>>> = RefCell::default();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Pick {
+    pub key: Key,
+    pub selected: Option<bool>,
+    pub unread: bool,
+    pub activity_ms: Option<i64>,
+}
+impl Pick {
+    pub fn label(self) -> String {
+        published_label(self.key)
+    }
+}
+
+pub(crate) fn published_label(key: Key) -> String {
+    PICKER_LABELS.with(|labels| {
+        labels
+            .borrow()
+            .get(&key)
+            .and_then(std::rc::Weak::upgrade)
+            .map(|s| s.to_string())
+            .unwrap_or_default()
+    })
 }
 
 pub(crate) const ROW: &str = "thread-open";
 pub(crate) const SEARCH: &str = "thread-search";
 pub(crate) const RENAME: &str = "thread-name";
 const MENU: &str = "thread-menu";
-const ALL: &str = "thread-all";
-const NEW: &str = "thread-new";
+pub(crate) const ALL: &str = "thread-all";
+pub(crate) const NEW: &str = "thread-new";
+const TOGGLE: &str = "thread-toggle";
+const EXPAND_BOT: &str = "bot-expand-threads";
+const START_BOT: &str = "bot-start-thread";
+
+#[derive(Clone, Copy)]
+pub(super) enum RowIntent {
+    Expand,
+    New,
+}
 const MORE: &str = "thread-more";
 const BACK: &str = "thread-back";
+const OPTIONS: &str = "thread-options";
 const RETRY: &str = "thread-retry";
 const FILTERS: [(&str, Words, Filter); 3] = [
     ("thread-filter-all", Words::QueueAll, Filter::All),
@@ -119,14 +162,9 @@ impl Lane {
         self.menu.is_some() || self.expanded
     }
     fn entries(&self) -> impl Iterator<Item = &Entry> {
-        let mut others = 0;
-        self.rows.iter().filter(move |r| {
-            if self.expanded || r.main {
-                return true;
-            }
-            others += 1;
-            others <= 3
-        })
+        self.rows
+            .iter()
+            .take(if self.expanded { usize::MAX } else { 3 })
     }
     fn options(&self, entry: &Entry) -> Vec<(&'static str, Words)> {
         if self.rename.is_some() {
@@ -146,9 +184,7 @@ impl Lane {
         // personal conversation commands cannot edit the whole Room.
         if !entry.room() {
             items.push(("thread-rename", Words::ThreadRename));
-            if !entry.main {
-                items.push(("thread-trash", Words::BotsTrashConfirm));
-            }
+            items.push(("thread-trash", Words::BotsTrashConfirm));
         }
         items.push(("thread-dismiss", Words::Back));
         items
@@ -157,9 +193,17 @@ impl Lane {
         let mut keys = vec![];
         if self.expanded {
             keys.push(self.key(BACK));
+        } else {
+            keys.push(self.key(TOGGLE));
         }
         if self.new_allowed {
             keys.push(self.key(NEW));
+        }
+        if self.expanded {
+            keys.push(self.key(OPTIONS));
+        }
+        if !self.inline_open && !self.expanded {
+            return keys;
         }
         if self.expanded && self.ranked {
             keys.push(self.key(SEARCH));
@@ -205,6 +249,9 @@ impl BotsRoster {
         if !key.part.starts_with("thread-") || !self.thread_keys().contains(&key) {
             return false;
         }
+        self.apply_thread(key)
+    }
+    fn apply_thread(&mut self, key: Key) -> bool {
         let l = &mut self.threads;
         l.parked = None;
         let mut focus = Some(key);
@@ -216,7 +263,12 @@ impl BotsRoster {
         };
         if key.object == l.key(key.part).object {
             match key.part {
+                TOGGLE => {
+                    l.dismiss();
+                    l.inline_open = !l.inline_open;
+                }
                 ALL => {
+                    l.dismiss();
                     l.expanded = true;
                     if l.ranked {
                         l.search = Some(input(""));
@@ -239,6 +291,7 @@ impl BotsRoster {
                     focus = l.bot.map(row_key);
                     to_top = true;
                 }
+                OPTIONS => self.navigation.menu = Some((l.bot, None)),
                 NEW => l.intent = Some(Intent::New),
                 MORE => l.intent = Some(Intent::More),
                 RETRY => l.intent = Some(Intent::Retry),
@@ -261,7 +314,12 @@ impl BotsRoster {
             };
             let chat = e.chat;
             match key.part {
-                ROW | "thread-here" => l.intent = Some(Intent::Open(chat)),
+                ROW | "thread-here" => {
+                    if !l.inline_open && !l.expanded {
+                        focus = l.bot.map(row_key);
+                    }
+                    l.intent = Some(Intent::Open(chat));
+                }
                 "thread-tab" => l.intent = Some(Intent::Tab(chat)),
                 "thread-trash" => l.intent = Some(Intent::Trash(chat)),
                 "thread-origin" => l.intent = Some(Intent::Origin(chat)),
@@ -432,7 +490,32 @@ impl BotsRoster {
         .action(Action::Click)
     }
     fn thread_action(&self, key: Key, label: &str) -> El {
+        let mut parts = vec![text(label).fill().role(roles::ROW).truncate()];
+        if key == self.threads.key(ALL) {
+            let rtl = self.lang.is_rtl();
+            parts = vec![
+                icon(
+                    if rtl {
+                        icons::CARET_LEFT
+                    } else {
+                        icons::CARET_RIGHT
+                    },
+                    IconSize::S,
+                )
+                .decorative()
+                .ink(Ink::Secondary),
+                text(label)
+                    .fill()
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .truncate(),
+            ];
+            if !rtl {
+                parts.reverse();
+            }
+        }
         row("Thread action")
+            .gap(Space::S1_5)
             .id(key)
             .hit()
             .focusable()
@@ -445,61 +528,287 @@ impl BotsRoster {
             .name_text(label.to_owned())
             .action(Action::Focus)
             .action(Action::Click)
-            .child(text(label).fill().role(roles::ROW).truncate())
+            .children(parts)
+    }
+
+    pub(super) fn thread_control_owner(&self, key: Key) -> Option<BotId> {
+        if matches!(key.part, TOGGLE | NEW) && key == self.threads.key(key.part) {
+            return self.threads.bot;
+        }
+        if let Object::Model(id) = key.object
+            && matches!(key.part, EXPAND_BOT | START_BOT)
+        {
+            return Some(BotId::from_uuid(uuid::Uuid::from_u128(id)));
+        }
+        None
+    }
+
+    pub(super) fn press_inactive_thread_control(&mut self, key: Key) -> bool {
+        let intent = match key.part {
+            EXPAND_BOT => RowIntent::Expand,
+            START_BOT => RowIntent::New,
+            _ => return false,
+        };
+        if let Some(bot) = self.thread_control_owner(key)
+            && !self.writes_blocked()
+            && self
+                .row(bot)
+                .is_some_and(|b| !b.archived && self.visible_bot(b))
+            && self.ask_open(bot)
+        {
+            self.navigation.pending_threads = Some((bot, intent));
+        }
+        true
+    }
+    pub(crate) fn wants_inline_threads(&self, bot: BotId) -> bool {
+        matches!(self.navigation.pending_threads, Some((id, RowIntent::Expand)) if bot == id)
+    }
+
+    pub(crate) fn double_click_bot(&mut self, area: Rect, top: f32, x: f32, y: f32) -> bool {
+        if self.lane_expanded() || Self::is_rail(area) || self.writes_blocked() {
+            return false;
+        }
+        let Some(bot) = self.selected else {
+            return false;
+        };
+        if self.with_input_frame(area, top, |_, f| f.hit_at(x, y)) != Some(row_key(bot)) {
+            return false;
+        }
+        // The host delivers the second down before double-click. Don't open
+        // the main conversation again on release.
+        self.cancel_drag();
+        if !self.lane_shown() {
+            self.navigation.pending_threads = Some((bot, RowIntent::Expand));
+            return true;
+        }
+        let changed = self.press_thread(self.threads.key(TOGGLE));
+        self.focus = Some(row_key(bot));
+        changed
+    }
+
+    pub(super) fn bot_thread_buttons(&self, bot: BotId, nested: bool) -> Vec<El> {
+        let l = &self.threads;
+        let focused = nested
+            && self
+                .focus
+                .is_some_and(|k| self.thread_control_owner(k) == Some(bot));
+        if (self.hover != Some(bot) && !focused) || self.writes_blocked() {
+            return vec![];
+        }
+        let key = |part, inactive| {
+            if nested {
+                l.key(part)
+            } else {
+                Key::model(bot.as_uuid().as_u128(), inactive)
+            }
+        };
+        let caret = if nested && l.inline_open {
+            icons::CARET_DOWN
+        } else if self.lang.is_rtl() {
+            icons::CARET_LEFT
+        } else {
+            icons::CARET_RIGHT
+        };
+        let mut buttons = vec![self.filter_control(
+            key(TOGGLE, EXPAND_BOT),
+            Words::BotThreads,
+            false,
+            Some(caret),
+        )];
+        if !nested || l.new_allowed {
+            buttons.push(self.filter_control(
+                key(NEW, START_BOT),
+                Words::BotsNewConversation,
+                false,
+                Some(icons::PLUS),
+            ));
+        }
+        buttons
+    }
+
+    pub(super) fn nested_threads(&self) -> Option<El> {
+        if !self.threads.inline_open {
+            return None;
+        }
+        let mut cells = [
+            koru_draw::el::divider(Line::Divider),
+            col("Open Bot threads")
+                .fill()
+                .gap(Space::S0_5)
+                .children(self.thread_rows()),
+        ];
+        if self.lang.is_rtl() {
+            cells.reverse();
+        }
+        Some(
+            row("Bot thread group")
+                .pad_start(Space::Px(26.))
+                .gap(Space::S2)
+                .children(cells),
+        )
+    }
+
+    fn show_all_label(&self) -> String {
+        let label = t(self.lang, Words::InboxShowAll);
+        self.threads.total.filter(|&n| n != 0).map_or_else(
+            || label.to_owned(),
+            |n| format!("{label} {}", inbox::thread_number(self.lang, n)),
+        )
+    }
+
+    pub(crate) fn thread_picker(&mut self, bot: BotId, chat: ChatId) -> Vec<Pick> {
+        if self.inbox.rail.get() {
+            return vec![];
+        }
+        self.header_thread_picker(bot, chat)
+    }
+
+    /// Floating Chats can expand the rail if the user chooses Show all.
+    pub(crate) fn header_thread_picker(&mut self, bot: BotId, chat: ChatId) -> Vec<Pick> {
+        let l = &self.threads;
+        if !self.current_lane() || l.bot != Some(bot) || self.writes_blocked() {
+            return vec![];
+        }
+        let mut rows = vec![];
+        for entry in self.threads.rows.iter().take(3) {
+            rows.push((entry.key(ROW), entry.title.clone(), Some(entry)));
+        }
+        if l.new_allowed {
+            rows.push((
+                l.key(NEW),
+                t(self.lang, Words::BotsNewConversation).to_owned(),
+                None,
+            ));
+        }
+        if l.load == ListLoad::Ready || l.expanded {
+            rows.push((l.key(ALL), self.show_all_label(), None));
+        }
+        let owned = &mut self.threads.picker_labels;
+        owned.clear();
+        PICKER_LABELS.with(|labels| {
+            let mut labels = labels.borrow_mut();
+            labels.retain(|_, text| text.strong_count() != 0);
+            rows.into_iter()
+                .map(|(key, label, entry)| {
+                    let label: Rc<str> = label.into();
+                    labels.insert(key, Rc::downgrade(&label));
+                    owned.push(label);
+                    Pick {
+                        key,
+                        selected: entry.map(|e| e.chat == chat),
+                        unread: entry.is_some_and(|e| e.unread),
+                        activity_ms: entry
+                            .and_then(|e| e.activity.as_ref())
+                            .map(|r| r.activity_ms)
+                            .filter(|&ms| ms > 0),
+                    }
+                })
+                .collect()
+        })
+    }
+
+    pub(crate) fn choose_thread(&mut self, pick: Pick) -> bool {
+        if !self.current_lane() || self.writes_blocked() {
+            return false;
+        }
+        let l = &self.threads;
+        if pick.key == l.key(ALL) && l.expanded {
+            return true;
+        }
+        // Picker entries can be valid even when no inline rows are visible.
+        if (pick.key == l.key(ALL) && l.load == ListLoad::Ready)
+            || (pick.key == l.key(NEW) && l.new_allowed)
+            || l.rows.iter().take(3).any(|e| e.key(ROW) == pick.key)
+        {
+            return self.apply_thread(pick.key);
+        }
+        false
+    }
+
+    pub(crate) fn thread_options(&self, bot: BotId) -> Option<Key> {
+        (self.lane_expanded() && self.threads.bot == Some(bot)).then(|| self.threads.key(OPTIONS))
+    }
+
+    pub(crate) fn bubble_menu_key(&mut self, bot: BotId) -> Option<Key> {
+        let key = self.thread_options(bot)?;
+        if self.float_action(bot) != Some(Words::SmallChatFloat) {
+            return None;
+        }
+        let label: Rc<str> = self.float_label(self.row(bot)?).into();
+        self.threads.picker_labels.clear();
+        PICKER_LABELS.with(|labels| {
+            let mut labels = labels.borrow_mut();
+            labels.retain(|_, text| text.strong_count() != 0);
+            labels.insert(key, Rc::downgrade(&label));
+        });
+        self.threads.picker_labels.push(label);
+        Some(key)
+    }
+
+    pub(crate) fn can_show_bubble(&self, bot: BotId, key: Key) -> bool {
+        self.thread_options(bot) == Some(key)
+            && self.float_action(bot) == Some(Words::SmallChatFloat)
+    }
+
+    pub(super) fn thread_header(&self) -> El {
+        let l = &self.threads;
+        let bot = self
+            .selected
+            .and_then(|id| self.row(id))
+            .expect("visible thread owner");
+        let button = |part, words, g| {
+            self.header_button(
+                l.key(part),
+                words,
+                icon(g, IconSize::M).decorative().ink(Ink::Secondary),
+            )
+        };
+        let mut parts = vec![
+            button(
+                BACK,
+                Words::Back,
+                if self.lang.is_rtl() {
+                    icons::ARROW_RIGHT
+                } else {
+                    icons::ARROW_LEFT
+                },
+            ),
+            text(bot.display_name(self.lang))
+                .role(roles::POPOVER_HEADING)
+                .weight(koru_draw::theme::FontWeight::SemiBold)
+                .semantics(Role::Heading)
+                .name_text(bot.display_name(self.lang))
+                .fill()
+                .truncate(),
+        ];
+        if l.new_allowed {
+            parts.push(button(NEW, Words::BotsNewConversation, icons::PLUS));
+        }
+        parts.push(button(OPTIONS, Words::A11yMoreActions, icons::DOTS_THREE));
+        if self.lang.is_rtl() {
+            parts.reverse();
+        }
+        row("Bot thread header")
+            .h(inbox::HEADER_HEIGHT)
+            .items_center()
+            .gap(Space::S0_5)
+            .pad_x(Space::S2)
+            .children(parts)
     }
 
     pub(super) fn thread_rows(&self) -> Vec<El> {
         let l = &self.threads;
         let mut body = vec![];
         let w = |k| t(self.lang, k);
-        let mut head = vec![];
-        if l.expanded {
-            let label = self
-                .selected
-                .and_then(|id| self.row(id))
-                .map_or("", |b| b.name.as_str());
-            let back = self.filter_control(
-                l.key(BACK),
-                Words::Back,
-                false,
-                Some(if self.lang.is_rtl() {
-                    icons::ARROW_RIGHT
-                } else {
-                    icons::ARROW_LEFT
-                }),
-            );
-            head.extend([back, text(label).role(roles::UI).truncate().fill()]);
-        } else {
-            head.push(
-                text(w(Words::BotThreads))
-                    .role(roles::META)
-                    .ink(Ink::Secondary)
-                    .truncate()
-                    .fill(),
-            );
-        }
-        if l.new_allowed {
-            head.push(self.filter_control(
-                l.key(NEW),
-                Words::BotsNewConversation,
-                false,
-                Some(icons::PLUS),
-            ));
-        }
-        if self.lang.is_rtl() {
-            head.reverse();
-        }
-        body.push(
-            row("Threads under Bot")
-                .items_center()
-                .pad_x(Space::S1)
-                .gap(Space::S1)
-                .children(head),
-        );
         if l.expanded && l.ranked {
             body.push(self.thread_field(l.key(SEARCH), Words::ThreadSearch));
             let mut filters = FILTERS.map(|(part, k, f)| {
-                self.filter_control(l.key(part), k, f == l.filter.unwrap_or(Filter::All), None)
+                inbox::scope_chip(
+                    l.key(part),
+                    w(k),
+                    f == l.filter.unwrap_or(Filter::All),
+                    Space::S2,
+                )
             });
             if self.lang.is_rtl() {
                 filters.reverse();
@@ -511,42 +820,103 @@ impl BotsRoster {
                     .children(filters),
             );
         }
-        let now = chrono::Utc::now().timestamp_millis();
+        let today = chrono::Local::now();
+        let now = today.timestamp_millis();
+        let mut previous = None;
         for e in l.entries() {
+            if l.expanded && l.ranked {
+                let date = e
+                    .activity
+                    .as_ref()
+                    .and_then(|r| chrono::DateTime::from_timestamp_millis(r.activity_ms))
+                    .map(|at| at.with_timezone(&chrono::Local).date_naive());
+                let group = if date == Some(today.date_naive()) {
+                    Words::A11yTaskBucketToday
+                } else if date.is_some_and(|day| {
+                    day >= today.date_naive().week(chrono::Weekday::Mon).first_day()
+                }) {
+                    Words::AgentAccountWeekWindow
+                } else {
+                    Words::ThreadEarlier
+                };
+                if previous != Some(group) {
+                    body.push(
+                        text(w(group))
+                            .role(roles::META)
+                            .ink(Ink::Secondary)
+                            .pad_x(Space::S2),
+                    );
+                    previous = Some(group);
+                }
+            }
             let time = e
                 .activity
                 .as_ref()
                 .filter(|r| r.activity_ms > 0)
                 .map(|r| koru_i18n::time::relative_narrow(self.lang, r.activity_ms, now))
                 .unwrap_or_default();
-            let title = if e.main
-                && (e.initial == koru_ai_core::NEW_CHAT_TITLE
-                    || e.initial.trim().is_empty()
-                    || e.title == w(Words::BotsMainConversation))
-            {
-                w(Words::ThreadMain)
-            } else {
-                &e.title
-            };
+            let title = e.title.as_str();
             let menu = self.filter_control(
                 e.key(MENU),
                 Words::A11yMoreActions,
                 l.menu == Some(e.chat),
                 Some(icons::DOTS_THREE),
             );
-            body.push(
-                koru_chats_ui::inbox::ThreadRow {
-                    lang: self.lang,
-                    key: e.key(ROW),
-                    title,
-                    source: None,
-                    time: &time,
-                    activity: e.activity.as_ref(),
-                    unread: e.unread,
-                    selected: self.navigation.current == Some(e.chat),
+            if !l.expanded {
+                let selected = self.navigation.current == Some(e.chat);
+                let mut title_text = text(title).role(roles::ROW).truncate().fill();
+                if selected || e.unread {
+                    title_text = title_text.weight(koru_draw::theme::FontWeight::SemiBold);
                 }
-                .element(None, Some(menu)),
-            );
+                let mut cells = vec![title_text];
+                if e.unread {
+                    cells.push(self.unread_mark());
+                }
+                if !time.is_empty() {
+                    cells.push(text(&time).role(roles::META).ink(Ink::Secondary).truncate());
+                }
+                cells.push(menu);
+                if self.lang.is_rtl() {
+                    cells.reverse();
+                }
+                let label = if e.unread {
+                    format!("{title} · {}", w(Words::ChatsStatusUnread))
+                } else {
+                    title.to_owned()
+                };
+                body.push(
+                    row("Recent thread")
+                        .id(e.key(ROW))
+                        .hit()
+                        .focusable()
+                        .semantics(Role::ListItem)
+                        .name_text(label)
+                        .action(Action::Focus)
+                        .action(Action::Click)
+                        .items_center()
+                        .min_h(metrics::NAV_ROW_MIN)
+                        .pad_start(Space::S2)
+                        .gap(Space::S1)
+                        .states(&BOT_ROW_STATES)
+                        .selected(selected)
+                        .radius(Radius::M)
+                        .children(cells),
+                );
+            } else {
+                body.push(
+                    koru_chats_ui::inbox::ThreadRow {
+                        lang: self.lang,
+                        key: e.key(ROW),
+                        title,
+                        source: None,
+                        time: &time,
+                        activity: e.activity.as_ref(),
+                        unread: e.unread,
+                        selected: self.navigation.current == Some(e.chat),
+                    }
+                    .element(None, Some(menu)),
+                );
+            }
             if l.menu == Some(e.chat) {
                 let mut actions = col("Thread actions")
                     .gap(Space::S0_5)
@@ -577,14 +947,7 @@ impl BotsRoster {
                     .truncate(),
             ),
             ListLoad::Ready if !l.expanded => {
-                let all = l
-                    .total
-                    .filter(|n| *n > 1)
-                    .map(|n| {
-                        koru_i18n::fill(w(Words::ThreadAll), &[&inbox::thread_number(self.lang, n)])
-                    })
-                    .unwrap_or_else(|| w(Words::QueueAllThreads).into());
-                body.push(self.thread_action(l.key(ALL), &all));
+                body.push(self.thread_action(l.key(ALL), &self.show_all_label()));
             }
             ListLoad::Ready if l.more => {
                 body.push(self.thread_action(l.key(MORE), w(Words::BotsMoreConversations)))
@@ -598,11 +961,15 @@ impl BotsRoster {
     }
 }
 impl BotsRoster {
+    // The header picker can use the current Bot's threads even when only
+    // avatars fit. Inline row controls still require a visible directory.
+    fn current_lane(&self) -> bool {
+        self.threads.bot.is_some_and(|id| {
+            Some(id) == self.selected && self.row(id).is_some_and(|b| self.visible_bot(b))
+        })
+    }
     pub(super) fn lane_shown(&self) -> bool {
-        !self.inbox.rail.get()
-            && self.threads.bot.is_some_and(|id| {
-                Some(id) == self.selected && self.row(id).is_some_and(|b| self.visible_bot(b))
-            })
+        !self.inbox.rail.get() && self.current_lane()
     }
     pub(crate) fn thread_keys(&self) -> Vec<Key> {
         if self.lane_shown() {
@@ -650,8 +1017,10 @@ impl BotsRoster {
         let mut changed = false;
         let l = &mut self.threads;
         if l.bot != Some(bot) || l.ranked != stamp.is_some() {
+            let inline_open = l.bot == Some(bot) && l.inline_open;
             *l = Lane {
                 bot: Some(bot),
+                inline_open,
                 token: occurrence(),
                 ranked: stamp.is_some(),
                 ..Lane::default()
@@ -675,7 +1044,8 @@ impl BotsRoster {
             )
         });
         let instance = view.thread_instance();
-        let can_create = view.identity_loaded() && view.rename_refusal(view.chat_id()).is_none();
+        let identity_loaded = view.identity_loaded();
+        let can_create = identity_loaded && view.rename_refusal(view.chat_id()).is_none();
         let notice = view.list_notice();
         let list = view.thread_list();
         let notice = notice.or_else(|| list.create_refused());
@@ -688,6 +1058,24 @@ impl BotsRoster {
         }
         let version = (instance, list.version, self.lang);
         let new_allowed = can_create && !list.creating();
+        if let Some((id, intent)) = self.navigation.pending_threads
+            && id == bot
+        {
+            match intent {
+                RowIntent::Expand => {
+                    l.inline_open = true;
+                    self.navigation.pending_threads = None;
+                    changed = true;
+                }
+                RowIntent::New if identity_loaded => {
+                    self.navigation.pending_threads = None;
+                    if new_allowed {
+                        l.intent = Some(Intent::New);
+                    }
+                }
+                _ => {}
+            }
+        }
         if l.new_allowed != new_allowed || l.more != list.has_more() || l.load != list.load() {
             l.new_allowed = new_allowed;
             l.more = list.has_more();
@@ -714,12 +1102,14 @@ impl BotsRoster {
             }
             l.intent = None;
             l.version = Some(version);
-            l.total = list.total();
+            // The Bot row already opens the main conversation. Keep it out
+            // of the preview, picker and full list before taking the top three.
             let main = self.bots.iter().find(|r| r.id == bot).map(|r| r.main_chat);
             l.rows = list
                 .listed()
                 .iter()
                 .zip(list.titles())
+                .filter(|(chat, _)| Some(chat.id) != main && Some(chat.id) != list.main())
                 .map(|(chat, (id, title))| {
                     let activity = list.activity.get(&id).cloned();
                     let unread = activity
@@ -728,7 +1118,6 @@ impl BotsRoster {
                     Entry {
                         chat: id,
                         title,
-                        main: Some(id) == main,
                         activity,
                         unread,
                         initial: chat.title.clone(),
@@ -736,6 +1125,15 @@ impl BotsRoster {
                     }
                 })
                 .collect();
+            let omitted = list.listed().len() - l.rows.len();
+            l.total = list.total().map(|n| n.saturating_sub(omitted as u64));
+            // The server ranks by attention first. Within the Bot, group the
+            // loaded rows by message time, retaining service order on ties.
+            if l.ranked {
+                l.rows.sort_by_key(|entry| {
+                    std::cmp::Reverse(entry.activity.as_ref().map(|row| row.activity_ms))
+                });
+            }
             if let Some((id, part)) = focus {
                 self.focus = l
                     .entries()

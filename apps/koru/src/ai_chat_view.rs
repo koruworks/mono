@@ -949,7 +949,7 @@ pub(crate) fn set_hidden_agents(keys: Vec<String>) {
         .unwrap_or_else(|error| error.into_inner()) = keys;
 }
 
-fn hidden_agents() -> Vec<String> {
+pub(crate) fn hidden_agents() -> Vec<String> {
     HIDDEN_AGENTS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -967,7 +967,7 @@ pub(crate) fn set_agent_defaults(defaults: koru_ai_ui::AgentDefaults) {
         .unwrap_or_else(|error| error.into_inner()) = Some(defaults);
 }
 
-fn agent_defaults() -> koru_ai_ui::AgentDefaults {
+pub(crate) fn agent_defaults() -> koru_ai_ui::AgentDefaults {
     AGENT_DEFAULTS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -985,7 +985,7 @@ pub(crate) fn set_agent_order(keys: Vec<String>) {
         .unwrap_or_else(|error| error.into_inner()) = keys;
 }
 
-fn agent_order() -> Vec<String> {
+pub(crate) fn agent_order() -> Vec<String> {
     AGENT_ORDER
         .lock()
         .unwrap_or_else(|error| error.into_inner())

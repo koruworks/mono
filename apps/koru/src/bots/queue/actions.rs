@@ -151,6 +151,7 @@ impl QueueView {
     }
 
     pub(super) fn select(&mut self, opened: Opened) {
+        self.end_composition();
         self.opening += 1;
         self.seen.insert(opened.id());
         self.inputs.clear();
@@ -182,7 +183,86 @@ impl QueueView {
         self.reset_controls();
     }
 
+    pub(crate) fn at_inbox_root(&self) -> bool {
+        self.current.is_none()
+            && self.directory.is_none()
+            && self.history.is_none()
+            && self.seek.is_none()
+            && self.filter.is_none()
+    }
+
+    pub(crate) fn inbox_place(&self) -> Option<InboxPlace> {
+        if self.menu.is_some() {
+            return None;
+        }
+        if let Some(history) = &self.history {
+            return Some(if history.calendar.is_some() {
+                InboxPlace::Calendar
+            } else if let Some(entry) = history.opened() {
+                InboxPlace::Entry(entry.row.first.order.id)
+            } else {
+                InboxPlace::History
+            });
+        }
+        if let Some(d) = &self.directory {
+            return Some(InboxPlace::Directory(d.tab));
+        }
+        if self.current.is_some() || self.seek.is_some() {
+            return Some(InboxPlace::Card(
+                self.filter,
+                self.seek.map_or_else(|| self.id(), |s| s.start),
+            ));
+        }
+        self.filter.map(InboxPlace::Filter)
+    }
+
+    pub(crate) fn resume_inbox(&mut self, place: InboxPlace) -> bool {
+        if self.menu.is_some()
+            || self.pending.is_some()
+            || self.current.is_some()
+            || self.seek.is_some()
+        {
+            return false;
+        }
+        match place {
+            InboxPlace::Directory(tab) => self.change_tab(Some(tab)),
+            InboxPlace::History => self.view_history(),
+            InboxPlace::Calendar => self.navigate(history::Move::Calendar),
+            InboxPlace::Entry(id) => self.navigate(history::Move::Read(id)),
+            InboxPlace::Filter(f) => self.activate(Action::Filter(Some(f))),
+            InboxPlace::Card(filter, id) if self.history.is_none() && self.directory.is_none() => {
+                self.entrance = Some((
+                    id.map_or(Action::Start, Action::View),
+                    self.filter,
+                    self.first,
+                    self.scroll,
+                ));
+                self.filter = filter;
+                self.seen.clear();
+                self.next(id);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn back_in_inbox(&mut self) -> bool {
+        if self.menu.is_some() {
+            self.activate(Action::Cancel)
+        } else if self.history.is_some() {
+            self.activate(Action::History(history::Move::Back))
+        } else if self.directory.is_some() {
+            self.activate(Action::Tab(None))
+        } else if self.current.is_some() || self.filter.is_some() || self.seek.is_some() {
+            self.activate(Action::Back)
+        } else {
+            false
+        }
+    }
+
     pub(super) fn back(&mut self) {
+        self.end_composition();
+        self.previous_cards.clear();
         if self.attached.is_some() {
             self.target = Some(Target::Return);
             self.opening += 1;
@@ -216,6 +296,9 @@ impl QueueView {
         self.seek = Some(Seek { start });
         self.notice = None;
         self.invalidate_read();
+        if self.visible {
+            self.deadline = Some(Instant::now());
+        }
     }
 
     pub(super) fn request_action(&self, action: Action) -> Option<Pending> {
@@ -234,6 +317,33 @@ impl QueueView {
         let thread = ChatId::from_uuid(address.thread);
         let draft = self.draft();
         let command = match (opened.id(), action) {
+            (
+                _,
+                Action::SetEnabled {
+                    routine,
+                    revision,
+                    enabled,
+                },
+            ) if self.menu.is_none()
+                && self.pending.is_none()
+                && address.routine == Some(routine) =>
+            {
+                let bot = bot?;
+                self.catalog.iter().find(|r| {
+                    !r.deleted
+                        && r.bot == bot.as_uuid()
+                        && r.share.routine == routine
+                        && r.share.revision == revision
+                        && r.share.enabled != enabled
+                })?;
+                Write::Routine(R::Enable {
+                    id,
+                    bot,
+                    routine,
+                    revision,
+                    enabled,
+                })
+            }
             (_, Action::SetImportance(level))
                 if self.supports_importance() && self.menu == Some(Menu::Importance) =>
             {
@@ -388,7 +498,7 @@ impl QueueView {
             command,
             opening: self.opening,
             card: Some(opened.id()),
-            settles: !matches!(action, Action::SetImportance(_)),
+            settles: !matches!(action, Action::SetImportance(_) | Action::SetEnabled { .. }),
             read: matches!(opened.id(), CardId::Result(_)),
             first_done: Default::default(),
         })
@@ -408,6 +518,9 @@ impl QueueView {
             .insert(pending.card, pending.clone());
         tracing::info!(target:"koru_bots::queue",request=?pending.id,card=?pending.card,"submitted queue action");
         self.pending = Some(pending);
+        if self.visible {
+            self.deadline = Some(Instant::now());
+        }
         self.notice = None;
         self.menu = None;
         self.reset_controls();
@@ -430,7 +543,17 @@ impl QueueView {
             session.borrow_mut().retries.remove(&pending.card);
         }
         let importance = matches!(pending.command, Write::Routine(R::SetImportance { .. }));
+        let schedule = matches!(pending.command, Write::Routine(R::Enable { .. }));
         match result {
+            Ok(()) if schedule => {
+                // Keep the result, draft and scroll. Read the new schedule
+                // from the queue, even for a replayed receipt.
+                if same {
+                    self.invalidate_read();
+                }
+            }
+            Err(Fault::Stale) if schedule && same => self.notice = Some(Key::BotsRoutineErrChanged),
+            Err(Fault::Refused) if schedule && same => self.notice = Some(Key::BotsRoutineErrOther),
             Ok(()) if importance => {
                 // A replayed receipt may predate another window's change.
                 // Only the new stamped read can supply the current level.
@@ -502,7 +625,24 @@ impl QueueView {
         }
     }
 
+    // The pager can reach any result in a group, while the list only stores its first.
+    pub(super) fn menu_address(&self, id: CardId) -> Option<Address> {
+        self.current
+            .as_ref()
+            .filter(|c| c.id() == id)
+            .map(|c| c.card.address)
+            .or_else(|| {
+                self.rows
+                    .as_ref()?
+                    .rows
+                    .iter()
+                    .find(|r| r.first.order.id == id)
+                    .map(|r| r.first)
+            })
+    }
+
     fn menu(&mut self, menu: Menu) {
+        self.menu_pointer = None;
         if self.menu.is_none() {
             self.return_to = self.focus;
             self.menu_scroll = self.scroll;
@@ -510,12 +650,8 @@ impl QueueView {
         self.opening += 1;
         match menu {
             Menu::Row(id) => {
-                if let Some(bot) = self
-                    .rows
-                    .as_ref()
-                    .and_then(|r| r.rows.iter().find(|r| r.first.order.id == id))
-                    .and_then(|r| r.first.bot)
-                {
+                self.frozen = None;
+                if let Some(bot) = self.menu_address(id).and_then(|r| r.bot) {
                     self.freeze(bot);
                 }
             }
@@ -537,11 +673,15 @@ impl QueueView {
         }
         self.menu = Some(menu);
         self.scroll = 0.;
-        self.focus = Some(Action::Cancel);
+        self.drag = None;
+        self.focus = matches!(menu, Menu::Confirm(_)).then_some(Action::Cancel);
         self.reset_controls();
     }
 
     pub(super) fn activate(&mut self, action: Action) -> bool {
+        if self.advancing_frame.is_some() && !matches!(action, Action::Back | Action::Cancel) {
+            return false;
+        }
         if self.history.is_some() {
             match action {
                 Action::History(m)
@@ -568,6 +708,9 @@ impl QueueView {
             Action::MoreThreads => return self.more_threads(),
             Action::Return => self.target = Some(Target::Return),
             Action::ViewHistory => return self.view_history(),
+            Action::RunDetails if self.current.as_ref().is_some_and(|c| c.run.is_some()) => {
+                self.menu(Menu::RunDetails);
+            }
             Action::Importance
                 if self.supports_importance()
                     && self
@@ -596,21 +739,47 @@ impl QueueView {
                     None if row.first.room => Some(Filter::Room(row.first.thread)),
                     None => row.first.bot.map(Filter::ListedBot),
                 };
+                self.previous_cards.clear();
                 self.seen.clear();
                 self.next(Some(id));
             }
             Action::Draft(id) => {
+                self.previous_cards.clear();
                 let draft = self.session.borrow().drafts.get(&id).map(|p| p.0.clone());
                 let Some(opened) = draft else { return false };
                 self.entrance = Some((action, self.filter, self.first, self.scroll));
                 self.select(opened);
             }
             Action::Start => {
+                self.previous_cards.clear();
                 self.entrance = Some((action, self.filter, self.first, self.scroll));
                 self.seen.clear();
                 self.next(None);
             }
-            Action::Next => self.next(None),
+            Action::PreviousCard | Action::NextCard
+                if self.seek.is_some() || self.pending.is_some() =>
+            {
+                return false;
+            }
+            Action::PreviousCard => {
+                if self.current.is_none() {
+                    return false;
+                }
+                let Some(id) = self.previous_cards.pop() else {
+                    return false;
+                };
+                if let Some(current) = self.id() {
+                    self.seen.remove(&current);
+                }
+                self.seen.remove(&id);
+                self.next(Some(id));
+            }
+            Action::NextCard | Action::Next => {
+                if let Some(card) = self.current.as_ref().filter(|o| !o.settled) {
+                    self.previous_cards.push(card.id());
+                }
+                self.next(None);
+            }
             Action::Back => self.back(),
             Action::Input(i) => self.focus = Some(Action::Input(i)),
             Action::Option(i, n) => {
@@ -665,7 +834,9 @@ impl QueueView {
                 } else {
                     Target::Metrics(id)
                 });
-                self.menu = None;
+                if self.menu.is_some() {
+                    self.activate(Action::Cancel);
+                }
             }
             Action::Clear(clear) => self.menu(Menu::Confirm(clear)),
             Action::Confirm => {
@@ -691,10 +862,23 @@ impl QueueView {
                 pending.opening = self.opening;
                 return self.submit(pending);
             }
+            Action::CopyResult => {
+                let Some(opened) = self.current.as_ref() else {
+                    return false;
+                };
+                let id = opened.id();
+                if self.copying.is_some() || !matches!(id, CardId::Result(_)) || opened.settled {
+                    return false;
+                }
+                if !self.send(Job::Copy(self.scope, None, opened.text.clone())) {
+                    return false;
+                }
+                self.copying = Some(id);
+            }
             Action::Copy | Action::Discard => {
                 let Some(id) = self.id() else { return false };
                 if action == Action::Copy {
-                    if !self.send(Job::Copy(self.scope, id, self.draft().text())) {
+                    if !self.send(Job::Copy(self.scope, Some(id), self.draft().text())) {
                         return false;
                     }
                     self.copying = Some(id);
@@ -705,6 +889,16 @@ impl QueueView {
                 }
             }
             Action::Menu(id) => self.menu(Menu::Bot(id)),
+            Action::AddContext => self.menu(Menu::Context),
+            Action::InsertPath(kind) if self.menu == Some(Menu::Context) => {
+                self.activate(Action::Cancel);
+                self.path_request = Some(kind);
+                self.focus = Some(Action::Input(0));
+            }
+            Action::Dictate => {
+                self.wants_voice = true;
+                self.focus = Some(Action::Input(0));
+            }
             Action::More(id) => self.menu(Menu::Row(id)),
             Action::Overflow => self.menu(Menu::Chips),
             Action::Cancel => {
@@ -715,12 +909,18 @@ impl QueueView {
                 self.reset_controls();
             }
             Action::Filter(filter) => {
+                self.end_composition();
                 let through = matches!(self.menu, Some(Menu::Bot(_))) || self.current.is_some();
-                if let Some(Menu::Bot(bot)) = self.menu {
-                    self.root = Some(bot);
-                    self.chips.clear();
+                self.previous_cards.clear();
+                // Narrow an Inbox pass without changing the entry point.
+                // Back and the chip row still belong to the workspace.
+                let filter = match (self.root, self.menu, filter) {
+                    (None, Some(Menu::Bot(bot)), None) => Some(Filter::ListedBot(bot)),
+                    _ => filter,
+                };
+                if !through {
+                    self.entrance = None;
                 }
-                self.entrance = None;
                 self.filter = filter;
                 self.rows = None;
                 self.menu = None;

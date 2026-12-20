@@ -1028,7 +1028,7 @@ impl View for ManagerView {
             _ => None,
         }
     }
-    fn take_container_request(&mut self) -> Option<Box<dyn std::any::Any>> {
+    fn take_container_request(&mut self) -> Option<koru_workspace_host::ContainerRequest> {
         match self {
             Self::Chats(view) => view.take_container_request(),
             Self::Bubble(view) => view.take_container_request(),
@@ -1090,6 +1090,7 @@ impl View for ManagerView {
 
     forward_to_the_window! {
         fn set_dockable(&mut self, dockable: bool) -> bool;
+        fn sync_standalone_chats(&mut self, open: bool) -> bool;
         fn take_wants_dock(&mut self) -> bool;
         fn take_docked(&mut self) -> Option<koru_workspace_host::Docked>;
         fn keep_docked(&mut self, item: koru_workspace_host::Docked);
@@ -1270,6 +1271,10 @@ impl View for ManagerView {
     }
 
     fn attach_surface_host(&mut self, host: koru_workspace_host::native_surface::SurfaceHost) {
+        if let Self::Chats(view) = self {
+            view.attach_surface_host(host);
+            return;
+        }
         if let Self::Bubble(view) = self {
             view.attach_surface_host(host);
             return;
@@ -3297,9 +3302,10 @@ impl View for ManagerView {
     fn navigate_history(&mut self, ws: &WorkspaceDoc, delta: i32) -> bool {
         match self {
             Self::Container(v) => v.navigate_history(ws, delta),
+            Self::Chats(v) => v.navigate_history(ws, delta),
             // A popped-out document is one document in one window; there is
             // nowhere it has been.
-            Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Document(_) | Self::Task(_) | Self::Bubble(_) => false,
         }
     }
 

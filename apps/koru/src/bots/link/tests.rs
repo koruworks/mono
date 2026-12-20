@@ -71,6 +71,30 @@ fn new_room_requires_the_matching_receipt_home_members_and_lead() {
     room.room.workspace_id = workspace;
     room.room.participants.pop();
     assert_eq!(resolve(id, &room), Err(Failure::Unanswered));
+
+    let archive = Command::ArchiveRoom {
+        id,
+        thread,
+        revision: 1,
+    };
+    let receipt = |request, room: &RoomThread| {
+        room_receipt(
+            &archive,
+            Response::RoomChanged {
+                request,
+                room: room.clone(),
+                replayed: false,
+            },
+        )
+    };
+    assert_eq!(receipt(id, &room), Err(Failure::Unanswered));
+    room.lifecycle = "archived".into();
+    room.held_by = Some(id);
+    room.revision += 1;
+    assert_eq!(receipt(id, &room), Ok(thread));
+    assert_eq!(receipt(Uuid::new_v4(), &room), Err(Failure::Unanswered));
+    room.thread = Uuid::new_v4();
+    assert_eq!(receipt(id, &room), Err(Failure::Unanswered));
 }
 
 #[test]

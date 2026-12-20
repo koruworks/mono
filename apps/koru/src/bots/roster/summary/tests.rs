@@ -72,7 +72,8 @@ fn flat_rows_clip_preview_and_keep_only_bot_and_menu_keyboard_targets() {
         roster.keyboard_stops(),
         vec![row_key(bot.id), more_key(bot.id)]
     );
-    for width in [220.0, 320.0] {
+    for (width, selected) in [(220.0, false), (220.0, true), (320.0, true)] {
+        roster.set_current_conversation(selected.then_some((bot.id, bot.main_chat)));
         roster.with_input_frame(Rect::new(0.0, 0.0, width, 700.0), 0.0, |_, frame| {
             assert!(!frame.nodes.iter().any(|n| n.name == "Bot activity"));
             let name = frame.nodes.iter().find(|n| n.name == "Bot name").unwrap();

@@ -74,7 +74,7 @@ pub(crate) struct Data {
     pub lang: Lang,
     pub pages: Vec<Page>,
     threads: Vec<(koru_ai_core::ChatId, String, koru_chats_ui::ChatStatus)>,
-    current: koru_ai_core::ChatId,
+    pub current: koru_ai_core::ChatId,
     more: bool,
     retry: bool,
     pub notices: Vec<String>,

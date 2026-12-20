@@ -45,6 +45,9 @@ pub(crate) struct State {
     items: Vec<wire::Card>,
     scan: Vec<wire::Card>,
     pub next: Option<Uuid>,
+    // Later scans keep the last complete projection visible, even when
+    // that projection was empty. Only the first scan can block opening.
+    pub opening: bool,
     rows: Vec<Row>,
     /// Expanded consecutive quiet timeline groups, keyed by a member card's
     /// id and holding the current visible row limit and active kind filter.
@@ -101,7 +104,7 @@ struct Row {
     routine: bool,
     /// Consecutive quiet timeline events (messages, routine runs, assigned
     /// threads) collapsed into one inline control.
-    timeline_group: Option<timeline::Group>,
+    timeline_group: Option<std::rc::Rc<timeline::Group>>,
     /// A recipient's turn that could not start: the row offers *Retry*.
     stalled: Option<exchange::Stalled>,
     /// **A document a Bot made, drawn as its tile** (2026-12-01).
@@ -126,6 +129,17 @@ impl Row {
     ) -> f32 {
         // Measure the actual row inside a column. The question-card helper
         // only recognizes question-card names and returned zero for these rows.
+        if let Some(group) = &self.timeline_group {
+            return group
+                .layout
+                .get_or_init(|| {
+                    timeline::GroupLayout::measure(
+                        timeline::group_tree(group, engine, faces, width),
+                        width,
+                    )
+                })
+                .height();
+        }
         let tree = koru_draw::el::col("Bot thread slot").child(self.compact_tree(
             engine,
             faces,
@@ -184,9 +198,6 @@ impl Row {
     ) -> koru_draw::el::El {
         if let Some(tile) = &self.tile {
             return tile::tree(self, tile);
-        }
-        if let Some(group) = &self.timeline_group {
-            return timeline::group_tree(group, engine, faces, width);
         }
         if matches!(self.action, Some(Action::Timeline(..))) {
             return timeline::tree(self, engine, faces, width);
@@ -296,6 +307,7 @@ impl State {
 
     pub fn new(page: Page) -> Self {
         let mut s = Self {
+            opening: page.next.is_some(),
             room_token: Uuid::new_v4(),
             ..Self::default()
         };
@@ -331,7 +343,9 @@ impl State {
         if self.next.is_some() {
             return false;
         }
-        let changed = self.items != self.scan || self.references.items != self.reference_scan.items;
+        let changed = std::mem::take(&mut self.opening)
+            || self.items != self.scan
+            || self.references.items != self.reference_scan.items;
         self.references = std::mem::take(&mut self.reference_scan);
         if changed {
             self.items = std::mem::take(&mut self.scan);
@@ -1273,6 +1287,19 @@ impl ChatSurface {
             if row.compact() {
                 let pointer =
                     (!self.review_covers(self.pointer.0, self.pointer.1)).then_some(self.pointer);
+                if let Some(group) = &row.timeline_group {
+                    let focused = (self.focus == Focus::ManagedNavigation && nav.cursor == i)
+                        .then(|| group.focus_key(nav.target_cursor));
+                    group.layout.get().expect("measured timeline group").paint(
+                        canvas,
+                        root,
+                        &mut self.engine,
+                        rect,
+                        pointer,
+                        focused,
+                    );
+                    continue;
+                }
                 let links = crate::CardLinkPaint {
                     pointer,
                     link_previews: self.link_previews,
@@ -1298,9 +1325,6 @@ impl ChatSurface {
                     }),
                 );
                 frame.paint(&tree, canvas, root, &mut self.engine);
-                if row.timeline_group.is_some() {
-                    timeline::paint_group_border(&frame, canvas, root);
-                }
                 continue;
             }
             Actions {
@@ -1378,13 +1402,7 @@ impl ChatSurface {
             }
             if row.compact() {
                 if let Some(group) = row.timeline_group.clone() {
-                    let tree =
-                        timeline::group_tree(&group, &mut self.engine, &self.bot_faces, rect.w);
-                    let frame =
-                        questions::elements::layout(&tree, rect, koru_draw::el::FrameCx::root());
-                    let Some(hit) = frame.hit_at(x, y) else {
-                        return None;
-                    };
+                    let hit = group.layout.get()?.hit(rect, (x, y))?;
                     if hit == timeline::group_toggle_key(group.id) {
                         self.toggle_timeline_group(&group);
                         return Some(true);
@@ -1817,28 +1835,18 @@ impl ChatSurface {
         if !old_in && !now_in {
             return false;
         }
-        let hit_at =
-            |surface: &mut Self, x: f32, y: f32, active: bool| -> Option<koru_draw::el::Key> {
-                if !active {
+        let hit_at = |point: (f32, f32)| {
+            self.navigation().rows.iter().find_map(|row| {
+                let layout = row.timeline_group.as_ref()?.layout.get()?;
+                let rect = row.rect(area, self.conversation_scroll);
+                if !rect.contains(point.0, point.1) {
                     return None;
                 }
-                let scroll = surface.conversation_scroll;
-                let index = surface.navigation().rows.iter().position(|row| {
-                    row.timeline_group.is_some() && row.rect(area, scroll).contains(x, y)
-                })?;
-                let rect = surface.navigation().rows[index].rect(area, scroll);
-                let group = surface.navigation().rows[index]
-                    .timeline_group
-                    .as_ref()?
-                    .clone();
-                let tree =
-                    timeline::group_tree(&group, &mut surface.engine, &surface.bot_faces, rect.w);
-                let frame =
-                    questions::elements::layout(&tree, rect, koru_draw::el::FrameCx::root());
-                frame.hit_at(x, y)
-            };
-        let before = hit_at(self, old.0, old.1, old_in);
-        let after = hit_at(self, now.0, now.1, now_in);
+                layout.hit(rect, point)
+            })
+        };
+        let before = if old_in { hit_at(old) } else { None };
+        let after = if now_in { hit_at(now) } else { None };
         before != after
     }
 }

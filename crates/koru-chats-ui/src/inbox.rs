@@ -191,9 +191,9 @@ impl ChatRow<'_> {
         }
         row("Chat row")
             .id(self.key)
-            .min_h(Metric::new("CHAT_ROW_MIN", 56.))
+            .min_h(Metric::new("CHAT_ROW_MIN", 52.))
             .pad_x(Space::S2)
-            .gap(Space::S2)
+            .gap(Space::S2_5)
             .items_center()
             .radius(Radius::M)
             .states(&STATES)

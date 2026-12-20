@@ -368,6 +368,8 @@ pub(crate) struct BotView {
     chat_menu: Option<(ChatId, (f32, f32))>,
     chat_context_request: Option<ChatId>,
     chat_context_visible: bool,
+    /// In the standalone window this header shares its row with caption controls.
+    pub(crate) caption_buttons: bool,
     conversation_roster_dirty: bool,
     /// The control the keyboard is on: the header's *Settings*, or one of
     /// the region's. `None` gives the keyboard to the conversation.
@@ -589,6 +591,7 @@ impl BotView {
             chat_menu: None,
             chat_context_request: None,
             chat_context_visible: false,
+            caption_buttons: false,
             conversation_roster_dirty: false,
             focus: None,
             hot: None,
@@ -1359,18 +1362,7 @@ impl BotView {
             .is_some_and(AiChatView::take_routines_changed)
             && self.routines.bot_changed();
         let routines = self.routines_pass() || bot_changed;
-        // The Artifacts list reads while the panel shows it.
-        let artifacts = self.context_library_visible
-            && match self.artifacts.read() {
-                Some(command) => {
-                    let sent = self.send_list(command);
-                    if !sent {
-                        self.artifacts.unsent();
-                    }
-                    sent
-                }
-                None => false,
-            };
+        let artifacts = self.artifacts_pass();
 
         // Whether the tab draws the conversation's empty transcript (O155).
         let setup = self.setup_pass();
@@ -1384,6 +1376,20 @@ impl BotView {
             || library
             || routines
             || artifacts
+    }
+
+    fn artifacts_pass(&mut self) -> bool {
+        if !self.context_library_visible {
+            return false;
+        }
+        let Some(command) = self.artifacts.read() else {
+            return false;
+        };
+        let sent = self.send_list(command);
+        if !sent {
+            self.artifacts.unsent();
+        }
+        sent
     }
 
     // ------------------------------------ mentioning another Bot
@@ -1934,6 +1940,24 @@ impl BotView {
     /// The assignment origin and transient recovery or operation notices.
     /// A settled ordinary conversation uses the full tab.
     fn header(&self, engine: &mut koru_draw::text::TextEngine) -> El {
+        let header = self.header_contents(engine);
+        if !self.caption_buttons {
+            return header;
+        }
+        let buttons = 3. * koru_draw::theme::CAPTION_BTN + koru_draw::theme::CAPTION_CONTROL_W;
+        // Keep the chip centered in wide windows. Yield its leading margin
+        // first when a long name would run into the window controls.
+        let leading = (self.area().w - buttons - 260.).clamp(0., buttons);
+        header
+            .min_h(koru_draw::theme::Metric::new(
+                "Caption",
+                koru_draw::theme::CAPTION_H,
+            ))
+            .pad_start(Space::Px(leading))
+            .pad_end(Space::Px(buttons))
+    }
+
+    fn header_contents(&self, engine: &mut koru_draw::text::TextEngine) -> El {
         if self.facts.is_some()
             && self.lifecycle_block(engine).is_none()
             && self.notice().is_none()
@@ -2134,6 +2158,7 @@ impl BotView {
         }
         self.setup_shown().hash(&mut h);
         self.chat_context_visible.hash(&mut h);
+        self.caption_buttons.hash(&mut h);
         self.list_covers().hash(&mut h);
         (self.conversations.load() as u8).hash(&mut h);
         self.conversations.has_more().hash(&mut h);
@@ -3090,11 +3115,20 @@ impl View for BotView {
             || library
             || routines
             || setup;
-        let chat = self
-            .conversation_mut()
-            .is_some_and(|conversation| View::maintain(conversation, ws, now));
+        let can_create = !self.stale
+            && self.identity_loaded()
+            && self.rename_refusal(self.chat_id()).is_none()
+            && !self.conversations.creating();
+        let mut create = false;
+        let chat = self.conversation_mut().is_some_and(|conversation| {
+            let surface = conversation.dictation_surface_mut();
+            surface.offer_new_thread(can_create);
+            create = surface.take_new_thread_request();
+            View::maintain(conversation, ws, now)
+        });
+        let created = create && self.new_conversation();
         let recovery = !self.stale && self.memory_recovery_pass();
-        folded || chat || recovery
+        folded || chat || recovery || created
     }
 }
 

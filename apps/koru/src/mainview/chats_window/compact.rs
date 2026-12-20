@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! One column in the companion. List and queue keep their existing owners.
+//! The companion keeps the same list, conversation and Inbox across widths.
 //! The conversation and its addressed card share the 3.4 shell.
 use super::*;
 use crate::bots::queue::small::{Request, SmallChatView};
@@ -14,7 +14,16 @@ use vello::{Scene, kurbo::Affine};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 const BUTTON: Metric = Metric::new("Compact chat action", 32.);
-pub(super) const HEIGHT: Metric = Metric::new("Compact chat heading", 52.);
+pub(super) const HEIGHT: Metric = Metric::new("Compact chat heading", 48.);
+#[derive(Clone, Copy)]
+pub(super) enum Destination {
+    Chat(ChatId),
+    Card(ChatId),
+    Details(ChatId, Section),
+    Threads(BotId),
+    Inbox,
+    InboxStep(queue::InboxPlace),
+}
 pub(super) struct Conversation {
     pub view: SmallChatView,
     pub bot: RosterBot,
@@ -26,6 +35,8 @@ pub(super) struct Conversation {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Button {
     Back,
+    Pin,
+    Unread,
     Create,
     Open,
     Dock,
@@ -36,6 +47,8 @@ impl Button {
     pub fn part(self) -> &'static str {
         match self {
             Self::Back => "back",
+            Self::Pin => "pin",
+            Self::Unread => "only-unread",
             Self::Open => "open",
             Self::Create => "create",
             Self::Dock => "dock",
@@ -45,24 +58,28 @@ impl Button {
     pub fn label(self, queue: bool) -> Words {
         match self {
             Self::Back => Words::Back,
+            Self::Pin => Words::FloatKeepOnTop,
             Self::Open if queue => Words::InboxOpenMain,
             Self::Open => Words::ChatsOpenWindow,
-            Self::Create => Words::BotsCreate,
+            Self::Create => Words::ChatsNew,
+            Self::Unread => Words::InboxOnlyUnread,
             Self::Dock => Words::FloatChatDock,
             Self::Close => Words::ViewerClose,
         }
     }
-    fn glyph(self, rtl: bool) -> char {
-        match self {
-            Self::Back if rtl => icons::CARET_RIGHT,
-            Self::Back => icons::CARET_LEFT,
+    fn glyph(self, rtl: bool) -> Option<char> {
+        Some(match self {
+            Self::Unread => return None,
+            Self::Back if rtl => icons::ARROW_RIGHT,
+            Self::Back => icons::ARROW_LEFT,
+            Self::Pin => icons::PUSH_PIN,
             Self::Open => icons::POP_OUT,
             Self::Create => icons::PLUS,
             Self::Dock => icons::WINDOW_RESTORE,
             Self::Close => icons::WINDOW_CLOSE,
-        }
+        })
     }
-    fn key(self) -> el::Key {
+    pub(super) fn key(self) -> el::Key {
         el::Key::surface("compact-chat", self.part())
     }
 }
@@ -83,16 +100,71 @@ impl Chats {
     pub(super) fn on_list(&self) -> bool {
         self.compact && self.active.is_none() && !self.in_queue
     }
+    // Inbox can fill the right pane even before the roster arrives. Keep
+    // pending Bot/Room opens intact and don't auto-open across workspaces.
+    pub(super) fn fill_wide_pane(&mut self) {
+        if self.split_chat()
+            && self.on_list()
+            && let Some(queue) = self.queue.as_mut()
+        {
+            self.in_queue = true;
+            self.compact_focus = None;
+            queue.floating = true;
+            queue.visibility(self.scope, true);
+        }
+    }
+
+    pub(super) fn select_wide_chat(&mut self) -> bool {
+        if !self.columns.select_on_widen {
+            return false;
+        }
+        // Show all from a narrow chat already has a selected thread.
+        // Restore that same visit beside its directory when it widens.
+        if self.roster.lane_expanded()
+            && let Some(bot) = self.lane.as_ref().and_then(|lane| lane.bot())
+            && let Some(id) = self.roster.current_thread(bot)
+            && self.visits.contains_key(&id)
+        {
+            self.forward_path.clear();
+            return self.select_chat(id);
+        }
+        if self.active.is_some()
+            || self.roster.lane_expanded()
+            || self.roster.is_filtered()
+            || self.roster.room_form().is_some()
+            || self.menu.is_some()
+        {
+            self.columns.select_on_widen = false;
+            return false;
+        }
+        let Some(row) = self
+            .roster
+            .bots()
+            .iter()
+            .filter(|b| !b.archived && self.roster.visible_bot(b))
+            .min_by_key(|b| std::cmp::Reverse(b.summary.as_ref().map_or(0, |s| s.active_at_ms)))
+            .cloned()
+        else {
+            if self.roster.load() == roster::Load::Ready {
+                self.columns.select_on_widen = false;
+            }
+            return false;
+        };
+        self.columns.select_on_widen = false;
+        let chat = row.main_chat;
+        self.open(row, chat)
+    }
     pub(super) fn compact_title(&self) -> Words {
         if self.in_queue {
-            Words::QueueAllThreads
+            Words::QueueInbox
         } else {
-            Words::ChatsTitle
+            Words::BotsTitle
         }
     }
 
     fn identity(&self, bot: &RosterBot, id: ChatId, room: bool) -> Header {
         let lang = crate::format::lang();
+        let mut room_avatar = None;
         let (title, status, ink) = if room {
             let r = self
                 .roster
@@ -105,6 +177,7 @@ impl Chats {
                 .unwrap_or(t(lang, Words::QueueRoom));
             let mut members = vec![t(lang, Words::QueueRoom).to_string()];
             if let Some(r) = r {
+                room_avatar = koru_chats_ui::inbox::RoomAvatar::new(r, 36);
                 for p in r.room.participants.iter().filter(|p| !p.deleted) {
                     members.push(if Some(p.bot_id) == r.room.lead_bot {
                         format!("{} ({})", p.name, t(lang, Words::RoomPaneLead))
@@ -134,11 +207,16 @@ impl Chats {
         };
         Header {
             host: Host::Desktop {
-                can_float: !room && self.roster.float_action(bot.id) == Some(Words::SmallChatFloat),
+                can_float: if room {
+                    self.roster.can_float_room(id)
+                } else {
+                    self.roster.float_action(bot.id) == Some(Words::SmallChatFloat)
+                },
             },
             title,
             bot: bot.display_name(lang),
             avatar: bot.avatar,
+            room_avatar,
             status,
             ink,
         }
@@ -154,8 +232,12 @@ impl Chats {
         let Some(scope) = self.scope else {
             return false;
         };
+        self.forward_path.clear();
         if room || self.lane.as_ref().is_some_and(|v| v.bot() != Some(bot.id)) {
             self.lane = None;
+        }
+        if !room && self.lane.is_none() {
+            self.lane = Some(Box::new(BotView::opened_on(&bot, chat, None)));
         }
         if let Some(lane) = self.lane.as_mut() {
             lane.release_conversation();
@@ -169,12 +251,13 @@ impl Chats {
                 refusals: crate::bots::view::BOT_REFUSALS,
             };
             let surface = crate::ai_chat_view::AiChatView::owned(owned).into_surface();
-            let view = SmallChatView::new(
+            let mut view = SmallChatView::new(
                 self.identity(&bot, chat, room),
                 surface,
                 scope,
                 self.sessions.clone(),
             );
+            view.enable_thread_picker(!room);
             self.visits.insert(
                 chat,
                 Visit::Small(Box::new(Conversation {
@@ -187,6 +270,7 @@ impl Chats {
             );
         }
         if let Some(Visit::Small(v)) = self.visits.get_mut(&chat) {
+            v.view.set_window_pin(self.pinned);
             v.origin = origin;
         }
         self.select_chat(chat);
@@ -250,6 +334,14 @@ impl Chats {
         };
         match s.view.take_request() {
             Some(Request::Header(Control::Back)) => self.back_to_list(),
+            Some(Request::Header(Control::Context)) => self.toggle_details(),
+            Some(Request::Header(Control::Pin)) => self.toggle_pin(),
+            Some(Request::Header(Control::Threads)) => {
+                let bot = s.bot.id;
+                let at = s.view.thread_anchor();
+                self.thread_menu(bot, (self.body.x + at.0, self.body.y + at.1))
+                    || self.back_to_list()
+            }
             Some(Request::Header(Control::Close)) => self.close_compact(),
             Some(Request::Header(Control::Open)) => {
                 let destination = if s.room {
@@ -257,7 +349,7 @@ impl Chats {
                 } else {
                     Forward::Chat(s.bot.clone(), id)
                 };
-                self.forward(destination)
+                self.open_in_main(destination)
             }
             Some(Request::Header(Control::Output)) => {
                 let Some(source) = s.origin.as_ref().and_then(|h| h.source.clone()) else {
@@ -276,15 +368,87 @@ impl Chats {
                 }))
             }
             Some(Request::Header(Control::Float)) => {
-                let bot = s.bot.id;
-                !s.room && self.roster.request_float(bot, Words::SmallChatFloat, None)
+                if s.room {
+                    self.roster.request_float_room(id)
+                } else {
+                    let bot = s.bot.id;
+                    self.roster.request_float(bot, Words::SmallChatFloat, None)
+                }
             }
             None => false,
             Some(Request::Queue(request)) => self.queue_target(Some(request)),
             Some(Request::Chat(request)) => self.handle_chat_request(request),
         }
     }
+    pub(super) fn go_forward(&mut self) -> bool {
+        if self.menu.is_some() || self.panel.floating || self.roster.room_form().is_some() {
+            return false;
+        }
+        let Some(next) = self.forward_path.pop() else {
+            return false;
+        };
+        let moved = match next {
+            Destination::Chat(id) if self.on_list() => {
+                let Some(Visit::Small(visit)) = self.visits.get(&id) else {
+                    return false;
+                };
+                let (bot, room, origin) = (visit.bot.clone(), visit.room, visit.origin.clone());
+                let remaining = std::mem::take(&mut self.forward_path);
+                let ok = if room {
+                    self.open_room(id)
+                } else {
+                    self.open_small(bot, id, false, origin)
+                };
+                self.forward_path = remaining;
+                ok
+            }
+            Destination::Card(id) if self.active == Some(id) => {
+                self.small_mut().is_some_and(|s| s.view.resume_card())
+            }
+            Destination::Details(id, section) if self.active == Some(id) => {
+                self.pane_action(library::Action::Section(section))
+            }
+            Destination::Threads(bot)
+                if self.on_list() && self.lane.as_ref().and_then(|l| l.bot()) == Some(bot) =>
+            {
+                self.roster
+                    .thread_keys()
+                    .into_iter()
+                    .find(|k| k.part == roster::threads::ALL)
+                    .is_some_and(|key| self.roster.press_key(key))
+            }
+            Destination::Inbox if self.on_list() && self.queue.is_some() => {
+                self.in_queue = true;
+                self.queue.as_mut().unwrap().visibility(self.scope, true);
+                self.focus_on(Focus::Chat);
+                true
+            }
+            Destination::InboxStep(place) if self.in_queue => {
+                self.queue.as_mut().is_some_and(|q| q.resume_inbox(place))
+            }
+            _ => false,
+        };
+        if moved {
+            self.list_tip.clear();
+            self.layout();
+        } else {
+            self.forward_path.push(next);
+        }
+        moved
+    }
     pub(super) fn back_to_list(&mut self) -> bool {
+        // The list is already present. Keep the current visit (including
+        // its draft and scroll position) and don't add a history entry.
+        if self.split_chat() {
+            self.compact_focus = None;
+            self.focus_on(Focus::List);
+            return true;
+        }
+        if let Some(id) = self.active {
+            self.forward_path.push(Destination::Chat(id));
+        } else if self.in_queue {
+            self.forward_path.push(Destination::Inbox);
+        }
         if self.lane.is_none()
             && let Some(s) = self.small().filter(|s| !s.room)
         {
@@ -306,62 +470,123 @@ impl Chats {
         self.compact_command = Some(FloatCommand::CloseCompanion);
         true
     }
+    fn toggle_pin(&mut self) -> bool {
+        self.outgoing = Some(WindowRequest::TogglePin);
+        true
+    }
     pub(super) fn compact_label(&self, b: Button) -> Words {
-        if b == Button::Dock && self.item.is_some() {
+        if b == Button::Pin && self.pinned {
+            Words::FloatUnpinWindow
+        } else if b == Button::Unread {
+            self.roster.filter_label()
+        } else if b == Button::Dock && self.item.is_some() {
             Words::FloatBotBack
         } else {
             b.label(self.in_queue)
         }
     }
     pub(super) fn buttons(&self) -> &'static [Button] {
-        if !self.compact || self.active.is_some() {
+        if !self.compact || self.active.is_some() || (self.on_list() && self.roster.lane_expanded())
+        {
             return &[];
         }
-        if self.in_queue {
-            &[Button::Back, Button::Open, Button::Dock, Button::Close]
+        if self.in_queue
+            && self.split_chat()
+            && self.queue.as_ref().is_some_and(|q| q.at_inbox_root())
+        {
+            &[Button::Pin, Button::Open, Button::Dock, Button::Close]
+        } else if self.in_queue {
+            &[
+                Button::Back,
+                Button::Pin,
+                Button::Open,
+                Button::Dock,
+                Button::Close,
+            ]
         } else {
-            &[Button::Create, Button::Open, Button::Dock, Button::Close]
+            &[
+                Button::Unread,
+                Button::Create,
+                Button::Pin,
+                Button::Open,
+                Button::Dock,
+                Button::Close,
+            ]
         }
     }
     pub(super) fn button_bounds(&self, b: Button) -> Option<Rect> {
         self.chrome.as_ref()?.1.node(b.key()).map(|n| n.rect)
     }
+    pub(super) fn compact_tooltip(&self, x: f32, y: f32) -> Option<koru_ui::TooltipContent> {
+        for &b in self.buttons() {
+            if let Some(rect) = self.button_bounds(b).filter(|r| r.contains(x, y)) {
+                let label = t(crate::format::lang(), self.compact_label(b));
+                return Some(
+                    koru_ui::TooltipContent::new((1u64 << 60) + b as u64, rect, label).wrapped(),
+                );
+            }
+        }
+        self.small()?.view.header_tooltip(x, y, self.body)
+    }
     pub(super) fn compact_shell(&self) -> el::El {
         let mut frame = el::col("Floating chat");
-        if self.active.is_none() {
+        let buttons = self.buttons();
+        if !buttons.is_empty() {
             let l = crate::format::lang();
             let mut parts = vec![];
-            for &b in self.buttons() {
+            if self.in_queue && !buttons.contains(&Button::Back) {
+                parts.push(
+                    el::row("Inbox icon")
+                        .w(BUTTON)
+                        .items_center()
+                        .child(el::spacer())
+                        .child(el::icon(icons::TRAY, theme::IconSize::M).decorative())
+                        .child(el::spacer()),
+                );
+            }
+            for &b in buttons {
                 if b != Button::Back && parts.len() == usize::from(self.in_queue) {
                     let label = t(l, self.voice.notice.map_or(self.compact_title(), |v| v.0));
-                    parts.push(
+                    let key = el::Key::surface("compact-chat", "heading");
+                    parts.push(if self.in_queue {
                         el::text(label)
-                            .role(roles::UI)
+                            .role(roles::POPOVER_HEADING)
                             .fill()
                             .truncate()
-                            .id(el::Key::surface("compact-chat", "heading"))
+                            .id(key)
                             .semantics(el::Role::Heading)
-                            .name_text(label),
-                    );
+                            .name_text(label)
+                    } else {
+                        crate::panes::explore::pane_title(key, label)
+                    });
                 }
-                parts.push(
-                    el::row("Compact action")
-                        .id(b.key())
-                        .w(BUTTON)
-                        .h(BUTTON)
-                        .focusable()
-                        .hit()
-                        .semantics(el::Role::Button)
-                        .name_text(t(l, self.compact_label(b)))
-                        .action(el::Action::Click),
-                );
+                let mut action = el::row("Compact action")
+                    .id(b.key())
+                    .w(BUTTON)
+                    .h(BUTTON)
+                    .focusable()
+                    .hit()
+                    .semantics(el::Role::Button)
+                    .name_text(t(l, self.compact_label(b)))
+                    .action(el::Action::Click);
+                if b == Button::Unread {
+                    action = action
+                        .states(&roster::BOT_ROW_STATES)
+                        .items_center()
+                        .radius(theme::Radius::M)
+                        .selected(self.roster.only_unread())
+                        .child(el::spacer())
+                        .child(roster::inbox::filter_glyph())
+                        .child(el::spacer());
+                }
+                parts.push(action);
             }
             if l.is_rtl() {
                 parts.reverse();
             }
             frame = frame.child(
                 el::row("Compact toolbar")
-                    .h(HEIGHT)
+                    .h(self.header_height(HEIGHT))
                     .pad_x(Space::S2)
                     .gap(Space::S1)
                     .items_center()
@@ -379,6 +604,15 @@ impl Chats {
     }
     pub(super) fn draw_buttons(&mut self, scene: &mut Scene, root: Affine) {
         for &b in self.buttons() {
+            let Some(glyph) = b.glyph(crate::format::lang().is_rtl()) else {
+                continue;
+            };
+            let glyph =
+                if b == Button::Back && self.queue.as_ref().is_some_and(|q| q.at_inbox_root()) {
+                    icons::TRAY
+                } else {
+                    glyph
+                };
             if let Some(r) = self.button_bounds(b) {
                 let _button = koru_draw::inspect::scope(
                     "Compact action",
@@ -392,10 +626,10 @@ impl Chats {
                     root,
                     &mut self.engine,
                     r,
-                    b.glyph(crate::format::lang().is_rtl()),
+                    glyph,
                     State {
                         hovered: r.contains(self.pointer.0, self.pointer.1),
-                        active: false,
+                        active: b == Button::Pin && self.pinned,
                         disabled: false,
                     },
                     Metrics::INLINE,
@@ -410,8 +644,9 @@ impl Chats {
             return false;
         }
         match b {
-            Button::Back => self.back_to_list(),
-            Button::Open if self.in_queue => self.forward(Forward::AllThreads),
+            Button::Back => self.inbox_back(),
+            Button::Pin => self.toggle_pin(),
+            Button::Open if self.in_queue => self.open_in_main(Forward::AllThreads),
             Button::Open => {
                 self.pop_out = self.scope.map(|scope| Open {
                     scope,
@@ -423,8 +658,20 @@ impl Chats {
                 self.compact_command = Some(FloatCommand::Dock);
                 true
             }
-            Button::Create => self.forward(Forward::Create),
+            Button::Create => self.list_menu(roster::inbox::ADD),
+            Button::Unread => self.roster.press_key(roster::inbox::UNREAD),
             Button::Close => self.close_compact(),
+        }
+    }
+    pub(super) fn inbox_back(&mut self) -> bool {
+        let place = self.queue.as_ref().and_then(|q| q.inbox_place());
+        if self.queue.as_mut().is_some_and(|q| q.back_in_inbox()) {
+            if let Some(place) = place {
+                self.forward_path.push(Destination::InboxStep(place));
+            }
+            true
+        } else {
+            self.back_to_list()
         }
     }
     pub(super) fn compact_key(&mut self, key: &Key, mods: ModifiersState) -> bool {

@@ -20,123 +20,19 @@ use koru_i18n::{
     time::{DateTimeParts, absolute},
 };
 use koru_time_zone::{SystemZone, ZoneRules};
-use koru_ui::{
-    button::ActionStyle, chip::Chip as FilterChip, el_leaves::TextInputLeaf, text_input::InputStyle,
-};
+use koru_ui::{button::ActionStyle, el_leaves::TextInputLeaf, text_input::InputStyle};
 use vello::{Scene, kurbo::Affine};
 
 pub(super) const LIST: Id = Id::surface("waiting", "list");
 const FACE: Metric = Metric::new("WAITING_FACE", 36.);
-pub(super) fn pitch() -> f32 {
-    let ui = koru_draw::theme::role::ui().metrics.line_height;
-    (ui * 2.).max(56.)
-}
 
-pub(super) struct ChipLeaf {
-    title: String,
-    room: Option<&'static str>,
-    count: Option<String>,
-    selected: bool,
-    face: Option<u8>,
-    faces: Option<koru_chats_ui::inbox::RoomAvatar>,
-    rtl: bool,
-}
-impl ChipLeaf {
-    pub(super) fn new(c: Option<&Chip>, l: Lang, selected: bool) -> Self {
-        let title = match c {
-            None => t(l, QueueAll),
-            Some(c) if matches!(c.filter, Filter::Chats(_)) => t(l, ChatsTitle),
-            Some(c) => c.label.trim(),
-        };
-        Self {
-            title: title.replace(['\r', '\n'], " "),
-            room: c
-                .filter(|c| matches!(c.filter, Filter::Room(_)))
-                .map(|_| t(l, QueueRoom)),
-            count: c.map(|c| number(l, c.count)),
-            face: c.and_then(|c| c.avatar),
-            faces: None,
-            rtl: l.is_rtl(),
-            selected,
-        }
-    }
+struct Complete;
 
-    fn words(&self, title: &str) -> String {
-        [
-            self.room,
-            (!title.is_empty()).then_some(title),
-            self.count.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ")
-    }
-
-    // KoruChip clips an oversized line symmetrically. Reserve the room kind,
-    // count and face first, then fit only the name inside the remaining slot.
-    pub(super) fn fit(&self, engine: &mut TextEngine, at: Rect) -> (String, f32, Option<Rect>) {
-        const MARK: f32 = 20.;
-        const SLOT: f32 = MARK + 4.;
-        let mut face = (self.face.is_some() || self.faces.is_some()).then(|| {
-            let mut slot = FilterChip::new("", false).leading(MARK).leading_rect(at);
-            if self.rtl {
-                slot.x = at.x + at.w - FilterChip::PAD_X - MARK;
-            }
-            slot.y += (slot.h - MARK) * 0.5;
-            slot.h = MARK;
-            slot
-        });
-        // The shared leading slot is on the left. In RTL center the text
-        // between equal margins and put the face at the right inset.
-        if self.faces.is_some()
-            && FilterChip::new(&self.words(""), false).width(engine)
-                + if self.rtl { 2. * SLOT } else { SLOT }
-                > at.w
-        {
-            // On the narrowest chip keep the Room identifier and count.
-            face = None;
-        }
-        let leading = if face.is_some() && !self.rtl {
-            SLOT
-        } else {
-            0.
-        };
-        let usable = at.w
-            - if face.is_some() && self.rtl {
-                2. * SLOT
-            } else {
-                leading
-            };
-        let width = |e: &mut TextEngine, s: &str| FilterChip::new(s, false).width(e);
-        // Isolate an arbitrary Bot or Room name from the count. Measure the
-        // fixed words with an empty isolate to include both separators.
-        let mark = if self.rtl { '\u{200f}' } else { '\u{200e}' };
-        let line = |s: &str| format!("{mark}{}", self.words(&format!("\u{2068}{s}\u{2069}")));
-        let mut label = if self.title.is_empty() {
-            self.words("")
-        } else {
-            line(&self.title)
-        };
-        if width(engine, &label) > usable {
-            let remaining = usable - width(engine, &line(""));
-            let title = engine.elided(&self.title, koru_draw::theme::role::row(), remaining);
-            label = line(&title);
-            // The elider has bounded correction for very uneven glyph widths.
-            if width(engine, &label) > usable {
-                label = line("…");
-            }
-            if title.is_empty() || width(engine, &label) > usable {
-                label = self.words("");
-            }
-        }
-        (label, leading, face)
-    }
-}
-impl Leaf for ChipLeaf {
+impl Leaf for Complete {
     fn measure(&self, _: Option<f32>) -> (f32, f32) {
-        (0., FilterChip::H)
+        (36., 36.)
     }
+
     fn paint(
         &self,
         scene: &mut Scene,
@@ -144,24 +40,38 @@ impl Leaf for ChipLeaf {
         engine: &mut TextEngine,
         at: Rect,
         cx: &FrameCx,
-        state: ElState,
+        _: ElState,
     ) {
-        let (label, leading, slot) = self.fit(engine, at);
-        let chip = FilterChip::new(&label, self.selected).leading(leading);
-        chip.draw(scene, root, engine, at, state.hovered, state.focused);
-        if let (Some(faces), Some(slot)) = (&self.faces, slot) {
-            faces.draw(scene, root, engine, slot, cx);
-        } else if let (Some(face), Some(slot)) = (self.face, slot) {
-            koru_draw::face::Face::new(face, &self.title).draw_in(
-                scene,
-                root,
-                engine,
-                slot,
-                cx.palette(),
-            );
-        }
+        use koru_draw::scene;
+        let (x, y) = at.centre();
+        let color = cx.palette().success;
+        scene::stroke(scene, root, color, 2.4, &scene::circle(x, y, 15.));
+        let mark = engine.icon_layout(icons::CHECK, 21.);
+        scene::draw_layout(
+            scene,
+            root,
+            &mark,
+            x - mark.width() * 0.5,
+            scene::centre_y_in(&mark, at),
+            Some(color),
+        );
     }
 }
+
+fn tab_label(l: Lang, key: Key, count: u64) -> String {
+    let label = t(l, key);
+    if count == 0 {
+        label.into()
+    } else {
+        format!("{label} · {}", number(l, count))
+    }
+}
+pub(super) fn pitch() -> f32 {
+    let ui = koru_draw::theme::role::ui().metrics.line_height;
+    (ui * 2.).max(56.)
+}
+
+mod filters;
 
 fn date(l: Lang, z: &SystemZone, ms: i64) -> String {
     let d = z.wall_of(ms);
@@ -184,6 +94,15 @@ fn across(l: Lang, name: &'static str, mut children: Vec<El>) -> El {
     }
     row(name).items_center().gap(Space::S2).children(children)
 }
+fn priority_parts(l: Lang, level: Level) -> (char, &'static str) {
+    let (glyph, word) = match level {
+        Level::High => (icons::CARET_DOUBLE_UP, ImportanceHigh),
+        Level::Normal => (icons::EQUALS, ImportanceNormal),
+        Level::Low => (icons::CARET_DOUBLE_DOWN, ImportanceLow),
+    };
+    (glyph, t(l, word))
+}
+
 fn note(words: impl Into<String>) -> El {
     text(words).role(roles::META).ink(Ink::Secondary).wrap()
 }
@@ -202,6 +121,8 @@ struct Page<'a> {
     width: f32,
     lang: Lang,
     controls: Vec<(Id, Action)>,
+    header: Option<El>,
+    footer: Option<El>,
 }
 
 impl Page<'_> {
@@ -239,11 +160,43 @@ impl Page<'_> {
     // Compact actions take their translated width. Menus, question options and
     // other arbitrary user text retain wrapping rows.
     fn action(&mut self, a: Action, label: String) -> (El, f32) {
-        let style = match a {
-            Action::Tab(tab) if self.view.directory.as_ref().map(|d| d.tab) == tab => {
-                ActionStyle::Primary
+        if self.view.attached.is_none() && matches!(self.view.id(), Some(CardId::Result(_))) {
+            let glyph = match a {
+                Action::CopyResult => Some(icons::COPY),
+                Action::Save => Some(icons::FLOPPY_DISK),
+                Action::OpenThread => Some(icons::CHAT_CIRCLE),
+                _ => None,
+            };
+            if let Some(glyph) = glyph {
+                let button = self
+                    .nav_action(
+                        a,
+                        label,
+                        vec![icon(glyph, IconSize::S).decorative().ink(Ink::Secondary)],
+                    )
+                    .pad_x(Space::S2)
+                    .w(Metric::new("CARD_TOOL", 32.));
+                return (button, 32.);
             }
-            Action::Tab(_) => ActionStyle::Ghost,
+        }
+        if let Action::Tab(tab) = a {
+            let selected = self.view.directory.as_ref().map(|d| d.tab) == tab;
+            let visible = label.replace(" · ", "  ");
+            let pad = Space::Px(13.);
+            let width = crate::input_engine::with(|e| {
+                (e.simple_layout(&visible, koru_draw::theme::role::row())
+                    .width()
+                    + 2. * px(pad)
+                    + 2.)
+                    .ceil()
+                    .min(self.width)
+            });
+            let chip = crate::bots::roster::inbox::scope_chip(self.id(a), &visible, selected, pad)
+                .name_text(label)
+                .w(Length::Runtime(width, "thread tab label"));
+            return (chip, width);
+        }
+        let style = match a {
             Action::Start
             | Action::Continue
             | Action::RetryStart
@@ -252,8 +205,13 @@ impl Page<'_> {
             | Action::Retry(_)
             | Action::Reload => ActionStyle::Primary,
             Action::Done if !self.view.draft().has_text() => ActionStyle::Primary,
-            Action::Confirm | Action::Discard => ActionStyle::Destructive,
-            Action::Next | Action::OpenThread | Action::Back => ActionStyle::Ghost,
+            Action::Discard => ActionStyle::Destructive,
+            Action::Next
+            | Action::OpenThread
+            | Action::Back
+            | Action::ViewHistory
+            | Action::Metrics(_)
+            | Action::Edit(_) => ActionStyle::Ghost,
             _ => ActionStyle::Secondary,
         };
         let mut button = crate::input_engine::with(|e| {
@@ -284,11 +242,16 @@ impl Page<'_> {
 
     fn actions(&mut self, name: &'static str, choices: Vec<(Action, String)>) -> El {
         let mut group = col(name).gap(Space::S2);
+        let centered = matches!(choices.first(), Some((Action::Return, _)));
+        if centered {
+            group = group.items_center();
+        }
         let mut line = vec![];
         let mut used = 0.;
         let gap = px(Space::S2);
-        let flush = |mut line: Vec<El>, width: f32, available: f32, l: Lang| {
-            if l.is_rtl() && available - width >= gap {
+        let mut split = false;
+        let flush = |mut line: Vec<El>, width: f32, available: f32, l: Lang, split: bool| {
+            if !centered && l.is_rtl() && available - width >= gap && !split {
                 line.push(spacer());
             }
             across(l, name, line)
@@ -301,8 +264,15 @@ impl Page<'_> {
                     used,
                     self.width,
                     self.lang,
+                    split,
                 ));
                 used = 0.;
+                split = false;
+            }
+            if a == Action::CopyResult && !line.is_empty() && used + 2. * gap + w <= self.width {
+                line.push(spacer());
+                used += gap;
+                split = true;
             }
             if !line.is_empty() {
                 used += gap;
@@ -311,13 +281,22 @@ impl Page<'_> {
             used += w;
         }
         if !line.is_empty() {
-            group = group.child(flush(line, used, self.width, self.lang));
+            group = group.child(flush(line, used, self.width, self.lang, split));
         }
         group
     }
     fn field(&mut self, i: usize, label: &str) -> El {
         let a = Action::Input(i);
         let focused = self.view.focus == Some(a);
+        let mut style = InputStyle::form(focused);
+        let result =
+            self.view.attached.is_none() && matches!(self.view.id(), Some(CardId::Result(_)));
+        if result && self.view.floating {
+            style.border = None;
+            style.fill = None;
+        } else if result {
+            style.radius = 18.;
+        }
         leaf(
             if self.view.directory.is_some() {
                 "Thread search"
@@ -326,7 +305,7 @@ impl Page<'_> {
             },
             TextInputLeaf {
                 input: self.view.inputs[i].clone(),
-                style: InputStyle::form(focused),
+                style,
                 placeholder: label.to_owned(),
                 focused,
                 height: 36.,
@@ -340,6 +319,88 @@ impl Page<'_> {
         .focusable()
         .action(koru_draw::el::Action::Focus)
     }
+    fn floating_reply(&mut self, field: El, ready: bool) -> El {
+        let recording = self.view.recording.is_some();
+        let plus = self
+            .nav_action(
+                Action::AddContext,
+                t(self.lang, AiComposerAddContext).into(),
+                vec![
+                    icon(icons::PLUS, IconSize::S)
+                        .decorative()
+                        .ink(Ink::Secondary),
+                ],
+            )
+            .pad_x(Space::S1_5);
+        let voice = self
+            .nav_action(
+                Action::Dictate,
+                t(
+                    self.lang,
+                    if recording {
+                        AiDictationStop
+                    } else {
+                        AiDictate
+                    },
+                )
+                .into(),
+                vec![
+                    icon(
+                        if recording {
+                            icons::STOP
+                        } else {
+                            icons::MICROPHONE
+                        },
+                        IconSize::S,
+                    )
+                    .decorative()
+                    .ink(if recording {
+                        Ink::Accent
+                    } else {
+                        Ink::Secondary
+                    }),
+                ],
+            )
+            .pad_x(Space::S1_5);
+        let ready = ready && !recording;
+        let glyph = icon(icons::ARROW_UP, IconSize::S)
+            .decorative()
+            .ink(if ready { Ink::Accent } else { Ink::Hint });
+        let send = if ready {
+            self.nav_action(
+                Action::Reply,
+                t(self.lang, AiComposerSend).into(),
+                vec![glyph],
+            )
+        } else {
+            row("Send reply").disabled(true).items_center().child(glyph)
+        }
+        .radius(Radius::Full)
+        .bg(Surface::Chip)
+        .w(Metric::new("REPLY_SEND", 28.))
+        .h(Metric::new("REPLY_SEND", 28.))
+        .pad_x(Space::S1_5);
+        let content = across(
+            self.lang,
+            "Reply composer",
+            vec![plus, field.fill(), voice, send],
+        )
+        .gap(Space::S1)
+        .h(Metric::new("REPLY_FIELD", 42.))
+        .pad_x(Space::S2)
+        .radius(Radius::Full)
+        .bg(Surface::Raised);
+        col("Reply field")
+            .radius(Radius::Full)
+            .pad(Space::Px(1.))
+            .bg(if self.view.focus == Some(Action::Input(0)) {
+                Surface::Selected
+            } else {
+                Surface::Chip
+            })
+            .child(content)
+    }
+
     fn chip_label(&self, c: &Chip) -> String {
         match c.filter {
             Filter::Chats(_) => t(self.lang, ChatsTitle).to_owned(),
@@ -347,133 +408,189 @@ impl Page<'_> {
             _ => c.label.clone(),
         }
     }
-    fn chip(&mut self, c: Option<&Chip>) -> El {
-        let filter = c.map(|c| c.filter);
-        let a = Action::Filter(filter);
-        let mut chip = ChipLeaf::new(c, self.lang, self.view.filter == filter);
-        if let Some(Filter::Room(id)) = filter {
-            chip.faces = self.room_faces(id, 20);
+    fn nav_action(&mut self, a: Action, label: String, mut parts: Vec<El>) -> El {
+        if self.lang.is_rtl() {
+            parts.reverse();
         }
-        let label = chip.words(&chip.title);
-        let target = leaf("Queue filter", chip).semantic().id(self.id(a));
-        let target = match filter {
-            None => target.w(Metric::new("QUEUE_ALL", 76.)),
-            Some(Filter::Room(_)) => target.fill_weight(1.4),
-            _ => target.fill(),
-        };
-        target
+        let mut button = row("Queue navigation")
+            .id(self.id(a))
+            .items_center()
+            .gap(Space::S1_5)
+            .min_h(Metric::new("QUEUE_NAV", 28.))
+            .radius(Radius::M)
             .hit()
             .focusable()
-            .action(koru_draw::el::Action::Focus)
             .action(koru_draw::el::Action::Click)
+            .action(koru_draw::el::Action::Focus)
             .semantics(Role::Button)
             .name_text(label)
-    }
-    fn chips(&mut self) -> El {
-        let v = self.view;
-        let l = self.lang;
-        let mut parts = vec![self.chip(None)];
-        let mut active: Vec<_> = v
-            .chips
-            .iter()
-            .filter(|c| c.count != 0 || Some(c.filter) == v.filter)
-            .collect();
-        let n = ((v.viewport.0.min(732.) / 150.) as usize).clamp(2, 6) - 1;
-        let shown = if active.len() > n {
-            (n - 1).max(usize::from(v.viewport.0 >= 335.))
-        } else {
-            n
-        };
-        if shown > 0
-            && let Some(pos) = active.iter().position(|c| Some(c.filter) == v.filter)
-            && pos >= shown
-        {
-            active.swap(shown - 1, pos);
+            .children(parts);
+        if self.view.hot == Some(a) || (self.view.focus == Some(a) && koru_draw::focus::shown()) {
+            button = button.bg(Surface::Hover);
         }
-        for c in active.iter().take(shown) {
-            parts.push(self.chip(Some(c)));
-        }
-        if active.len() > shown {
-            parts.push(
-                self.button(
-                    Action::Overflow,
-                    fill(
-                        t(l, QueueMore),
-                        &[&number(l, (active.len() - shown) as u64)],
-                    ),
-                )
-                .w(Metric::new("QUEUE_OVERFLOW", 96.)),
-            );
-        }
-        across(l, "Queue filters", parts)
+        button
     }
 
+    fn menu_item(&mut self, a: Action, symbol: char, label: impl Into<String>) -> El {
+        self.menu_choice(a, Some(symbol), label.into(), None, false)
+    }
+
+    fn menu_choice(
+        &mut self,
+        a: Action,
+        symbol: Option<char>,
+        label: String,
+        count: Option<u64>,
+        selected: bool,
+    ) -> El {
+        let mut parts = Vec::new();
+        if let Some(glyph) = symbol {
+            parts.push(icon(glyph, IconSize::S).decorative().ink(Ink::Secondary));
+        }
+        parts.push(text(&label).role(roles::ROW).wrap().fill());
+        let mut name = label;
+        if let Some(n) = count {
+            let value = number(self.lang, n);
+            name = format!("{name} · {value}");
+            parts.push(note(value));
+        }
+        if selected {
+            parts.push(
+                icon(icons::CHECK, IconSize::S)
+                    .decorative()
+                    .ink(Ink::Accent),
+            );
+        }
+        let item = self
+            .nav_action(a, name, parts)
+            .pad_x(Space::S2)
+            .pad_y(Space::S1_5)
+            .min_h(Metric::new("QUEUE_CHOICE", 32.));
+        if selected {
+            item.selected(true).bg(Surface::Selected)
+        } else {
+            item
+        }
+    }
+
+    fn menu_caption(label: impl Into<String>) -> El {
+        text(label)
+            .role(roles::META)
+            .ink(Ink::Secondary)
+            .truncate()
+            .pad_x(Space::S2)
+            .pad_y(Space::S1)
+    }
     fn menu(&mut self, menu: Menu) -> El {
         let v = self.view;
         let l = self.lang;
         let w = |k| t(l, k);
         let mut page = col("Waiting actions")
             .id(Id::surface("waiting", "menu"))
-            .gap(Space::S2)
+            .gap(Space::S0_5)
             .semantics(Role::Menu)
             .name(QueueActions);
         match menu {
+            Menu::Context => {
+                use koru_ai_ui::ComputerPickerKind;
+                page = page
+                    .child(Self::menu_caption(w(QueueInsertPath)))
+                    .child(self.menu_item(
+                        Action::InsertPath(ComputerPickerKind::File),
+                        icons::FILE,
+                        w(AiComposerComputerFile),
+                    ))
+                    .child(self.menu_item(
+                        Action::InsertPath(ComputerPickerKind::Folder),
+                        icons::FOLDER,
+                        w(AiComposerComputerFolder),
+                    ));
+            }
+            Menu::RunDetails => {
+                if let Some(card) = &v.current
+                    && let Some(run) = &card.run
+                {
+                    page = page.child(Self::menu_caption(w(BotsRunDetails)));
+                    let stat = |key, value: String| {
+                        across(
+                            l,
+                            "Run measurement",
+                            vec![
+                                text(w(key))
+                                    .role(roles::META)
+                                    .ink(Ink::Secondary)
+                                    .truncate()
+                                    .fill(),
+                                text(value).role(roles::META).truncate(),
+                            ],
+                        )
+                        .pad_x(Space::S2)
+                        .pad_y(Space::S1)
+                    };
+                    if let Some(ms) = run.took_ms {
+                        page = page.child(stat(BotsRunTookLabel, koru_i18n::time::elapsed(l, ms)));
+                    }
+                    if let Some(tokens) = &run.tokens {
+                        if let Some(model) = &tokens.model {
+                            page = page.child(Self::menu_caption(model));
+                        }
+                        for (key, value) in [
+                            (BotsRunInput, tokens.input),
+                            (BotsRunOutput, tokens.output),
+                            (BotsRunReasoning, tokens.reasoning),
+                            (BotsRunCacheRead, tokens.cache_read),
+                            (BotsRunCacheWrite, tokens.cache_write),
+                            (BotsRunModelCallsLabel, tokens.model_calls),
+                        ] {
+                            if let Some(n) = value {
+                                page = page.child(stat(key, koru_i18n::number::decimal(l, n)));
+                            }
+                        }
+                    }
+                    if let Some(id) = card.card.address.routine
+                        && v.catalog
+                            .iter()
+                            .any(|r| r.share.routine == id && !r.deleted)
+                    {
+                        page = page.child(divider(Line::Divider)).child(self.menu_item(
+                            Action::Metrics(id),
+                            icons::CHART_BAR,
+                            w(MetricsView),
+                        ));
+                    }
+                }
+            }
             Menu::Importance => {
                 if let Some(card) = &v.current
                     && !card.settled
                     && v.supports_importance()
                     && let Some(routine) = card.card.address.routine
                 {
-                    page = page.child(title(w(ImportancePrompt)));
+                    page = page.child(Self::menu_caption(w(QueueResultPriority)));
                     for level in importance::LEVELS {
-                        let action = Action::SetImportance(level);
-                        let (choice, label) = importance::option(
-                            l,
-                            level,
+                        let (symbol, name) = priority_parts(l, level);
+                        page = page.child(self.menu_choice(
+                            Action::SetImportance(level),
+                            Some(symbol),
+                            name.into(),
+                            None,
                             level == card.card.address.order.level,
-                            v.focus == Some(action),
-                            v.hot == Some(action),
-                            true,
-                        );
-                        page = page.child(
-                            choice
-                                .id(self.id(action))
-                                .hit()
-                                .focusable()
-                                .semantics(Role::Button)
-                                .action(koru_draw::el::Action::Click)
-                                .action(koru_draw::el::Action::Focus)
-                                .name_text(label),
-                        );
+                        ));
                     }
-                    if v.catalog
-                        .iter()
-                        .any(|r| r.share.routine == routine && !r.deleted)
+                    if !v.floating
+                        && v.catalog
+                            .iter()
+                            .any(|r| r.share.routine == routine && !r.deleted)
                     {
-                        page = page
-                            .child(divider(Line::Divider))
-                            .child(self.button(Action::Edit(routine), w(AiActivityEditRoutine)));
+                        page = page.child(divider(Line::Divider)).child(self.menu_item(
+                            Action::Edit(routine),
+                            icons::PENCIL,
+                            w(DelegateScheduleEditTitle),
+                        ));
                     }
                 }
             }
-            Menu::Confirm(clear) => {
-                let n = number(l, clear.count);
-                let confirm = if clear.pause.is_some() {
-                    w(BotsReviewClearAndPause).to_owned()
-                } else {
-                    fill(w(BotsReviewClearConfirm), &[&n])
-                };
-                return page
-                    .child(title(confirm.clone()))
-                    .child(note(fill(w(QueueConfirm), &[&n])))
-                    .child(self.actions(
-                        "Confirm clear",
-                        vec![
-                            (Action::Confirm, confirm),
-                            (Action::Cancel, w(BotsDialogCancel).into()),
-                        ],
-                    ));
-            }
+            Menu::Confirm(_) => unreachable!("clear is a modal prompt"),
             Menu::Chips => {
                 for c in v.chips.iter().filter(|c| c.count != 0) {
                     page = page.child(self.button(
@@ -484,20 +601,43 @@ impl Page<'_> {
             }
             Menu::Bot(bot) => {
                 if let Some((all, shares, clear)) = &v.frozen {
-                    page = page.child(self.button(
-                        Action::Filter(None),
-                        format!("{} · {}", w(QueueAll), number(l, *all)),
-                    ));
-                    for info in shares.iter().filter(|r| r.bot == bot) {
+                    let name = v
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| s.bots.iter().find(|b| b.id.as_uuid() == bot))
+                        .map_or_else(|| w(BotsTitle), |b| b.config.name.as_str());
+                    page = page
+                        .child(Self::menu_caption(fill(w(QueueBotWaiting), &[name])))
+                        .child(self.menu_choice(
+                            Action::Filter(None),
+                            Some(icons::STACK),
+                            w(BotsRoutineAll).into(),
+                            Some(*all),
+                            !matches!(v.filter, Some(Filter::Routine(_))),
+                        ));
+                    let mut first = true;
+                    for info in shares
+                        .iter()
+                        .filter(|r| r.bot == bot && r.share.questions + r.share.results > 0)
+                    {
+                        if first {
+                            page = page.child(divider(Line::Divider));
+                            first = false;
+                        }
                         let s = &info.share;
-                        page = page.child(self.button(
-                            Action::Filter(Some(Filter::Routine(s.routine))),
-                            format!("{} · {}", s.name, number(l, s.questions + s.results)),
+                        let filter = Some(Filter::Routine(s.routine));
+                        page = page.child(self.menu_choice(
+                            Action::Filter(filter),
+                            None,
+                            s.name.clone(),
+                            Some(s.questions + s.results),
+                            v.filter == filter,
                         ));
                     }
                     if let Some(clear) = clear {
-                        page = page.child(self.button(
+                        page = page.child(divider(Line::Divider)).child(self.menu_item(
                             Action::Clear(*clear),
+                            icons::CHECKS,
                             fill(w(BotsReviewClearAll), &[&number(l, clear.count)]),
                         ));
                     }
@@ -507,16 +647,13 @@ impl Page<'_> {
             }
             Menu::Row(id) => {
                 if let Some((_, shares, _)) = &v.frozen
-                    && let Some(row) = v
-                        .rows
-                        .as_ref()
-                        .and_then(|r| r.rows.iter().find(|r| r.first.order.id == id))
+                    && let Some(row) = v.menu_address(id)
                     && let Some(info) = shares
                         .iter()
-                        .find(|r| Some(r.share.routine) == row.first.routine)
+                        .find(|r| Some(r.share.routine) == row.routine && Some(r.bot) == row.bot)
                 {
                     let s = &info.share;
-                    page = page.child(title(s.name.clone()));
+                    page = page.child(Self::menu_caption(&s.name));
                     if let Some(sequence) = info.through_sequence.filter(|_| s.results > 0) {
                         let clear = Clear {
                             bot: info.bot,
@@ -525,29 +662,50 @@ impl Page<'_> {
                             count: s.results,
                             pause: None,
                         };
-                        page = page.child(self.button(
+                        page = page.child(self.menu_item(
                             Action::Clear(clear),
-                            fill(w(BotsReviewClearThese), &[&number(l, s.results)]),
+                            icons::CHECKS,
+                            if s.results == 1 {
+                                w(QueueClearOne).to_owned()
+                            } else {
+                                fill(w(QueueClearResults), &[&number(l, s.results)])
+                            },
                         ));
                         if !info.deleted && s.enabled {
-                            page = page.child(self.button(
+                            page = page.child(self.menu_item(
                                 Action::Clear(Clear {
                                     pause: Some(s.revision),
                                     ..clear
                                 }),
-                                w(BotsReviewClearAndPause),
+                                icons::PAUSE,
+                                format!("{}…", w(QueueClearPause)),
                             ));
                         }
                     }
                     if !info.deleted {
+                        if !self.controls.is_empty() {
+                            page = page.child(divider(Line::Divider));
+                        }
                         page = page
-                            .child(self.button(Action::Edit(s.routine), w(AiActivityEditRoutine)))
-                            .child(self.button(Action::Metrics(s.routine), w(MetricsTitle)));
+                            .child(self.menu_item(
+                                Action::Edit(s.routine),
+                                icons::PENCIL,
+                                w(DelegateScheduleEditTitle),
+                            ))
+                            .child(self.menu_item(
+                                Action::Metrics(s.routine),
+                                icons::CHART_BAR,
+                                w(MetricsView),
+                            ));
                     }
                 }
             }
         }
-        page.child(self.button(Action::Cancel, w(BotsDialogCancel)))
+        if self.controls.is_empty() {
+            page.child(self.button(Action::Cancel, w(BotsDialogCancel)))
+        } else {
+            page
+        }
     }
 
     fn room_label(&self, name: &str) -> String {
@@ -628,7 +786,16 @@ impl Page<'_> {
         } else {
             Action::View(id)
         });
-        let mut source = format!("{} · {}", name, date(self.lang, z, a.order.at_ms));
+        let when = if self.view.floating {
+            koru_i18n::time::relative_long(
+                self.lang,
+                a.order.at_ms,
+                chrono::Utc::now().timestamp_millis(),
+            )
+        } else {
+            date(self.lang, z, a.order.at_ms)
+        };
+        let mut source = format!("{name} · {when}");
         if draft {
             source = format!("{} · {name}", t(self.lang, QueueAlready));
         }
@@ -643,6 +810,27 @@ impl Page<'_> {
         )
     }
 
+    fn more_button(&mut self, id: CardId) -> El {
+        let action = Action::More(id);
+        let button = self
+            .nav_action(
+                action,
+                t(self.lang, QueueActions).to_owned(),
+                vec![
+                    icon(icons::DOTS_THREE, IconSize::S)
+                        .decorative()
+                        .ink(Ink::Secondary),
+                ],
+            )
+            .pad_x(Space::S2)
+            .pad_y(Space::S2);
+        if self.view.menu == Some(Menu::Row(id)) {
+            button.bg(Surface::Selected)
+        } else {
+            button
+        }
+    }
+
     fn list(&mut self, rows: &Rows) -> El {
         let l = self.lang;
         let w = |k| t(l, k);
@@ -652,12 +840,29 @@ impl Page<'_> {
         let n = total(rows.total);
         let s = v.session.borrow();
         if n == 0 {
-            page = page.child(title(w(QueueNothing))).child(note(fill(
-                w(QueueSession),
-                &[&number(l, s.answered), &number(l, s.read)],
-            )));
+            let mut empty = col("Empty queue")
+                .items_center()
+                .gap(Space::S5)
+                .child(leaf("Caught up", Complete).decorative())
+                .child(
+                    page_title(w(QueueNothing))
+                        .named("Empty queue title")
+                        .max_w(Length::Runtime(self.width, "available title width")),
+                );
+            if s.answered != 0 || s.read != 0 {
+                empty = empty.child(
+                    text(fill(
+                        w(QueueSession),
+                        &[&number(l, s.answered), &number(l, s.read)],
+                    ))
+                    .role(roles::ROW)
+                    .ink(Ink::Secondary)
+                    .max_w(Length::Runtime(self.width, "available summary width"))
+                    .wrap(),
+                );
+            }
             if v.supports_history() {
-                page = page.child(self.actions(
+                empty = empty.child(self.actions(
                     "Empty queue actions",
                     vec![
                         (Action::Return, w(QueueBackChat).into()),
@@ -665,6 +870,19 @@ impl Page<'_> {
                     ],
                 ));
             }
+            // Let the stack grow and scroll when translations wrap. A
+            // pending draft stays within reach instead of below a large gap.
+            let height = if s.drafts.is_empty() && v.problem.is_none() {
+                (v.viewport.1 * 0.72).max(0.)
+            } else {
+                0.
+            };
+            page = page.child(
+                row("Empty queue area")
+                    .min_h(Length::Runtime(height, "empty queue space"))
+                    .items_center()
+                    .child(empty.fill()),
+            );
         } else {
             if v.ended {
                 page = page.child(title(fill(w(QueueRemaining), &[&number(l, n)])));
@@ -681,7 +899,7 @@ impl Page<'_> {
             let pitch = pitch();
             let len = rows.rows.len();
             let visible = (v.viewport.1 / pitch).ceil() as usize + 12;
-            let start = ((v.scroll / pitch) as usize)
+            let start = ((v.content_scroll() / pitch) as usize)
                 .saturating_sub(9)
                 .min(len.saturating_sub(visible));
             let end = (start + visible).min(len);
@@ -695,13 +913,22 @@ impl Page<'_> {
                 if v.supports_importance() && level != Some(r.first.order.level) {
                     let next = r.first.order.level;
                     level = Some(next);
-                    let label = importance::label(l, next);
+                    let (symbol, label) = priority_parts(l, next);
                     body = body.child(
-                        title(label.clone())
-                            .pad_y(Space::S2)
-                            .id(Id::model(next as u128, "importance-heading"))
-                            .semantics(Role::Heading)
-                            .name_text(label),
+                        across(
+                            l,
+                            "Priority heading",
+                            vec![
+                                icon(symbol, IconSize::S).decorative().ink(Ink::Secondary),
+                                note(label),
+                                spacer(),
+                            ],
+                        )
+                        .gap(Space::S1)
+                        .pad_y(Space::S2)
+                        .id(Id::model(next as u128, "importance-heading"))
+                        .semantics(Role::Heading)
+                        .name_text(label),
                     );
                 }
                 let label = if r.title.is_empty()
@@ -721,23 +948,7 @@ impl Page<'_> {
                 );
                 let line = self.waiting(r.first, label, status, false, z);
                 if matches!(r.first.order.id, CardId::Result(_)) {
-                    let a = Action::More(r.first.order.id);
-                    let more = row("Routine actions")
-                        .id(self.id(a))
-                        .hit()
-                        .focusable()
-                        .action(koru_draw::el::Action::Click)
-                        .action(koru_draw::el::Action::Focus)
-                        .semantics(Role::Button)
-                        .name_text(w(QueueActions).to_owned())
-                        .radius(Radius::M)
-                        .pad(Space::S2)
-                        .bg(if v.focus == Some(a) || v.hot == Some(a) {
-                            Surface::Selected
-                        } else {
-                            Surface::Raised
-                        })
-                        .child(text("…"));
+                    let more = self.more_button(r.first.order.id);
                     body = body.child(across(l, "Waiting result", vec![line.fill(), more]));
                 } else {
                     body = body.child(line);
@@ -795,7 +1006,9 @@ impl Page<'_> {
         page
     }
 
-    fn card_header(&mut self, address: Address, name: &str) -> El {
+    fn card_header(&mut self, opened: &Opened) -> El {
+        let address = opened.card.address;
+        let name = opened.card.item.name.as_str();
         let (source, face) = self.source(address);
         let title = if name.trim().is_empty() {
             &source
@@ -807,12 +1020,137 @@ impl Page<'_> {
         } else {
             &source
         };
-        let when = date(self.lang, &self.view.zone, address.order.at_ms);
-        let meta = if kind == title {
+        let when = if self.view.floating {
+            koru_i18n::time::relative_long(
+                self.lang,
+                address.order.at_ms,
+                chrono::Utc::now().timestamp_millis(),
+            )
+        } else {
+            date(self.lang, &self.view.zone, address.order.at_ms)
+        };
+        let mut meta = if kind == title {
             when
         } else {
             format!("{kind} · {when}")
         };
+        let facts = opened
+            .run
+            .as_ref()
+            .map(|run| koru_ai_ui::ReviewBody::run_facts(self.lang, run))
+            .unwrap_or_default();
+        if self.view.floating
+            && let Some(bot) = address.bot
+        {
+            let l = self.lang;
+            let narrow = self.width < 450.;
+            let mut pager = self.pager(opened);
+            let title_room = (self.width - if narrow { 114. } else { 258. }).max(0.);
+            let menu = self.nav_action(
+                Action::Menu(bot),
+                format!("{title} · {meta}"),
+                vec![
+                    text(title)
+                        .role(roles::PANE_TITLE)
+                        .truncate()
+                        .max_w(Length::Runtime(title_room, "available routine name")),
+                    icon(icons::CARET_DOWN, IconSize::S)
+                        .decorative()
+                        .ink(Ink::Secondary),
+                ],
+            );
+            let mut top = vec![menu, spacer()];
+            if !narrow {
+                top.append(&mut pager);
+            }
+            if !opened.settled && address.routine.is_some() {
+                top.push(self.more_button(opened.id()));
+            }
+            let priority = self.priority(opened);
+            let schedule = self.schedule(opened, narrow);
+            let priority_visible = priority.is_some();
+            // Keep the measurement and priority controls beside the source when
+            // they fit. Give the schedule and pager their own row on small cards.
+            let source_width = crate::input_engine::with(|engine| {
+                engine
+                    .simple_layout(&meta, koru_draw::theme::role::meta())
+                    .width()
+                    .ceil()
+            });
+            let mut details = vec![
+                text(meta)
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .truncate()
+                    .fill()
+                    .max_w(Length::Runtime(source_width, "source and timestamp")),
+            ];
+            if !facts.is_empty() {
+                details.push(note("·"));
+                details.push(
+                    self.nav_action(
+                        Action::RunDetails,
+                        format!("{} · {facts}", t(l, BotsRunDetails)),
+                        vec![
+                            text(facts)
+                                .role(roles::META)
+                                .ink(Ink::Secondary)
+                                .truncate()
+                                .max_w(Length::Runtime((self.width * 0.5).min(200.), "run facts")),
+                            icon(icons::CARET_DOWN, IconSize::S)
+                                .decorative()
+                                .ink(Ink::Secondary),
+                        ],
+                    )
+                    .gap(Space::S1),
+                );
+            }
+            let mut tools = Vec::new();
+            if let Some(button) = priority {
+                tools.push(button);
+            }
+            let inline_pager = narrow && schedule.is_some();
+            if let Some(schedule) = schedule {
+                if !narrow {
+                    tools.push(spacer());
+                }
+                tools.push(schedule);
+            }
+            let stacked = narrow || self.width < 560. && !tools.is_empty();
+            if !stacked {
+                if priority_visible {
+                    details.push(note("·"));
+                }
+                details.append(&mut tools);
+            }
+            let identity = col("Card identity")
+                .fill()
+                .child(across(l, "Routine selector", top))
+                .child(across(l, "Run details", details).gap(Space::S1_5));
+            let heading = across(
+                l,
+                "Card heading",
+                vec![self.avatar(address, &source, face), identity],
+            );
+            if !pager.is_empty() {
+                if !inline_pager {
+                    tools.push(spacer());
+                }
+                tools.append(&mut pager);
+            }
+            return if tools.is_empty() {
+                heading
+            } else {
+                col("Routine heading")
+                    .gap(Space::S1)
+                    .child(heading)
+                    .child(across(l, "Routine actions", tools).gap(Space::S1))
+            };
+        }
+        if !facts.is_empty() {
+            meta.push_str(" · ");
+            meta.push_str(&facts);
+        }
         let label = format!("{title} · {meta}");
         let mut parts = vec![
             self.avatar(address, &source, face),
@@ -852,6 +1190,200 @@ impl Page<'_> {
         }
     }
 
+    fn schedule(&mut self, opened: &Opened, narrow: bool) -> Option<El> {
+        let address = opened.card.address;
+        let info = self.view.catalog.iter().find(|r| {
+            Some(r.share.routine) == address.routine && Some(r.bot) == address.bot && !r.deleted
+        })?;
+        if opened.settled {
+            return None;
+        }
+        let l = self.lang;
+        let share = &info.share;
+        let (glyph, action, label) = if share.enabled {
+            let now = chrono::Utc::now().timestamp_millis();
+            let next = match share.next_due_ms {
+                Some(at) if at.saturating_sub(now) < 60_000 => {
+                    fill(t(l, BotsRoutineNextAt), &[t(l, TimeNow)])
+                }
+                Some(at) => fill(
+                    t(l, QueueNextIn),
+                    &[&koru_i18n::time::relative_narrow(l, now, at)],
+                ),
+                None => t(l, BotsRoutineOn).to_owned(),
+            };
+            (icons::PAUSE, SchedulePause, next)
+        } else {
+            (
+                icons::PLAY,
+                ScheduleResume,
+                t(l, BotsRoutinePausedState).to_owned(),
+            )
+        };
+        let command = Action::SetEnabled {
+            routine: share.routine,
+            revision: share.revision,
+            enabled: !share.enabled,
+        };
+        let next = text(&label)
+            .role(roles::META)
+            .ink(Ink::Secondary)
+            .truncate();
+        let parts = vec![
+            if narrow { next.fill() } else { next },
+            icon(glyph, IconSize::S).decorative().ink(Ink::Secondary),
+        ];
+        let ready = self.view.pending.is_none()
+            && self.view.problem.is_none()
+            && self.view.seek.is_none()
+            && !self
+                .view
+                .session
+                .borrow()
+                .retries
+                .contains_key(&Some(opened.id()));
+        let control = if ready {
+            self.nav_action(command, format!("{} · {label}", t(l, action)), parts)
+        } else {
+            across(l, "Schedule status", parts)
+        };
+        Some(if narrow {
+            control.fill().pad_x(Space::S1)
+        } else {
+            control
+        })
+    }
+
+    fn priority(&mut self, opened: &Opened) -> Option<El> {
+        let v = self.view;
+        let a = opened.card.address;
+        if opened.settled
+            || v.problem.is_some()
+            || v.pending.is_some()
+            || v.seek.is_some()
+            || v.session.borrow().retries.contains_key(&Some(opened.id()))
+            || !v.supports_importance()
+            || a.bot.is_none()
+            || !a
+                .routine
+                .is_some_and(|id| !v.catalog.iter().any(|r| r.share.routine == id && r.deleted))
+        {
+            return None;
+        }
+        let (symbol, label) = priority_parts(self.lang, a.order.level);
+        Some(self.nav_action(
+            Action::Importance,
+            label.into(),
+            vec![
+                icon(symbol, IconSize::S).decorative().ink(Ink::Secondary),
+                text(label).role(roles::META).ink(Ink::Secondary).truncate(),
+                icon(icons::CARET_DOWN, IconSize::S)
+                    .decorative()
+                    .ink(Ink::Secondary),
+            ],
+        ))
+    }
+
+    fn navigation(&mut self) -> El {
+        let v = self.view;
+        let l = self.lang;
+        let rtl = l.is_rtl();
+        let count = v
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.waiting.as_ref())
+            .or(v.rows.as_ref())
+            .map(|r| total(r.total));
+        let label = match (v.current.as_ref(), count) {
+            (Some(_), Some(n)) => fill(t(l, QueueAllWaiting), &[&number(l, n)]),
+            _ => t(l, Back).to_owned(),
+        };
+        let back = {
+            self.nav_action(
+                Action::Back,
+                label.clone(),
+                vec![
+                    icon(
+                        if rtl {
+                            icons::ARROW_RIGHT
+                        } else {
+                            icons::ARROW_LEFT
+                        },
+                        IconSize::S,
+                    )
+                    .decorative()
+                    .ink(Ink::Secondary),
+                    text(label).role(roles::ROW).ink(Ink::Secondary).truncate(),
+                ],
+            )
+        };
+        let Some(card) = v.current.as_ref() else {
+            return across(l, "Back to queue", vec![back, spacer()]);
+        };
+        let mut tools = Vec::new();
+        if let Some(priority) = self.priority(card) {
+            tools.push(priority);
+        }
+        tools.extend(self.pager(card));
+        if self.width < 420. && !tools.is_empty() {
+            return col("Card navigation")
+                .gap(Space::S1)
+                .child(across(l, "Queue return", vec![back, spacer()]))
+                .child(across(l, "Card tools", tools));
+        }
+        let mut parts = vec![back, spacer()];
+        parts.extend(tools);
+        across(l, "Card navigation", parts)
+    }
+
+    fn pager(&mut self, card: &Opened) -> Vec<El> {
+        let v = self.view;
+        let l = self.lang;
+        let rtl = l.is_rtl();
+        let mut tools = Vec::new();
+        if let Some(rows) = &v.rows
+            && !card.settled
+            && total(rows.total) > 0
+        {
+            let n = total(rows.total);
+            let at = (v.previous_cards.len() as u64 + 1).min(n);
+            let ready = v.seek.is_none() && v.pending.is_none() && v.problem.is_none();
+            let mut arrow = |prev: bool, enabled: bool| {
+                let symbol = if prev != rtl {
+                    icons::CARET_LEFT
+                } else {
+                    icons::CARET_RIGHT
+                };
+                let glyph = icon(symbol, IconSize::S)
+                    .decorative()
+                    .ink(if ready && enabled {
+                        Ink::Secondary
+                    } else {
+                        Ink::Hint
+                    });
+                if !ready || !enabled {
+                    return row("Pager end").pad(Space::S1).child(glyph);
+                }
+                let (action, key) = if prev {
+                    (Action::PreviousCard, MetricsPrevious)
+                } else {
+                    (Action::NextCard, QueueNext)
+                };
+                self.nav_action(action, t(l, key).into(), vec![glyph])
+                    .pad_x(Space::S1)
+            };
+            tools.push(arrow(true, at > 1));
+            tools.push(
+                text(fill(t(l, AiFindCount), &[&number(l, at), &number(l, n)]))
+                    .role(roles::ROW)
+                    .ink(Ink::Secondary)
+                    .max_w(Length::Runtime(78., "card count"))
+                    .truncate(),
+            );
+            tools.push(arrow(false, at < n));
+        }
+        tools
+    }
     fn card(&mut self, opened: &Opened) -> El {
         let v = self.view;
         let l = self.lang;
@@ -865,29 +1397,61 @@ impl Page<'_> {
             && !retry
             && v.seek.is_none()
             && !opened.settled;
-        let mut header = self.card_header(address, &item.name);
-        if can_send
-            && v.supports_importance()
-            && address.bot.is_some()
-            && address
-                .routine
-                .is_some_and(|id| !v.catalog.iter().any(|r| r.share.routine == id && r.deleted))
+        let mut header = self.card_header(opened);
+        if v.attached.is_some()
+            && let Some(button) = self.priority(opened)
         {
-            let label = format!("{} ⌄", importance::label(l, address.order.level));
-            let (button, width) = self.action(Action::Importance, label);
-            header = if self.width >= width + 180. {
-                across(l, "Card with importance", vec![header.fill(), button])
+            header = col("Card with importance")
+                .gap(Space::S1)
+                .child(header)
+                .child(button);
+        }
+        if !v.floating
+            && v.attached.is_none()
+            && !opened.settled
+            && let Some(id) = address.routine
+            && let Some(info) = v
+                .catalog
+                .iter()
+                .find(|r| r.share.routine == id && !r.deleted)
+        {
+            let (metrics, mw) = self.action(Action::Metrics(id), w(MetricsView).into());
+            let (edit, ew) = self.action(Action::Edit(id), w(DelegateScheduleEditTitle).into());
+            let width = mw + ew + px(Space::S2);
+            let mut links = col("Routine links").gap(Space::S1);
+            if info.share.enabled
+                && let Some(at) = info.share.next_due_ms
+            {
+                let next = note(fill(w(BotsRoutineNextAt), &[&date(l, &v.zone, at)]));
+                links = links.child(next);
+            }
+            links = if width <= self.width {
+                links.child(across(l, "Routine actions", vec![metrics, edit]))
             } else {
-                col("Card with importance")
+                links.child(metrics).child(edit)
+            };
+            header = if width + 280. <= self.width {
+                across(
+                    l,
+                    "Routine heading",
+                    vec![
+                        header.fill(),
+                        links.w(Length::Runtime(width, "routine links")),
+                    ],
+                )
+            } else {
+                col("Routine heading")
                     .gap(Space::S1)
                     .child(header)
-                    .child(button)
+                    .child(links)
             };
         }
-        let mut body = col("Waiting card")
-            .gap(Space::S3)
-            .pad_top(Space::S3)
-            .child(header);
+        let mut body = col("Waiting card").gap(Space::S3);
+        if let Some(top) = self.header.take() {
+            self.header = Some(top.child(header));
+        } else {
+            body = body.pad_top(Space::S3).child(header);
+        }
         let mut footer = vec![];
         let pause = item.room_hop_pause.as_ref().filter(|p| {
             matches!(opened.id(), CardId::Pause{thread,target} if p.thread==thread && p.target==target)
@@ -1012,7 +1576,15 @@ impl Page<'_> {
                 footer.push((Action::Stop, w(RoomChatStop).into()));
             }
         } else {
-            body = body.child(text(opened.text.clone()).wrap());
+            body = body.child(if v.attached.is_some() {
+                text(opened.text.clone()).wrap()
+            } else {
+                crate::input_engine::with(|engine| {
+                    v.review_body
+                        .borrow_mut()
+                        .element(engine, &opened.text, self.width)
+                })
+            });
             if let Some(c) = &item.shown_card {
                 body = body.child(title(c.title.clone()));
                 if let Some(context) = &c.body {
@@ -1046,21 +1618,35 @@ impl Page<'_> {
         }
         let result = matches!(opened.id(), CardId::Result(_)) && can_send;
         if result {
+            if v.attached.is_none() {
+                footer.push((Action::CopyResult, w(AiReplyCopy).into()));
+            }
             footer.push((Action::Save, w(BotsSave).into()));
         }
         if v.attached.is_none() && address.bot.is_some() && !address.room {
             footer.push((Action::OpenThread, w(BotsReviewBackToThread).into()));
         }
-        if !footer.is_empty() {
-            body = body
+        let mut bottom = col("Review footer").gap(if v.floating { Space::S3 } else { Space::S2 });
+        let has_actions = !footer.is_empty();
+        if has_actions {
+            bottom = bottom
                 .child(divider(Line::Divider))
                 .child(self.actions("Card actions", footer));
         }
         if result {
-            let field = self.field(0, w(AiReplyReply));
-            if draft.has_text() {
+            let placeholder = if v.floating {
+                fill(w(QueueReplyTo), &[&self.source(address).0])
+            } else if v.attached.is_none() {
+                fill(w(BotsReviewComposerPlaceholder), &[&self.source(address).0])
+            } else {
+                w(AiReplyReply).into()
+            };
+            let field = self.field(0, &placeholder);
+            if v.floating {
+                bottom = bottom.child(self.floating_reply(field, draft.has_text()));
+            } else if draft.has_text() {
                 let (send, width) = self.action(Action::Reply, w(AiComposerSend).into());
-                body = body.child(if width + 150. <= self.width {
+                bottom = bottom.child(if width + 150. <= self.width {
                     across(l, "Reply composer", vec![field.fill(), send])
                 } else {
                     col("Reply composer")
@@ -1069,8 +1655,17 @@ impl Page<'_> {
                         .child(send)
                 });
             } else {
-                body = body.child(field);
+                bottom = bottom.child(field);
             }
+        }
+        if result && v.attached.is_none() && v.viewport.1 >= 360. && self.width >= 260. {
+            self.footer = Some(
+                bottom
+                    .w(Length::Runtime(self.width, "review column"))
+                    .pad_bottom(Space::S3),
+            );
+        } else if has_actions || result {
+            body = body.child(bottom);
         }
         body
     }
@@ -1102,23 +1697,26 @@ impl Page<'_> {
                     .find(|b| b.id.as_uuid() == id)
             })
             .map(|bot| bot.config.name.as_str())
-            .unwrap_or_else(|| t(l, QueueAllThreads));
+            .unwrap_or_else(|| t(l, QueueInbox));
         let heading = page_title(name)
             .id(Id::surface("waiting", "title"))
             .semantics(Role::Heading)
             .name_text(name.to_owned());
-        let mut page = col("Queue heading").gap(Space::S3);
-        if start {
-            let (go, width) = self.action(Action::Start, t(l, QueueGo).into());
-            if self.width >= width + 205. {
-                page = page.child(across(l, "Review queue", vec![heading.fill(), go]));
+        let mut page = col("Queue heading").gap(Space::S4);
+        // The companion toolbar already names the workspace Inbox.
+        if !self.view.floating || self.view.root.is_some() {
+            if start {
+                let (go, width) = self.action(Action::Start, t(l, QueueGo).into());
+                if self.width >= width + 205. {
+                    page = page.child(across(l, "Review queue", vec![heading.fill(), go]));
+                } else {
+                    page = page.child(heading).child(go);
+                }
             } else {
-                page = page.child(heading).child(go);
+                page = page.child(heading);
             }
-        } else {
-            page = page.child(heading);
         }
-        let label = format!("{} · {}", t(l, AssignmentNeedsYou), number(l, total(count)));
+        let label = tab_label(l, AssignmentNeedsYou, total(count));
         let tab = if let Some(progress) = self.view.progress().filter(|_| self.view.seek.is_none())
         {
             let tabs = self.actions(
@@ -1127,16 +1725,12 @@ impl Page<'_> {
                     (Action::Tab(None), label),
                     (
                         Action::Tab(Some(threads::Tab::InProgress)),
-                        format!(
-                            "{} · {}",
-                            t(l, ThreadProgress),
-                            number(l, progress.in_progress)
-                        ),
+                        tab_label(l, ThreadProgress, progress.in_progress),
                     ),
                     (Action::Tab(Some(threads::Tab::All)), t(l, QueueAll).into()),
                 ],
             );
-            if self.view.directory.is_some() || total(count) == 0 {
+            if self.view.floating || self.view.directory.is_some() || total(count) == 0 {
                 return page.child(tabs);
             }
             return page.child(tabs).child(note(format!(
@@ -1150,7 +1744,7 @@ impl Page<'_> {
                 .semantics(Role::Heading)
                 .name_text(label)
         };
-        if total(count) == 0 {
+        if self.view.floating || total(count) == 0 {
             return page.child(tab);
         }
         let split = note(format!(
@@ -1278,31 +1872,8 @@ impl Page<'_> {
         if let Some(history) = &v.history {
             return page.child(self.history(history));
         }
-        if let Some(menu) = v.menu {
-            return page.child(self.menu(menu));
-        }
-        if v.attached.is_none() && (v.current.is_some() || v.filter.is_some()) {
-            let (back, _) = self.action(Action::Back, w(Back).into());
-            if v.current.is_some()
-                && let Some(rows) = &v.rows
-            {
-                let count = self.count(rows);
-                let label = format!("{} · {}", w(AssignmentNeedsYou), number(l, total(count)));
-                page = page.child(across(
-                    l,
-                    "Card navigation",
-                    vec![
-                        back,
-                        note(label.clone())
-                            .fill()
-                            .id(Id::surface("waiting", "heading"))
-                            .semantics(Role::Heading)
-                            .name_text(label),
-                    ],
-                ));
-            } else {
-                page = page.child(back);
-            }
+        if !v.floating && v.attached.is_none() && (v.current.is_some() || v.filter.is_some()) {
+            page = page.child(self.navigation());
         }
         if let Some(ask) = v.notice {
             page = page.child(note(w(ask)));
@@ -1349,13 +1920,36 @@ impl Page<'_> {
                 page = page.child(self.list_header(count, start));
             }
             if total(count) > 0 {
-                page = page.child(self.chips());
+                page = page.child(self.chips(total(count)));
+                if v.floating {
+                    page = page.child(divider(Line::Divider));
+                }
             }
             if v.current.is_none() && v.seek.is_none() && v.problem.is_none() {
                 page = page.child(self.list(rows));
             }
         }
         if let Some(c) = &v.current {
+            if v.floating {
+                if c.card.address.bot.is_none() {
+                    let mut parts = vec![spacer()];
+                    parts.extend(self.pager(c));
+                    page = page.child(across(l, "Card navigation", parts));
+                }
+                // On short windows keep the heading reachable by scrolling it with the result.
+                if v.viewport.1 >= 460.
+                    && self.width >= 260.
+                    && matches!(c.id(), CardId::Result(_))
+                    && v.problem.is_none()
+                    && v.notice.is_none()
+                    && v.transition.is_none()
+                    && v.pending.is_none()
+                {
+                    self.header = Some(page.pad_top(Space::S1));
+                    page =
+                        col("Result content").w(Length::Runtime(self.width, "queue reading width"));
+                }
+            }
             page = page.child(self.card(c));
         }
         if v.seek.is_some() || (v.rows.is_none() && v.current.is_none()) || v.pending.is_some() {
@@ -1366,8 +1960,41 @@ impl Page<'_> {
 }
 
 impl QueueView {
+    fn content_scroll(&self) -> f32 {
+        if self.menu.is_some() {
+            self.menu_scroll
+        } else {
+            self.scroll
+        }
+    }
+
+    pub(super) fn popup_elements(
+        &self,
+        lang: Lang,
+        menu: Menu,
+        width: f32,
+    ) -> (El, Vec<(Id, Action)>) {
+        let mut page = Page {
+            view: self,
+            lang,
+            width: (width - 12.).max(0.),
+            controls: vec![],
+            header: None,
+            footer: None,
+        };
+        let body = page.menu(menu);
+        let tree = scroll_y("Queue popover")
+            .id(LIST)
+            .scrollbar()
+            .offset(self.scroll)
+            .pad(Space::S1_5)
+            .fill()
+            .child(body);
+        (tree, page.controls)
+    }
+
     pub(super) fn elements(&self, lang: Lang) -> (El, Vec<(Id, Action)>) {
-        let padding = if self.viewport.0 < 600. {
+        let padding = if self.viewport.0 < 600. && (!self.floating || self.current.is_none()) {
             Space::S2
         } else {
             Space::S4
@@ -1375,17 +2002,40 @@ impl QueueView {
         let mut page = Page {
             view: self,
             lang,
-            width: (self.viewport.0 - 2. * px(padding)).clamp(0., 700.),
+            width: (self.viewport.0 - 2. * px(padding)).clamp(0., 684.),
             controls: vec![],
+            header: None,
+            footer: None,
         };
-        let tree = scroll_y("All threads")
+        let content = page.tree();
+        let tree = scroll_y("Inbox")
             .id(LIST)
             .scrollbar()
-            .offset(self.scroll)
+            .offset(self.content_scroll())
             .fill()
             .items_center()
             .pad(padding)
-            .child(page.tree());
+            .pad_top(if self.floating {
+                Space::S2
+            } else if self.viewport.0 >= 600. {
+                Space::S7
+            } else {
+                padding
+            })
+            .child(content);
+        let tree = if page.header.is_some() || page.footer.is_some() {
+            let mut review = col("Inbox review").fill().items_center();
+            if let Some(header) = page.header {
+                review = review.child(header);
+            }
+            review = review.child(tree);
+            if let Some(footer) = page.footer {
+                review = review.child(footer);
+            }
+            review
+        } else {
+            tree
+        };
         (tree, page.controls)
     }
 }

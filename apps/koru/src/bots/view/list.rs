@@ -62,6 +62,13 @@ pub(crate) fn conversation_key(chat: ChatId) -> Key {
 }
 
 impl BotView {
+    pub(crate) fn thread_anchor(&self) -> (f32, f32) {
+        self.with_frame(|_, frame| {
+            frame
+                .node(CONVERSATIONS_BUTTON)
+                .map_or((0., 0.), |node| (node.rect.x, node.rect.y + node.rect.h))
+        })
+    }
     pub(super) fn name_chip(&self) -> El {
         use koru_draw::{el::leaf, theme::Metric};
         let facts = self.facts.as_ref().expect("settled Bot");
@@ -74,7 +81,15 @@ impl BotView {
             ),
         )
         .decorative();
-        let name = self.marked_name(&facts.name);
+        let mut name = self.marked_name(&facts.name);
+        if let Some(title) = self.conversations.title_of(self.chat)
+            && !title.trim().is_empty()
+            && title != koru_ai_core::NEW_CHAT_TITLE
+            && title != t(self.lang, Words::BotsMainConversation)
+            && title != name
+        {
+            name = format!("{name} · {title}");
+        }
         let label = koru_i18n::fill(t(self.lang, Words::BotsConversationsA11y), &[&name]);
         koru_chats_ui::inbox::name_chip(
             CONVERSATIONS_BUTTON,
@@ -742,7 +757,15 @@ impl BotView {
                 self.conversations.owe_read();
             }
         }
-        changed | (!self.facts.as_ref().is_some_and(|f| f.trashed) && self.list_pass())
+        if !self.facts.as_ref().is_some_and(|f| f.trashed) {
+            changed |= self.list_pass();
+            if self.chat_context_visible {
+                changed |= self.library_pass();
+                changed |= self.routines_pass();
+                changed |= self.artifacts_pass();
+            }
+        }
+        changed
     }
 
     pub(crate) fn thread_list(&mut self) -> &mut super::conversations::Conversations {

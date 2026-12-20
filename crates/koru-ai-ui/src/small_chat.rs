@@ -19,7 +19,10 @@ use winit::keyboard::{Key as Input, NamedKey};
 #[cfg(test)]
 mod tests;
 
-const HEIGHT: Metric = Metric::new("SMALL_CHAT_HEADER_MIN", 56.);
+pub const HEIGHT: Metric = Metric::new("Floating chat header", 46.);
+const PAGE_HEIGHT: Metric = Metric::new("SMALL_CHAT_HEADER_MIN", 56.);
+const SMALL_AVATAR: Metric = Metric::new("Floating chat avatar", 24.);
+const CHEVRON: Metric = Metric::new("Thread picker", 24.);
 const AVATAR: Metric = Metric::new("SMALL_CHAT_AVATAR", 36.);
 const BUTTON: Metric = Metric::new("SMALL_CHAT_BUTTON", 32.);
 const BODY: Key = Key::surface("small-chat", "body");
@@ -43,6 +46,7 @@ pub struct Header {
     pub title: String,
     pub bot: String,
     pub avatar: u8,
+    pub room_avatar: Option<koru_chats_ui::inbox::RoomAvatar>,
     pub status: String,
     pub ink: Ink,
 }
@@ -50,6 +54,9 @@ pub struct Header {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Back,
+    Pin,
+    Threads,
+    Context,
     Open,
     Float,
     Close,
@@ -60,6 +67,9 @@ impl Control {
     pub fn part(self) -> &'static str {
         match self {
             Self::Back => "back",
+            Self::Pin => "pin",
+            Self::Threads => "threads",
+            Self::Context => "context",
             Self::Open => "open",
             Self::Float => "float",
             Self::Close => "close",
@@ -70,8 +80,11 @@ impl Control {
         match self {
             Self::Back if rtl => icons::CARET_RIGHT,
             Self::Back => icons::CARET_LEFT,
+            Self::Pin => icons::PUSH_PIN,
+            Self::Threads => icons::CARET_DOWN,
+            Self::Context => icons::PANEL_RIGHT,
             Self::Open => icons::POP_OUT,
-            Self::Float => icons::WINDOW_RESTORE,
+            Self::Float => icons::PICTURE_IN_PICTURE,
             Self::Close => icons::WINDOW_CLOSE,
             Self::Output => icons::LINK,
         }
@@ -98,6 +111,10 @@ pub struct KoruSmallChat {
     focus: Option<Control>,
     hover: Option<Control>,
     request: Option<Control>,
+    thread_picker: bool,
+    list_header: Option<Metric>,
+    context_open: bool,
+    window_pin: Option<bool>,
 }
 
 impl KoruSmallChat {
@@ -112,9 +129,32 @@ impl KoruSmallChat {
             focus: None,
             hover: None,
             request: None,
+            thread_picker: false,
+            list_header: None,
+            context_open: false,
+            window_pin: None,
         }
     }
 
+    pub fn set_window_pin(&mut self, pinned: bool) {
+        self.window_pin = Some(pinned);
+    }
+
+    pub fn set_context_open(&mut self, open: bool) {
+        self.context_open = open;
+    }
+
+    pub fn enable_thread_picker(&mut self, enabled: bool) {
+        self.thread_picker = enabled;
+    }
+    /// Align the floating header with the adjacent list or avatar rail.
+    /// A single-column visit needs its own Back button.
+    pub fn set_list_header(&mut self, height: Option<Metric>) {
+        if self.list_header != height {
+            self.list_header = height;
+            self.invalidate();
+        }
+    }
     pub fn showing_card(&self) -> bool {
         self.card
     }
@@ -124,7 +164,7 @@ impl KoruSmallChat {
     pub fn title(&self) -> &str {
         &self.header.title
     }
-    /// Truncation only affects paint. Announce both lines in full.
+    /// Truncation only affects paint. Announce the title and status in full.
     pub fn identity(&self) -> Option<(Key, String, Rect)> {
         let key = Key::model(self.opening.as_u128(), "identity");
         let node = self.frame.as_ref()?.1.node(key)?;
@@ -174,14 +214,28 @@ impl KoruSmallChat {
         let h = &self.header;
         let rtl = lang.is_rtl();
         let mut actions = vec![];
+        let floating = self.window_pin.is_some();
+        let narrow = at.w < 352. && floating;
+        let pad = if narrow { Space::S1 } else { Space::S2 };
+        let gap = if narrow { Space::S0_5 } else { Space::S1 };
+        let avatar = if floating { SMALL_AVATAR } else { AVATAR };
+        let button_size = if narrow {
+            Metric::new("Narrow chat action", 24.)
+        } else {
+            BUTTON
+        };
         let mut button = |control: Control, word: Word| {
             let name = t(lang, word);
             let key = Key::model(self.opening.as_u128(), control.part());
             actions.push((control, key, name.to_owned()));
             row("Chat header button")
                 .id(key)
-                .w(BUTTON)
-                .h(BUTTON)
+                .w(if control == Control::Threads {
+                    CHEVRON
+                } else {
+                    button_size
+                })
+                .h(button_size)
                 .hit()
                 .focusable()
                 .action(Action::Focus)
@@ -189,29 +243,81 @@ impl KoruSmallChat {
                 .semantics(Role::Button)
                 .name_text(name)
         };
-        let mut parts = vec![
-            button(Control::Back, Word::Back),
-            row("Bot face").id(FACE).w(AVATAR).h(AVATAR),
-            col("Chat identity")
-                .id(Key::model(self.opening.as_u128(), "identity"))
-                .fill()
-                .clip()
-                .semantics(Role::Heading)
-                .name_text(format!("{} · {}", h.title, h.status))
-                .child(text(&h.title).role(roles::UI).truncate())
-                .child(text(&h.status).role(roles::META).ink(h.ink).truncate()),
-            button(
-                Control::Open,
-                match h.host {
-                    Host::Desktop { .. } => Word::SmallChatOpen,
-                    Host::Page { .. } => Word::AssignOpenTab,
+        let mut parts = vec![];
+        // An attached card still needs Back to return to its conversation.
+        if self.list_header.is_none() || self.card {
+            parts.push(button(Control::Back, Word::Back));
+        }
+        parts.push(row("Bot face").id(FACE).w(avatar).h(avatar));
+        let title_at = parts.len();
+        if self.thread_picker {
+            parts.push(button(Control::Threads, Word::BotThreads));
+            parts.push(button(Control::Context, Word::AiContextDetails));
+        }
+        if let Some(pinned) = self.window_pin {
+            parts.push(button(
+                Control::Pin,
+                if pinned {
+                    Word::FloatUnpinWindow
+                } else {
+                    Word::FloatKeepOnTop
                 },
-            ),
-        ];
+            ));
+        }
+        parts.push(button(
+            Control::Open,
+            match h.host {
+                Host::Desktop { .. } => Word::SmallChatOpen,
+                Host::Page { .. } => Word::AssignOpenTab,
+            },
+        ));
         if matches!(h.host, Host::Desktop { can_float: true }) {
             parts.push(button(Control::Float, Word::SmallChatFloat));
         }
         parts.push(button(Control::Close, Word::ViewerClose));
+        let identity = col("Chat identity")
+            .id(Key::model(self.opening.as_u128(), "identity"))
+            .pad_start(if floating { Space::S0_5 } else { Space::S0 })
+            .clip()
+            .semantics(Role::Heading)
+            .name_text(if h.status.is_empty() {
+                h.title.clone()
+            } else {
+                format!("{} · {}", h.title, h.status)
+            })
+            .child(text(&h.title).role(roles::UI).truncate());
+        let status = text(&h.status).role(roles::META).ink(h.ink).truncate();
+        if floating {
+            // Reserve the controls first. A short name hugs its chevron,
+            // and a long one elides before pushing any buttons off screen.
+            let profile = FrameCx::root().profile;
+            let picker = usize::from(self.thread_picker);
+            let fixed = 2. * pad.px(profile)
+                + avatar.value
+                + (actions.len() - picker) as f32 * button_size.value
+                + picker as f32 * CHEVRON.value
+                + (parts.len() + 1) as f32 * gap.px(profile);
+            let available = (at.w - fixed).max(0.);
+            let title_max = if h.status.is_empty() {
+                available
+            } else {
+                (available * 0.65).max(available.min(72.))
+            };
+            parts.insert(
+                title_at,
+                identity.max_w(Metric::new("Floating chat name", title_max)),
+            );
+            parts.insert(
+                title_at + 1 + picker,
+                if h.status.is_empty() {
+                    koru_draw::el::spacer()
+                } else {
+                    status.fill()
+                },
+            );
+        } else {
+            parts.insert(title_at, identity.fill().child(status));
+        }
         if rtl {
             parts.reverse();
         }
@@ -223,9 +329,13 @@ impl KoruSmallChat {
             .name_text(&h.title)
             .child(
                 row("Compact header")
-                    .pad_x(Space::S2)
-                    .gap(Space::S1)
-                    .min_h(HEIGHT)
+                    .pad_x(pad)
+                    .gap(gap)
+                    .min_h(if floating {
+                        self.list_header.unwrap_or(HEIGHT)
+                    } else {
+                        PAGE_HEIGHT
+                    })
                     .items_center()
                     .children(parts),
             )
@@ -301,6 +411,9 @@ impl KoruSmallChat {
         self.frame = Some((tree, frame));
     }
 
+    pub fn header_rect(&self) -> Option<Rect> {
+        self.frame.as_ref()?.1.rect_of("Compact header")
+    }
     pub fn body(&self) -> Option<Rect> {
         Some(self.frame.as_ref()?.1.node(BODY)?.rect)
     }
@@ -327,6 +440,10 @@ impl KoruSmallChat {
                 body(scene, root, r);
                 scene.pop_layer();
             } else if key == FACE {
+                if let Some(room) = &self.header.room_avatar {
+                    room.draw(scene, root, engine, r, &FrameCx::root());
+                    return;
+                }
                 Face::new(self.header.avatar, &self.header.bot).draw_in(
                     scene,
                     root,
@@ -345,7 +462,8 @@ impl KoruSmallChat {
                     b.control.glyph(lang.is_rtl()),
                     State {
                         hovered: self.hover == Some(b.control),
-                        active: false,
+                        active: (b.control == Control::Context && self.context_open)
+                            || (b.control == Control::Pin && self.window_pin == Some(true)),
                         disabled: false,
                     },
                     Metrics::INLINE,
@@ -356,6 +474,13 @@ impl KoruSmallChat {
         });
     }
     pub fn hit(&self, x: f32, y: f32) -> Option<&Button> {
+        if self.thread_picker
+            && self
+                .identity()
+                .is_some_and(|(_, _, rect)| rect.contains(x, y))
+        {
+            return self.buttons.iter().find(|b| b.control == Control::Threads);
+        }
         self.buttons.iter().find(|b| b.rect.contains(x, y))
     }
     /// Message layout and the composer stay on the live surface.

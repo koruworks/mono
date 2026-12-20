@@ -84,6 +84,7 @@ pub(crate) struct Snapshot {
     pub bots: Vec<Bot>,
     pub activity: BotActivityPage,
     pub rooms: Vec<koru_ai_core::bots::references::RoomThread>,
+    pub archived_rooms: Vec<koru_ai_core::bots::references::RoomThread>,
     /// Only published Bot replies advance these positions. A Room's own
     /// updated_at_ms may also advance on a rename or a person's message.
     pub room_replies: Vec<(koru_ai_core::ChatId, u64)>,

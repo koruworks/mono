@@ -68,8 +68,7 @@ impl FloatingWindow {
         )
     }
 
-    fn parse(key: &str) -> Option<Self> {
-        let suffix = key.strip_prefix("floating.")?;
+    fn parse(suffix: &str) -> Option<Self> {
         let Some((scope, id)) = suffix.split_once('.') else {
             return Some(Self::Workspace(WorkspaceId::parse(suffix)?));
         };
@@ -113,6 +112,11 @@ impl Settings {
             {
                 self.floating_places.insert(item, at);
             }
+            if let Some(size) = self.floating_sizes.remove(&old)
+                && (moved || !self.floating_sizes.contains_key(&item))
+            {
+                self.floating_sizes.insert(item, size);
+            }
         }
         if profile {
             self.floating_homes.insert(id, home);
@@ -130,6 +134,7 @@ impl Settings {
             self.floating_homes.remove(&id);
             if forget {
                 self.floating_places.remove(&item);
+                self.floating_sizes.remove(&item);
             }
         }
     }
@@ -199,28 +204,49 @@ impl Settings {
     }
 
     pub(super) fn read_floating_place(&mut self, key: &str, value: &str) {
-        if let Some(which) = FloatingWindow::parse(key)
-            && let Some((x, y)) = value.split_once(',')
-            && let (Ok(x), Ok(y)) = (x.parse(), y.parse())
-        {
+        let Some((kind, suffix)) = key.split_once('.') else {
+            return;
+        };
+        let Some(which) = FloatingWindow::parse(suffix) else {
+            return;
+        };
+        let Some((x, y)) = value.split_once(',') else {
+            return;
+        };
+        if kind == "floating_size" {
+            if let (Ok(w), Ok(h)) = (x.parse(), y.parse())
+                && super::usable_window_size(w, h, (1., 1.))
+            {
+                self.floating_sizes.insert(which, (w, h));
+            }
+        } else if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
             self.remember_floating(which, (x, y));
         }
     }
 
     pub(super) fn write_floating_places(&self, out: &mut String) {
         use std::fmt::Write;
-        for (&which, &(x, y)) in &self.floating_places {
-            let key = match which {
+        let key = |which| {
+            Some(match which {
                 // Support still belongs exclusively to the window row.
-                FloatingWindow::Support => continue,
+                FloatingWindow::Support => return None,
                 FloatingWindow::Workspace(ws) => ws.to_storage(),
                 FloatingWindow::Item { workspace, id } => {
                     let scope =
                         workspace.map_or_else(|| "profile".to_string(), |ws| ws.to_storage());
                     format!("{scope}.{id}")
                 }
-            };
-            let _ = writeln!(out, "floating.{key}={x},{y}");
+            })
+        };
+        for (&which, &(x, y)) in &self.floating_places {
+            if let Some(key) = key(which) {
+                let _ = writeln!(out, "floating.{key}={x},{y}");
+            }
+        }
+        for (&which, &(w, h)) in &self.floating_sizes {
+            if let Some(key) = key(which) {
+                let _ = writeln!(out, "floating_size.{key}={w},{h}");
+            }
         }
     }
 }

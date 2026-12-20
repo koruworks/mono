@@ -16,6 +16,115 @@ use winit::{
 };
 
 impl QueueView {
+    pub(crate) fn can_compose_reply(&self) -> bool {
+        self.floating
+            && self.menu.is_none()
+            && self.seek.is_none()
+            && self.pending.is_none()
+            && self.problem.is_none()
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|c| !c.settled && matches!(c.id(), CardId::Result(_)))
+            && self.inputs.len() == 1
+    }
+
+    pub(crate) fn take_reply_picker(&mut self) -> Option<koru_ai_ui::ComputerPickerKind> {
+        let kind = self.path_request.take()?;
+        if !self.can_compose_reply() {
+            return None;
+        }
+        self.path_opening = Some(self.opening);
+        Some(kind)
+    }
+
+    // A native file dialog may outlive a particular result. Only insert a
+    // visible reference in the originating draft. No file is uploaded.
+    pub(crate) fn insert_reply_path(&mut self, path: &std::path::Path) -> bool {
+        if self.path_opening.take() != Some(self.opening)
+            || !path.is_absolute()
+            || !self.can_compose_reply()
+            || self.recording.is_some()
+        {
+            return false;
+        }
+        let Some(path) = path.to_str().filter(|s| !s.contains(['\n', '\r'])) else {
+            return false;
+        };
+        let mut input = self.inputs[0].borrow_mut();
+        if !input.begin_composition(&mut self.engine) {
+            return false;
+        }
+        input.commit_composition(&mut self.engine, &format!("\"{path}\" "));
+        drop(input);
+        self.input_changed(0);
+        true
+    }
+
+    pub(crate) fn take_reply_voice(&mut self) -> bool {
+        std::mem::take(&mut self.wants_voice) && self.can_compose_reply()
+    }
+
+    pub(crate) fn recording_reply(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    pub(crate) fn reply_mic_hit(&self, x: f32, y: f32) -> bool {
+        self.recording.is_some() && self.hit(x, y) == Some(Action::Dictate)
+    }
+
+    pub(super) fn end_composition(&mut self) {
+        self.wants_voice = false;
+        if self.recording.take().is_some()
+            && let Some(field) = self.inputs.first()
+        {
+            field.borrow_mut().cancel_composition(&mut self.engine);
+        }
+    }
+
+    pub(crate) fn dictate_reply(&mut self, action: &koru_dictation::DictationAction) -> bool {
+        use koru_dictation::DictationAction::*;
+        let generation = action.generation();
+        if matches!(action, Begin { .. }) {
+            if self.recording.is_some()
+                || !self.can_compose_reply()
+                || !self.inputs[0]
+                    .borrow_mut()
+                    .begin_composition(&mut self.engine)
+            {
+                return false;
+            }
+            self.focus = Some(Action::Input(0));
+            self.recording = self.id().map(|id| (generation, id));
+            return true;
+        }
+        let Some((active, card)) = self.recording else {
+            return false;
+        };
+        if active != generation {
+            return false;
+        }
+        if self.id() != Some(card) || self.inputs.is_empty() {
+            self.recording = None;
+            return false;
+        }
+        match action {
+            Update { text, .. } => self.inputs[0]
+                .borrow_mut()
+                .update_composition(&mut self.engine, text.as_str()),
+            Commit { text, .. } => {
+                self.recording = None;
+                self.inputs[0]
+                    .borrow_mut()
+                    .commit_composition(&mut self.engine, text.as_str());
+                self.input_changed(0);
+            }
+            Cancel { .. } => self.end_composition(),
+            Begin { .. } => unreachable!(),
+        }
+        true
+    }
+
     pub(super) fn key_for(&self, action: Action) -> Id {
         let mut r = Revision::new();
         r.uuid(self.owner)
@@ -172,6 +281,10 @@ impl QueueView {
         (tree, f)
     }
     pub(super) fn paint(&mut self, scene: &mut Scene, root: Affine, l: Lang) {
+        if let (Some(tree), Some(frame)) = (&self.card_tree, &self.advancing_frame) {
+            frame.paint(tree, scene, root, &mut self.engine);
+            return;
+        }
         let (mut tree, mut f) = self.layout(l);
         // A returned history row, or the day reached with a month key,
         // may be outside a short viewport. Reveal once after navigation.
@@ -203,11 +316,220 @@ impl QueueView {
                 (tree, f) = self.layout(l);
             }
         }
+        f.paint(&tree, scene, root, &mut self.engine);
+        if let Some(menu) = self.menu {
+            let anchor = match menu {
+                Menu::Context => Some(Action::AddContext),
+                Menu::Row(id) => Some(Action::More(id)),
+                Menu::Importance => Some(Action::Importance),
+                Menu::RunDetails => Some(Action::RunDetails),
+                Menu::Bot(bot) => Some(Action::Menu(bot)),
+                Menu::Chips => Some(Action::Overflow),
+                Menu::Confirm(_) => None,
+            }
+            .and_then(|a| f.node(self.key_for(a)))
+            .map(|n| n.rect);
+            f = self.paint_menu(scene, root, l, menu, anchor);
+        }
         if let Some((_, offset)) = f.node(LIST).and_then(|n| n.scroll) {
             self.scroll = offset;
         }
-        f.paint(&tree, scene, root, &mut self.engine);
+        self.card_tree = (self.current.is_some() && self.menu.is_none() && self.problem.is_none())
+            .then(|| Box::new(tree));
         self.frame = Some(f);
+    }
+
+    fn paint_clear_prompt(
+        &mut self,
+        scene: &mut Scene,
+        root: Affine,
+        l: Lang,
+        clear: Clear,
+    ) -> Frame {
+        use koru_draw::el::{Length, Role, row};
+        use koru_draw::theme::Space;
+        use koru_i18n::fill;
+        use koru_ui::{
+            button::ActionStyle,
+            prompt::{KoruPrompt, KoruPromptAction},
+        };
+
+        let count = number(l, clear.count);
+        let (title, confirm) = if clear.pause.is_some() {
+            (
+                Key::BotsReviewClearAndPause,
+                t(l, Key::QueueClearPause).to_owned(),
+            )
+        } else {
+            (
+                Key::QueueClearTitle,
+                fill(t(l, Key::BotsReviewClearConfirm), &[&count]),
+            )
+        };
+        let routine = self.frozen.as_ref().and_then(|(_, shares, _)| {
+            shares
+                .iter()
+                .find(|r| Some(r.share.routine) == clear.routine && r.bot == clear.bot)
+        });
+        let description = if let Some(r) = routine.filter(|_| clear.count > 1) {
+            fill(t(l, Key::QueueConfirmRoutine), &[&count, &r.share.name])
+        } else {
+            fill(t(l, Key::QueueConfirm), &[&count])
+        };
+        let prompt = KoruPrompt::new(
+            t(l, title).into(),
+            vec![description.clone()],
+            vec![
+                KoruPromptAction {
+                    action: Action::Confirm,
+                    label: confirm,
+                    style: ActionStyle::Destructive,
+                },
+                KoruPromptAction {
+                    action: Action::Cancel,
+                    label: t(l, Key::BotsDialogCancel).into(),
+                    style: ActionStyle::Secondary,
+                },
+            ],
+        );
+        let panel = prompt.panel(&mut self.engine, self.viewport);
+        koru_ui::modal::draw(scene, root, self.viewport, |scene| {
+            prompt.draw(
+                scene,
+                root,
+                &mut self.engine,
+                panel,
+                self.hot.as_ref(),
+                self.focus.as_ref(),
+            );
+        });
+
+        // The prompt owns all visual geometry. Publish just its measured
+        // targets to the queue's keyboard, pointer and accessibility handlers.
+        let rects = prompt.action_rects(&mut self.engine, panel);
+        let mut targets = row("Clear prompt")
+            .id(LIST)
+            .semantics(Role::Group)
+            .name_text(format!("{} {description}", prompt.title))
+            .pad_top(Space::Px(rects[0].y - panel.y))
+            .pad_start(Space::Px(rects[1].x - panel.x))
+            .gap(Space::Px(rects[0].x - rects[1].x - rects[1].w));
+        self.controls.clear();
+        for (button, rect) in prompt.actions.iter().zip(rects).rev() {
+            let key = self.key_for(button.action);
+            self.controls.push((key, button.action));
+            targets = targets.child(
+                row("Prompt answer")
+                    .id(key)
+                    .w(Length::Runtime(rect.w, "prompt action width"))
+                    .h(Length::Runtime(rect.h, "prompt action height"))
+                    .hit()
+                    .focusable()
+                    .semantics(Role::Button)
+                    .action(koru_draw::el::Action::Click)
+                    .action(koru_draw::el::Action::Focus)
+                    .name_text(button.label.clone()),
+            );
+        }
+        targets.layout(&mut self.engine, &mut self.cache, panel, FrameCx::root())
+    }
+
+    fn paint_menu(
+        &mut self,
+        scene: &mut Scene,
+        root: Affine,
+        l: Lang,
+        menu: Menu,
+        anchor: Option<Rect>,
+    ) -> Frame {
+        if let Menu::Confirm(clear) = menu {
+            return self.paint_clear_prompt(scene, root, l, clear);
+        }
+        let (vw, vh) = self.viewport;
+        let inset = 8_f32.min(vw * 0.1).min(vh * 0.1);
+        let width = (vw - 2. * inset).min(match menu {
+            Menu::Importance | Menu::Context => 184.,
+            Menu::Row(_) => 218.,
+            Menu::Bot(_) => 248.,
+            _ => 256.,
+        });
+        let (tree, controls) = self.popup_elements(l, menu, width);
+        self.controls = controls;
+        let cx = FrameCx::root().with_interaction(Interaction {
+            hot: self.hot.map(|a| self.key_for(a)),
+            pressed: None,
+            focused: self.focus.map(|a| self.key_for(a)),
+        });
+        let limit = vh - 2. * inset;
+        let size = tree.layout(
+            &mut self.engine,
+            &mut self.cache,
+            Rect::new(0., 0., width, limit),
+            cx,
+        );
+        let height = size
+            .rect_of("Waiting actions")
+            .map_or(limit, |r| (r.h + 12.).min(limit));
+        let (x, y) = if let Some((x, y)) = self.menu_pointer {
+            let left = x - width - 4.;
+            let right = x + 4.;
+            let flip = if l.is_rtl() {
+                left >= inset
+            } else {
+                right + width > vw - inset
+            };
+            let above = y - height - 4.;
+            let below = y + 4.;
+            (
+                if flip { left } else { right },
+                if below + height > vh - inset && above >= inset {
+                    above
+                } else {
+                    below
+                },
+            )
+        } else if let Some(a) = anchor {
+            let below = a.y + a.h + 4.;
+            let above = a.y - height - 4.;
+            let y = if below + height <= vh - inset || above < inset {
+                below
+            } else {
+                above
+            };
+            let leading = matches!(
+                menu,
+                Menu::Importance | Menu::Bot(_) | Menu::Context | Menu::RunDetails
+            );
+            (
+                if leading != l.is_rtl() {
+                    a.x
+                } else {
+                    a.x + a.w - width
+                },
+                y,
+            )
+        } else {
+            ((vw - width) * 0.5, (vh - height) * 0.5)
+        };
+        let x = x.max(inset).min(vw - inset - width);
+        let y = y.max(inset).min(vh - inset - height);
+        let frame = tree.layout(
+            &mut self.engine,
+            &mut self.cache,
+            Rect::new(x, y, width, height),
+            cx,
+        );
+        let _panel = koru_draw::scene::floating_panel_scope(
+            scene,
+            root,
+            x,
+            y,
+            width,
+            height,
+            &koru_draw::scene::Panel::popover(10.),
+        );
+        frame.paint(&tree, scene, root, &mut self.engine);
+        frame
     }
 }
 
@@ -318,7 +640,14 @@ impl View for QueueView {
         changed
     }
     fn context_menu(&mut self, _: &mut WorkspaceDoc, x: f32, y: f32) -> bool {
-        self.hit(x, y).is_some_and(|a| self.menu_on(a))
+        if self.menu.is_some() {
+            return self.activate(Action::Cancel);
+        }
+        let opened = self.hit(x, y).is_some_and(|a| self.menu_on(a));
+        if opened && self.menu.is_some() {
+            self.menu_pointer = Some((x, y));
+        }
+        opened
     }
     fn mouse_down(&mut self, _: &mut WorkspaceDoc, x: f32, y: f32, _: bool) -> bool {
         if let Some(g) = self.frame.as_ref().and_then(|f| f.scrollbar(LIST))
@@ -328,6 +657,17 @@ impl View for QueueView {
             return true;
         }
         let Some(a) = self.hit(x, y) else {
+            if self.menu.is_some() {
+                if self
+                    .frame
+                    .as_ref()
+                    .and_then(|f| f.node(LIST))
+                    .is_some_and(|n| n.rect.contains(x, y))
+                {
+                    return true;
+                }
+                return self.activate(Action::Cancel);
+            }
             return false;
         };
         self.focus = Some(a);
@@ -396,6 +736,10 @@ impl View for QueueView {
         }
     }
     fn set_viewport(&mut self, w: f32, h: f32) {
+        if self.viewport != (w, h) {
+            self.card_tree = None;
+            self.advancing_frame = None;
+        }
         self.viewport = (w, h);
     }
     fn adopt(&mut self, _: &WorkspaceDoc) {}
@@ -403,7 +747,9 @@ impl View for QueueView {
         self.invalidate_read();
     }
     fn invalidate(&mut self) {
+        self.card_tree = None;
         self.cache.clear();
+        self.review_body = RefCell::default();
         self.reset_controls();
     }
     fn maintenance_deadline(&self) -> Option<Instant> {

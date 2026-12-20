@@ -150,7 +150,7 @@ fn main_chat_keeps_two_published_occurrences_when_a_third_is_running() {
     let shared_document = Uuid::new_v4();
     let stamp = (Uuid::new_v4(), 7);
     let cards = vec![second.clone(), first.clone()];
-    let references = timeline::read(&cards, None, stamp, |targets| {
+    let references = timeline::read(&cards, None, Some(stamp), |targets| {
         assert_eq!(targets.len(), 2);
         let mut items = Vec::new();
         for (i, card) in [first.clone(), second.clone()].iter().enumerate() {
@@ -204,15 +204,18 @@ fn main_chat_keeps_two_published_occurrences_when_a_third_is_running() {
         references,
         ..Default::default()
     });
-    let unchanged = timeline::read(&cards, state.navigation.reference_stamp(), stamp, |_| {
-        panic!("unchanged revision")
-    });
+    let unchanged = timeline::read(
+        &cards,
+        state.navigation.reference_stamp(),
+        Some(stamp),
+        |_| panic!("unchanged revision"),
+    );
     assert!(!state.navigation.ingest(Page {
         items: cards.clone(),
         references: unchanged,
         ..Default::default()
     }));
-    let restarted = timeline::read(&cards, Some(stamp), (Uuid::new_v4(), 7), |_| {
+    let restarted = timeline::read(&cards, Some(stamp), Some((Uuid::new_v4(), 7)), |_| {
         Some(Vec::new())
     });
     assert!(!restarted.unchanged);

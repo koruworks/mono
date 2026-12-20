@@ -100,6 +100,37 @@ impl QueueView {
 }
 
 #[test]
+fn empty_queue_centers_the_success_mark_title_and_both_actions() {
+    let _theme = crate::tests::lock_theme();
+    let mut v = view(0);
+    progress(&mut v, 1, 0);
+    Arc::get_mut(v.snapshot.as_mut().unwrap())
+        .unwrap()
+        .features
+        .history = true;
+    for lang in Lang::ALL {
+        for (width, height) in [(318., 380.), (1000., 720.)] {
+            v.set_viewport(width, height);
+            render(&mut v, lang);
+            let frame = v.frame.as_ref().unwrap();
+            let mark = frame.rect_of("Caught up").unwrap();
+            let title = frame.rect_of("Empty queue title").unwrap();
+            assert!((mark.centre().0 - width / 2.).abs() <= 1., "{mark:?}");
+            assert!((title.centre().0 - width / 2.).abs() <= 1., "{title:?}");
+            let back = frame.node(v.key_for(Action::Return)).unwrap().rect;
+            let history = frame.node(v.key_for(Action::ViewHistory)).unwrap().rect;
+            assert!(mark.y < title.y && title.y < back.y);
+            if width > 600. {
+                let left = back.x.min(history.x);
+                let right = (back.x + back.w).max(history.x + history.w);
+                assert!((left + right - width).abs() <= 2., "{back:?} {history:?}");
+                assert!((title.centre().1 - height / 2.).abs() < 80.);
+            }
+        }
+    }
+}
+
+#[test]
 fn no_threads_capability_keeps_only_the_queue_then_tabs_stand_even_at_zero() {
     let _theme = crate::tests::lock_theme();
     let mut v = view(0);

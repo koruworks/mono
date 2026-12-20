@@ -135,6 +135,19 @@ impl MainView {
             return false;
         };
         if view.take_chat_context() {
+            let chat = view.chat_id();
+            let at = to_window(view.thread_anchor());
+            let picks = self.explore.bots_mut().thread_picker(bot, chat);
+            if !picks.is_empty() {
+                let mut items: Vec<_> = picks.into_iter().map(MenuAction::ThreadPick).collect();
+                items.push(MenuAction::ThreadDetails);
+                return self.open_subject_menu_hung(
+                    MenuSubject::BotChat { bot, tab, chat },
+                    items,
+                    at,
+                    super::MenuAnchor::Cursor,
+                );
+            }
             return self.toggle_chat_context();
         }
         if let Some((chat, at)) = view.take_chat_menu() {

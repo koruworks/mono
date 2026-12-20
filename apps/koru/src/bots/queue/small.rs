@@ -89,6 +89,7 @@ impl CardSample {
         queue.select(Opened {
             card: Card { address, item },
             text: String::new(),
+            run: None,
             settled: false,
         });
         Self(queue)
@@ -167,6 +168,9 @@ impl SmallChatView {
         // Owned conversations keep their home. The task of a global Bot
         // starts in the workspace of this visit, as it does in AiChatView.
         chat.set_context_workspace(Some(scope.workspace));
+        chat.set_reduced_motion(
+            koru_workspace_host::environment::reduced_motion().unwrap_or(false),
+        );
         Self {
             shell: KoruSmallChat::new(header),
             chat,
@@ -181,6 +185,58 @@ impl SmallChatView {
     pub(crate) fn into_chat(mut self) -> Box<ChatSurface> {
         self.chat.set_host_keyboard(false);
         self.chat
+    }
+    pub(crate) fn enable_thread_picker(&mut self, enabled: bool) {
+        self.shell.enable_thread_picker(enabled);
+    }
+    pub(crate) fn set_window_pin(&mut self, pinned: bool) {
+        self.shell.set_window_pin(pinned);
+    }
+    pub(crate) fn set_list_header(&mut self, height: Option<koru_draw::theme::Metric>) {
+        self.shell.set_list_header(height);
+    }
+    pub(crate) fn set_context_open(&mut self, open: bool) {
+        self.shell.set_context_open(open);
+    }
+    pub(crate) fn header_tooltip(
+        &self,
+        x: f32,
+        y: f32,
+        body: Rect,
+    ) -> Option<koru_ui::TooltipContent> {
+        let button =
+            self.shell.controls().iter().find(|b| {
+                b.control != Control::Output && b.rect.contains(x - body.x, y - body.y)
+            })?;
+        let mut rect = button.rect;
+        rect.x += body.x;
+        rect.y += body.y;
+        let tip =
+            koru_ui::TooltipContent::new(instance(button), rect, button.name.clone()).wrapped();
+        Some(if button.control == Control::Context {
+            tip.with_optional_shortcut(koru_keys::show_hint(
+                koru_keys::ShortcutId::ToggleContext,
+                koru_keys::Section::Tooltip,
+            ))
+        } else {
+            tip
+        })
+    }
+    pub(crate) fn draggable_header(&self, x: f32, y: f32) -> bool {
+        self.visible
+            && self.shell.header_rect().is_some_and(|r| r.contains(x, y))
+            && !self.shell.controls().iter().any(|b| b.rect.contains(x, y))
+    }
+    pub(crate) fn click_header(&mut self, x: f32, y: f32) -> bool {
+        let Some(button) = self.shell.hit(x, y) else {
+            return false;
+        };
+        self.header(button.key, true)
+    }
+    pub(crate) fn thread_anchor(&self) -> (f32, f32) {
+        self.shell
+            .identity()
+            .map_or((0., 0.), |(_, _, r)| (r.x, r.y + r.h))
     }
     pub(crate) fn update(&mut self, header: Header, pill: Option<QueuePill>) {
         self.shell.update(header);
@@ -285,6 +341,13 @@ impl SmallChatView {
         if self.shell.showing_card() {
             self.enter(false);
         }
+    }
+    pub(crate) fn resume_card(&mut self) -> bool {
+        if !self.visible || self.shell.showing_card() {
+            return false;
+        }
+        self.enter(true);
+        true
     }
     pub(crate) fn focus_composer(&mut self) {
         self.shell.release_keyboard();

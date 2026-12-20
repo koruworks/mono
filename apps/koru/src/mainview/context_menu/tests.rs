@@ -9,6 +9,36 @@ use koru_draw::theme;
 use koru_ui::menu::{MAX_W, MIN_W, PAD, ROW_PAD_X, measure_width};
 
 #[test]
+fn chat_menus_use_one_bubble_icon_and_distinguish_search_and_pop_out() {
+    use koru_draw::icons;
+    use koru_i18n::Key;
+    for word in [
+        Key::FloatChatOpen,
+        Key::FloatChatOn,
+        Key::FloatChatFocus,
+        Key::SmallChatFloat,
+    ] {
+        assert_eq!(
+            MenuAction::FloatChat(word).icon(),
+            Some(icons::PICTURE_IN_PICTURE)
+        );
+    }
+    assert_eq!(
+        MenuAction::ChatList(Key::InboxSearch).icon(),
+        Some(icons::SEARCH)
+    );
+    assert_eq!(MenuAction::ChatsWindow.icon(), Some(icons::POP_OUT));
+    assert_eq!(MenuAction::BotNewConversation.icon(), Some(icons::PLUS));
+    for item in [
+        MenuAction::BotNewConversation,
+        MenuAction::BotSettings,
+        MenuAction::BotMetrics,
+    ] {
+        assert!(koru_ui::MenuItem::padded_action(&item));
+    }
+}
+
+#[test]
 fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
     use MenuAction::*;
     use koru_i18n::Key;

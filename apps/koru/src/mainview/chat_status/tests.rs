@@ -234,6 +234,7 @@ fn bubble_tracks_a_first_room_reply_and_a_side_reply_without_a_second_watch() {
     let side = ChatId::new();
     let mut snapshot = crate::bots_hub::Snapshot {
         progress: None,
+        archived_rooms: vec![],
         room_replies: vec![(room, 4)],
         rooms: vec![],
         features: Default::default(),
@@ -252,8 +253,22 @@ fn bubble_tracks_a_first_room_reply_and_a_side_reply_without_a_second_watch() {
     snapshot.room_replies[0].1 += 1;
     observe_bubble(&snapshot, None);
     assert!(bubble_unread(&snapshot, None));
+    use crate::bots_hub::Groups;
+    let floated = Groups::One(Some(room.as_uuid()));
+    assert!(bubble_unread_for(&snapshot, None, &floated));
+    assert!(!bubble_unread_for(
+        &snapshot,
+        None,
+        &Groups::SharedExcept(vec![room.as_uuid()])
+    ));
+    assert!(!bubble_unread_for(
+        &snapshot,
+        None,
+        &Groups::One(Some(side.as_uuid()))
+    ));
     let revision = read_revision();
     assert!(see_reply(room, 5));
+    assert!(!bubble_unread_for(&snapshot, None, &floated));
     assert_ne!(read_revision(), revision);
     assert!(!bubble_unread(&snapshot, None));
     let arrival = Some((side, 8));

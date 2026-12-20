@@ -31,6 +31,9 @@ impl MainView {
     }
     pub(super) fn page_visible(&self) -> bool {
         self.page_owner_current()
+            // A room picked in Chats resolves into a tab. Don't flash the
+            // page panel while the workspace checks who can still reply.
+            && !self.assignment_slot.current.as_ref().is_some_and(|p| p.workspace_owned && p.job.is_some())
             && (self.assignment_slot.open() || self.assignment_slot.page.bubble.is_some())
     }
     pub(super) fn page_chat_focused(&self) -> bool {

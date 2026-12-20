@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The transient All threads tab. Only the hub watches for changes. A read
+//! The transient Inbox tab. Only the hub watches for changes. A read
 //! carries the scope, boot, revision and navigation epoch. A write instead
 //! belongs to an exact card opening and may outlive it.
 mod actions;
@@ -47,6 +47,7 @@ fn number(l: Lang, n: u64) -> String {
 struct Opened {
     card: Card<routine::ReviewItem>,
     text: String,
+    run: Option<Arc<koru_ai_core::bots::routines::RoutineRunReport>>,
     settled: bool,
 }
 
@@ -176,6 +177,39 @@ struct Seek {
     start: Option<CardId>,
 }
 
+/// Only navigation survives a floating window close. The next window
+/// reads the card again, without restoring a draft, menu or pending action.
+pub(crate) struct Bookmark {
+    root: Option<Uuid>,
+    filter: Option<Filter>,
+    seek: Option<Seek>,
+    seen: HashSet<CardId>,
+    previous_cards: Vec<CardId>,
+    entrance: Option<(Action, Option<Filter>, usize, f32)>,
+}
+
+impl Bookmark {
+    pub(crate) fn open(&self) -> Open {
+        Open {
+            bot: self.root,
+            filter: self.filter,
+            ..Default::default()
+        }
+    }
+}
+
+// A navigation destination only. Never replay a decision, clear, or other
+// action from an old card. A requested card is read again against the Inbox.
+#[derive(Clone, Copy)]
+pub(crate) enum InboxPlace {
+    Directory(threads::Tab),
+    History,
+    Calendar,
+    Entry(CardId),
+    Filter(Filter),
+    Card(Option<Filter>, Option<CardId>),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Clear {
     pub bot: Uuid,
@@ -240,17 +274,29 @@ enum Action {
     History(history::Move),
     Importance,
     SetImportance(Level),
+    RunDetails,
+    SetEnabled {
+        routine: Uuid,
+        revision: u32,
+        enabled: bool,
+    },
     Filter(Option<Filter>),
     Overflow,
     Start,
     View(CardId),
     Draft(CardId),
     Back,
+    PreviousCard,
+    NextCard,
     Next,
     Input(usize),
     Option(usize, usize),
     Decide(usize),
     Reply,
+    AddContext,
+    InsertPath(koru_ai_ui::ComputerPickerKind),
+    Dictate,
+    CopyResult,
     Save,
     Done,
     Run,
@@ -277,7 +323,9 @@ enum Action {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
+    Context,
     Importance,
+    RunDetails,
     Chips,
     Bot(Uuid),
     Row(CardId),
@@ -290,6 +338,12 @@ pub(crate) struct QueueView {
     owner: Uuid,
     zone: koru_time_zone::SystemZone,
     frozen: Option<(u64, Vec<RoutineCount>, Option<Clear>)>,
+    menu_pointer: Option<(f32, f32)>,
+    pub(crate) floating: bool,
+    path_request: Option<koru_ai_ui::ComputerPickerKind>,
+    path_opening: Option<u64>,
+    wants_voice: bool,
+    recording: Option<(u64, CardId)>,
     transition: Option<(String, u64)>,
     scope: Scope,
     sessions: Sessions,
@@ -314,6 +368,7 @@ pub(crate) struct QueueView {
     catalog: Vec<RoutineCount>,
     current: Option<Opened>,
     seen: HashSet<CardId>,
+    previous_cards: Vec<CardId>,
     seek: Option<Seek>,
     // A page question must never advance into an unrelated thread.
     attached: Option<(Uuid, CardId)>,
@@ -326,10 +381,15 @@ pub(crate) struct QueueView {
     // All geometry, hit testing and accessibility come from one frame.
     engine: TextEngine,
     cache: TextCache,
+    review_body: RefCell<koru_ai_ui::ReviewBody>,
     viewport: (f32, f32),
     scroll: f32,
     drag: Option<f32>,
     frame: Option<Frame>,
+    // Keep at most one painted card. While advancing, its controls are
+    // retired immediately but its pixels remain until the next read lands.
+    card_tree: Option<Box<koru_draw::el::El>>,
+    advancing_frame: Option<Frame>,
     controls: Vec<(Id, Action)>,
     focus: Option<Action>,
     hot: Option<Action>,
@@ -363,6 +423,12 @@ impl QueueView {
             owner: Uuid::new_v4(),
             zone,
             frozen: None,
+            menu_pointer: None,
+            floating: false,
+            path_request: None,
+            path_opening: None,
+            wants_voice: false,
+            recording: None,
             transition: None,
             scope,
             session,
@@ -387,6 +453,7 @@ impl QueueView {
             catalog: vec![],
             current: None,
             seen: HashSet::new(),
+            previous_cards: vec![],
             seek: open.direct.then_some(Seek { start: None }),
             attached: None,
             ended: false,
@@ -400,12 +467,15 @@ impl QueueView {
             deadline: None,
             engine: TextEngine::new(),
             cache: TextCache::default(),
+            review_body: RefCell::default(),
             viewport: (0., 0.),
             scroll: 0.,
             drag: None,
             frame: None,
+            card_tree: None,
+            advancing_frame: None,
             controls: vec![],
-            focus: None,
+            focus: open.clear.map(|_| Action::Cancel),
             hot: None,
             inputs: vec![],
             revision: 1,
@@ -417,6 +487,7 @@ impl QueueView {
     }
 
     pub(crate) fn open(&mut self, scope: Scope, open: Open) {
+        let floating = self.floating;
         let viewport = self.viewport;
         let epoch = self.epoch + 1;
         let opening = self.opening + 1;
@@ -427,6 +498,7 @@ impl QueueView {
         let pending = self.pending.take();
         let reading = self.reading;
         *self = Self::new(scope, self.sessions.clone(), open);
+        self.floating = floating;
         self.viewport = viewport;
         self.worker = worker;
         self.pending = pending;
@@ -434,6 +506,32 @@ impl QueueView {
         self.epoch = epoch;
         self.opening = opening;
         self.revision = revision;
+    }
+
+    pub(crate) fn bookmark(&self) -> Bookmark {
+        let seek = self
+            .seek
+            .or_else(|| self.id().map(|id| Seek { start: Some(id) }));
+        let mut seen = self.seen.clone();
+        // select() marks even the card currently on screen as seen.
+        if let Some(id) = seek.and_then(|s| s.start) {
+            seen.remove(&id);
+        }
+        Bookmark {
+            root: self.root,
+            filter: self.filter,
+            seek,
+            seen,
+            previous_cards: self.previous_cards.clone(),
+            entrance: self.entrance,
+        }
+    }
+
+    pub(crate) fn restore_bookmark(&mut self, bookmark: Bookmark) {
+        self.seek = bookmark.seek;
+        self.seen = bookmark.seen;
+        self.previous_cards = bookmark.previous_cards;
+        self.entrance = bookmark.entrance;
     }
 
     fn attach(&mut self, thread: Uuid, id: CardId) {
@@ -455,6 +553,9 @@ impl QueueView {
         }
         self.visible = visible && scope.is_some();
         if !self.visible {
+            self.end_composition();
+            self.path_opening = None;
+            self.path_request = None;
             self.listener = None;
             self.deadline = None;
             if scope.is_none() {
@@ -481,7 +582,24 @@ impl QueueView {
 
     fn reset_controls(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-        self.frame = None;
+        let advancing = (self.current.is_some() || self.transition.is_some())
+            && self.problem.is_none()
+            && self.notice.is_none()
+            && self.menu.is_none()
+            && (self.seek.is_some()
+                || self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.card.is_some() && p.opening == self.opening));
+        if advancing && self.card_tree.is_some() {
+            if self.frame.is_some() {
+                self.advancing_frame = self.frame.take();
+            }
+        } else {
+            self.frame = None;
+            self.card_tree = None;
+            self.advancing_frame = None;
+        }
         self.controls.clear();
         self.hot = None;
     }
@@ -668,7 +786,9 @@ impl QueueView {
         }
         let busy = self.reading || self.pending.is_some() || self.copying.is_some();
         self.deadline = Some(
-            now + Duration::from_millis(if busy || self.snapshot.is_none() {
+            now + Duration::from_millis(if self.advancing_frame.is_some() && busy {
+                16
+            } else if busy || self.snapshot.is_none() {
                 45
             } else {
                 500
@@ -716,16 +836,16 @@ impl QueueView {
                 }
             }
             Reply::Receipt(scope, pending, result) => self.receipt(scope, pending, result),
-            Reply::Copied(scope, id, success) => {
+            Reply::Copied(scope, draft_id, success) => {
                 self.copying = None;
-                if success {
+                if success && let Some(id) = draft_id {
                     let session = self.sessions.get(scope);
                     session.borrow_mut().drafts.remove(&id);
                     session.borrow_mut().retries.remove(&Some(id));
                     if scope == self.scope && self.id() == Some(id) {
                         self.back();
                     }
-                } else if scope == self.scope {
+                } else if !success && scope == self.scope {
                     self.notice = Some(Key::BotsUnavailable);
                 }
             }
@@ -824,6 +944,7 @@ impl QueueView {
             self.scroll = 0.;
             self.first = 0;
             if let Some(filter) = self.filter.take() {
+                self.previous_cards.clear();
                 // The selected chip ran out. Continue through the entry set
                 // once, from the top, skipping every id already seen.
                 let name = self
@@ -865,6 +986,7 @@ impl QueueView {
     }
 
     fn settled(&mut self, id: CardId) {
+        self.previous_cards.retain(|&card| card != id);
         if let Some(current) = self.current.as_mut().filter(|c| c.id() == id) {
             current.settled = true;
         }

@@ -534,11 +534,9 @@ pub(crate) fn bubble_unread_for(
 ) -> bool {
     with(|book| {
         arrival.is_some_and(|(thread, position)| book.replies.unread(thread, position))
-            || (groups.includes(None)
-                && snapshot
-                    .room_replies
-                    .iter()
-                    .any(|&(id, position)| book.replies.unread(id, position)))
+            || snapshot.room_replies.iter().any(|&(id, position)| {
+                groups.includes(Some(id.as_uuid())) && book.replies.unread(id, position)
+            })
             || snapshot
                 .bots
                 .iter()

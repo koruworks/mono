@@ -140,6 +140,196 @@ fn document_card(title: &str, sequence: u64) -> wire::Card {
 }
 
 #[test]
+fn opening_a_paged_routine_history_never_paints_an_empty_chat() {
+    let (mut view, _, _) = surface();
+    view.set_viewport(Rect::new(0., 56., 400., 556.));
+    let bot = BotId::mint();
+    let routine = Uuid::new_v4();
+    let thread = ChatId::new();
+    let page = |sequence, after, next| {
+        let (card, summary) =
+            routine_card(bot, "Claudio", routine, "Random question", sequence, thread);
+        let mut page = Page {
+            after,
+            next,
+            ..Default::default()
+        };
+        page.references.items.insert(card.id, summary);
+        page.items.push(card);
+        page
+    };
+    let cursor = Some(Uuid::new_v4());
+    view.managed.as_mut().unwrap().navigation = State::new(page(1, None, cursor));
+    view.messages_dirty = true;
+    view.draw_with_caret_phase(&mut Scene::new(), Affine::IDENTITY, false);
+    assert_eq!(view.transcript_is_empty(), None);
+    assert!(view.loading_conversation());
+    assert_eq!(view.composer_hit_rect.h, 0.);
+    assert!(
+        view.managed
+            .as_mut()
+            .unwrap()
+            .navigation
+            .ingest(page(2, cursor, None))
+    );
+    view.messages_dirty = true;
+    view.draw_with_caret_phase(&mut Scene::new(), Affine::IDENTITY, false);
+    assert!(!view.loading_conversation());
+    assert_eq!(view.transcript_is_empty(), Some(false));
+    assert!(view.navigation().rows[0].timeline_group.is_some());
+    assert!(view.composer_hit_rect.h > 0.);
+    assert!(
+        !view
+            .managed
+            .as_mut()
+            .unwrap()
+            .navigation
+            .ingest(page(1, None, cursor))
+    );
+    assert!(!view.loading_conversation());
+}
+
+#[test]
+fn routine_only_history_uses_the_full_chat_on_the_first_frame() {
+    let (mut view, _, _) = surface();
+    view.set_viewport(Rect::new(0., 56., 400., 556.));
+    let draw = |view: &mut ChatSurface| {
+        view.draw_chat(&mut Scene::new(), Affine::IDENTITY, None, false);
+    };
+    draw(&mut view);
+    assert!(view.greeting().is_some());
+    let centered = view.composer_hit_rect.y;
+    let bot = BotId::mint();
+    let routine = Uuid::new_v4();
+    let thread = ChatId::new();
+    let mut page = Page::default();
+    for sequence in 1..=2 {
+        let (card, summary) =
+            routine_card(bot, "Claudio", routine, "Random question", sequence, thread);
+        page.references.items.insert(card.id, summary);
+        page.items.push(card);
+    }
+    view.managed.as_mut().unwrap().navigation = State::new(page);
+    view.messages_dirty = true;
+    draw(&mut view);
+    assert!(view.transcript.as_ref().unwrap().messages.is_empty());
+    assert!(view.navigation().rows[0].timeline_group.is_some());
+    assert_eq!(view.greeting(), None);
+    assert_eq!(view.transcript_is_empty(), Some(false));
+    let composer = view.composer_hit_rect;
+    assert_eq!(
+        composer.y + composer.h,
+        view.viewport.y + view.viewport.h - COMPOSER_BOTTOM_MARGIN - view.composer_footer_h()
+    );
+    assert!(composer.y > centered);
+    assert_eq!(
+        view.composer_placeholder_key(),
+        Words::AiComposerContinuePlaceholder
+    );
+
+    // A tall history must scroll to the bottom using the full height on
+    // the very frame it replaces the greeting.
+    view.managed.as_mut().unwrap().navigation = State::default();
+    view.messages_dirty = true;
+    draw(&mut view);
+    assert!(view.greeting().is_some());
+    assert_eq!(view.composer_hit_rect.y, centered);
+    view.managed.as_mut().unwrap().navigation = State::new(Page {
+        items: (1..=24)
+            .map(|n| message_card(bot, "Claudio", "Review", n, Status::Replied).0)
+            .collect(),
+        ..Default::default()
+    });
+    view.scroll_loaded_chat_to_bottom = true;
+    view.messages_dirty = true;
+    draw(&mut view);
+    assert_eq!(view.greeting(), None);
+    assert_eq!(view.composer_hit_rect.y, composer.y);
+    assert!(view.conversation_scroll > 0.);
+    assert_eq!(
+        view.conversation_scroll,
+        view.conversation_extent - view.conversation_hit_rect.h
+    );
+}
+
+#[test]
+fn routine_groups_reuse_layout_until_their_inputs_change() {
+    let (mut view, _, _) = surface();
+    let bot = BotId::mint();
+    let routine = Uuid::new_v4();
+    let thread = ChatId::new();
+    let (items, mut summaries): (Vec<_>, Vec<_>) = (1..=12)
+        .map(|n| routine_card(bot, "Claudio", routine, "Random question", n, thread))
+        .unzip();
+    // No observation stamp is available on the very first page.
+    let references = read(&items, None, None, |targets| {
+        assert_eq!(targets.len(), items.len());
+        Some(summaries.clone())
+    });
+    assert!(!references.unchanged);
+    view.managed.as_mut().unwrap().navigation = State::new(Page {
+        items: items.clone(),
+        references,
+        ..Default::default()
+    });
+    let draw = |view: &mut ChatSurface| {
+        view.draw_chat(&mut Scene::new(), Affine::IDENTITY, None, false);
+    };
+    let group = |view: &ChatSurface| view.navigation().rows[0].timeline_group.clone().unwrap();
+    view.set_viewport(Rect::new(14., 56., 500., 500.));
+    view.messages_dirty = true;
+    draw(&mut view);
+    let first = group(&view);
+    assert_eq!(first.entries.len(), 12);
+    let layout = first.layout.get().unwrap();
+    let rect = view.navigation().rows[0].rect(view.conversation_hit_rect, view.conversation_scroll);
+    let center = rect.centre();
+    assert_eq!(layout.hit(rect, center), Some(group_toggle_key(first.id)));
+    let shifted = Rect::new(rect.x, rect.y - 22., rect.w, rect.h);
+    assert_eq!(
+        layout.hit(shifted, (center.0, center.1 - 22.)),
+        Some(group_toggle_key(first.id))
+    );
+    view.pointer = center;
+    draw(&mut view);
+    let nodes = layout.frame.borrow().nodes.as_ptr();
+    for _ in 0..3 {
+        draw(&mut view);
+        assert!(std::rc::Rc::ptr_eq(&first, &group(&view)));
+        assert_eq!(layout.frame.borrow().nodes.as_ptr(), nodes);
+    }
+    assert_eq!(
+        layout.frame.borrow().cx.interaction.hot,
+        Some(group_toggle_key(first.id))
+    );
+    view.set_viewport(Rect::new(14., 56., 320., 500.));
+    draw(&mut view);
+    let narrow = group(&view);
+    assert!(narrow.layout.get().unwrap().area.w < layout.area.w);
+    view.toggle_timeline_group(&narrow);
+    let expanded = group(&view);
+    assert!(expanded.expanded);
+    draw(&mut view);
+    assert!(std::rc::Rc::ptr_eq(&expanded, &group(&view)));
+
+    // A newly active occurrence breaks the group even at the same width.
+    summaries[6].status = Status::Working;
+    let references = read(&items, None, Some((Uuid::new_v4(), 1)), |_| {
+        Some(summaries.clone())
+    });
+    assert!(view.navigation_mut().ingest(Page {
+        items,
+        references,
+        ..Default::default()
+    }));
+    view.messages_dirty = true;
+    draw(&mut view);
+    assert_eq!(view.navigation().rows.len(), 3);
+    assert_eq!(group(&view).entries.len(), 6);
+    assert!(view.navigation().rows[1].timeline_group.is_none());
+}
+
+#[test]
 fn unified_quiet_gap_collapses_mixed_messages_and_routines_into_one_pill() {
     let (mut view, _, _) = surface();
     let growth = BotId::mint();
@@ -234,6 +424,7 @@ fn progressive_pill_copy_matches_every_group_composition() {
         single_bot_msgs.push(collapsible_entry(&c, Some(&s), koru_i18n::Lang::En, now).unwrap());
     }
     let g_single_msg = Group {
+        layout: Default::default(),
         id: single_bot_msgs[0].card_id,
         bot: growth,
         bot_name: "Growth".into(),
@@ -260,6 +451,7 @@ fn progressive_pill_copy_matches_every_group_composition() {
         multi_bot_msgs.push(collapsible_entry(&c, Some(&s), koru_i18n::Lang::En, now).unwrap());
     }
     let g_multi_msg = Group {
+        layout: Default::default(),
         id: multi_bot_msgs[0].card_id,
         bot: growth,
         bot_name: "Growth".into(),
@@ -295,6 +487,7 @@ fn progressive_pill_copy_matches_every_group_composition() {
     let (c, s) = routine_card(webdev, "WebDev", r2, "Health check", 19, chat);
     mixed.push(collapsible_entry(&c, Some(&s), koru_i18n::Lang::En, now).unwrap());
     let g_mixed = Group {
+        layout: Default::default(),
         id: mixed[0].card_id,
         bot: growth,
         bot_name: "Growth".into(),
@@ -318,6 +511,7 @@ fn progressive_pill_copy_matches_every_group_composition() {
         assigned.push(collapsible_entry(&c, Some(&s), koru_i18n::Lang::En, now).unwrap());
     }
     let g_assigned = Group {
+        layout: Default::default(),
         id: assigned[0].card_id,
         bot: webdev,
         bot_name: "WebDev".into(),
@@ -768,6 +962,7 @@ fn eight_languages_have_nonempty_unified_timeline_group_copy() {
             GroupFilter::Assigned,
         ] {
             let group = Group {
+                layout: Default::default(),
                 id: entries[0].card_id,
                 bot: webdev,
                 bot_name: "WebDev".into(),
@@ -817,6 +1012,7 @@ fn collapsed_pill_preserves_amber_missed_badge_without_overflow() {
         collapsible_entry(&r2_card, Some(&r2_sum), koru_i18n::Lang::En, now).unwrap(),
     ];
     let group = Group {
+        layout: Default::default(),
         id: entries[0].card_id,
         bot: growth,
         bot_name: "Growth".into(),

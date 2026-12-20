@@ -948,8 +948,12 @@ pub struct Settings {
     pub peer_sizes: std::collections::BTreeMap<String, (f32, f32)>,
     /// Profile-local bubble positions, in physical pixels.
     pub floating_places: std::collections::BTreeMap<FloatingWindow, (i32, i32)>,
+    /// Preferred chat size in logical pixels, independent of the icon position.
+    pub floating_sizes: std::collections::BTreeMap<FloatingWindow, (f32, f32)>,
     /// Explicit workspace choices override the last choice for new workspaces.
     pub floating_enabled: std::collections::BTreeMap<WorkspaceId, bool>,
+    /// Optional representative Bot for each workspace bubble on this device.
+    pub floating_avatars: std::collections::BTreeMap<WorkspaceId, uuid::Uuid>,
     pub floating_default: bool,
     /// Membership is independent of position. Docking retains the last place.
     pub floating_items: std::collections::BTreeSet<FloatingWindow>,
@@ -1608,7 +1612,9 @@ impl Default for Settings {
             floating_pos: None,
             peer_sizes: Default::default(),
             floating_places: Default::default(),
+            floating_sizes: Default::default(),
             floating_enabled: Default::default(),
+            floating_avatars: Default::default(),
             floating_default: false,
             floating_items: Default::default(),
             floating_homes: Default::default(),
@@ -2106,7 +2112,10 @@ impl Settings {
         }
         self.floating_places
             .retain(|key, _| key.workspace().is_none_or(|id| remaining.contains(&id)));
+        self.floating_sizes
+            .retain(|key, _| key.workspace().is_none_or(|id| remaining.contains(&id)));
         self.floating_enabled.retain(|id, _| remaining.contains(id));
+        self.floating_avatars.retain(|id, _| remaining.contains(id));
         self.floating_homes.retain(|&id, home| {
             if remaining.contains(home) {
                 return true;
@@ -2117,6 +2126,7 @@ impl Settings {
             };
             self.floating_items.remove(&key);
             self.floating_places.remove(&key);
+            self.floating_sizes.remove(&key);
             false
         });
         self.floating_items
@@ -2515,6 +2525,15 @@ impl Settings {
                         s.pin_item(id, workspace, key.trim() == "floating_profile_item");
                     }
                 }
+                "floating_avatar" => {
+                    if let Some((workspace, bot)) = value.split_once(',')
+                        && let Some(workspace) = WorkspaceId::parse(workspace)
+                        && let Ok(bot) = uuid::Uuid::parse_str(bot)
+                        && !bot.is_nil()
+                    {
+                        s.floating_avatars.insert(workspace, bot);
+                    }
+                }
                 "floating_enabled" => {
                     if let Some((workspace, on @ ("0" | "1"))) = value.split_once(',')
                         && let Ok(id) = uuid::Uuid::parse_str(workspace)
@@ -2563,7 +2582,9 @@ impl Settings {
                         .collect();
                 }
                 "terminal_looks" => s.terminal_looks = read_looks(value),
-                k if k.starts_with("floating.") => s.read_floating_place(k, value),
+                k if k.starts_with("floating.") || k.starts_with("floating_size.") => {
+                    s.read_floating_place(k, value)
+                }
                 "hide_completed" => s.hide_completed = value == "1" || value == "true",
                 "pinned" => s.pinned = value == "1" || value == "true",
                 "maximized" => s.maximized = value == "1" || value == "true",
@@ -3003,6 +3024,9 @@ impl Settings {
         }
         if self.floating_default {
             out.push_str("floating_default=1\n");
+        }
+        for (id, bot) in &self.floating_avatars {
+            out.push_str(&format!("floating_avatar={},{}\n", id.as_uuid(), bot));
         }
         for (id, on) in &self.floating_enabled {
             out.push_str(&format!(

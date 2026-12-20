@@ -81,6 +81,9 @@ pub(crate) struct Live {
 
 pub(crate) struct State {
     pub navigation: crate::managed_navigation::State,
+    /// Set by timeline layout. Routine runs, notices and cards can fill a
+    /// Bot conversation without adding a single ordinary message.
+    pub has_timeline_content: bool,
     pub snapshot: wire::Snapshot,
     pub room_changed: bool,
     pub attention: crate::managed_attention::State,
@@ -190,6 +193,7 @@ impl State {
             snapshot: opened.snapshot.clone(),
             room_changed: opened.snapshot.room.is_some(),
             attention: crate::managed_attention::State::new(std::mem::take(&mut opened.attention)),
+            has_timeline_content: false,
             questions: std::mem::take(&mut opened.questions),
             requests_dirty: true,
             newest_reply_position: opened
@@ -442,6 +446,7 @@ impl State {
             }
         }
         self.snapshot = update.snapshot;
+        let previous_page = self.navigation.next;
         changed |= self.navigation.ingest(update.navigation);
         changed |= self.attention.ingest(update.attention);
         self.requests_dirty |= self.questions != update.questions;
@@ -474,6 +479,9 @@ impl State {
         // the fast cadence and an idle unchanged thread backs off cleanly.
         self.full_refresh_at = now + REFRESH_INTERVAL;
         self.settled(now);
+        if self.navigation.opening && self.navigation.next != previous_page {
+            self.request_full_refresh(now);
+        }
         changed |= self.observe_live(update.feed);
         changed
     }

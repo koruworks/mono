@@ -63,6 +63,7 @@ fn result(n: u128) -> Opened {
     Opened {
         card: Card { address: a, item },
         text: "The full result".into(),
+        run: None,
         settled: false,
     }
 }
@@ -126,6 +127,7 @@ fn view(n: u64) -> QueueView {
     other.main_chat = ChatId::from_uuid(uuid(820));
     let snapshot = Snapshot {
         progress: None,
+        archived_rooms: vec![],
         room_replies: vec![],
         rooms: vec![],
         features: Default::default(),
@@ -279,6 +281,7 @@ impl Pages {
         let s = v.snapshot.as_ref().or(baseline.snapshot.as_ref()).unwrap();
         v.snapshot = Some(Arc::new(Snapshot {
             progress: None,
+            archived_rooms: vec![],
             room_replies: vec![],
             rooms: vec![],
             features: Default::default(),
@@ -467,6 +470,73 @@ fn long_list_and_seventeenth_question_keep_the_open_card_across_page_motion() {
     seventeen.publish(&mut v);
     seventeen.drive(&mut v);
     assert_eq!(total(v.rows.unwrap().total), 0);
+}
+
+#[test]
+fn clear_uses_the_shared_prompt_and_only_its_buttons_answer() {
+    use koru_draw::{inspect, scene};
+    use winit::keyboard::{Key as Input, ModifiersState, NamedKey};
+    let _theme = crate::tests::lock_theme();
+    let mut doc =
+        koru_core::schema::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "Inbox").unwrap();
+    for pause in [None, Some(7)] {
+        let mut v = view(79);
+        let clear = Clear {
+            bot: uuid(2),
+            routine: Some(uuid(35)),
+            count: 79,
+            sequence: 79,
+            pause,
+        };
+        assert!(v.activate(Action::Clear(clear)));
+        assert_eq!(v.focus, Some(Action::Cancel));
+        for lang in Lang::ALL {
+            v.set_viewport(355., 520.);
+            let capture =
+                inspect::Frame::begin(1, Affine::IDENTITY, scene::rect(0., 0., 355., 520.));
+            render(&mut v, lang);
+            let snapshot = capture.finish();
+            assert!(snapshot.records.iter().any(|r| r.name == "KoruModal"));
+            let start = snapshot
+                .records
+                .iter()
+                .position(|r| r.name == "KoruPrompt")
+                .unwrap();
+            // KoruModal is hoisted ahead of the Inbox in the inspector.
+            // Only compare buttons owned by this prompt.
+            let drawn: Vec<_> = snapshot
+                .records
+                .iter()
+                .filter(|r| {
+                    r.name == "KoruButton"
+                        && std::iter::successors(r.parent, |i| snapshot.records[*i].parent)
+                            .any(|i| i == start)
+                })
+                .map(|r| r.rect())
+                .collect();
+            assert_eq!(drawn.len(), 2);
+            assert_eq!(v.controls.len(), 2);
+            for (rect, a) in drawn.iter().zip([Action::Confirm, Action::Cancel]) {
+                let target = v.frame.as_ref().unwrap().node(v.key_for(a)).unwrap().rect;
+                assert!(
+                    (rect.x0 - target.x as f64).abs() < 0.1
+                        && (rect.y0 - target.y as f64).abs() < 0.1,
+                    "{rect:?} {target:?}"
+                );
+                assert!(
+                    (rect.width() - target.w as f64).abs() < 0.1
+                        && (rect.height() - target.h as f64).abs() < 0.1
+                );
+            }
+        }
+        assert!(v.key(
+            &mut doc,
+            &Input::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty()
+        ));
+        assert!(v.menu.is_none() && v.pending.is_none());
+    }
 }
 
 #[test]
@@ -802,9 +872,9 @@ fn save_and_run_retry_only_the_unconfirmed_step_and_respect_a_concurrent_clear()
     assert!(!v.controls.iter().any(|(_, a)| *a == Action::Reply));
     assert!(v.controls.iter().any(|(_, a)| *a == Action::Discard));
     assert!(v.controls.iter().any(|(_, a)| *a == Action::Copy));
-    v.receive(Reply::Copied(v.scope, result(1).id(), false));
+    v.receive(Reply::Copied(v.scope, Some(result(1).id()), false));
     assert_eq!(v.draft().text(), "original reply");
-    v.receive(Reply::Copied(v.scope, result(1).id(), true));
+    v.receive(Reply::Copied(v.scope, Some(result(1).id()), true));
     assert!(v.current.is_none());
     assert!(v.session.borrow().drafts.is_empty());
 }
@@ -1433,35 +1503,413 @@ fn chips_keep_the_room_and_count_in_view_and_faces_outside_text() {
                 if let Some(more) = more {
                     assert_eq!(more.rect.x < at.x, l.is_rtl());
                 }
-                let (label, leading, face) =
-                    elements::ChipLeaf::new(Some(chip), l, chip.filter == selected)
-                        .fit(&mut v.engine, at);
-                let measured = FilterChip::new(&label, false)
-                    .leading(leading)
-                    .width(&mut v.engine);
-                assert!(measured <= at.w + 0.1, "{label} needs {measured} in {at:?}");
-                assert!(label.ends_with(&number(l, chip.count)), "{label}");
+                assert_eq!(at.h, FilterChip::H);
+                assert!(at.w <= 178. && at.w > 50., "{l:?} {at:?}");
+                let Some(koru_draw::el::Name::Text(name)) = &node.label else {
+                    panic!("filter label")
+                };
+                assert!(name.ends_with(&number(l, chip.count)) && name.contains(&chip.label));
                 if chip.filter == room {
-                    assert!(label.contains(t(l, Key::QueueRoom)), "{label}");
-                    assert!(face.is_none());
-                }
-                if chip.label.len() > 100 {
-                    assert!(label.contains('…'), "{l:?} {at:?} {label}");
-                    assert!(
-                        matches!(&node.label,Some(koru_draw::el::Name::Text(name)) if name.contains(&chip.label))
-                    );
-                }
-                if chip.filter == bot {
-                    let slot = face.unwrap();
-                    let pad = FilterChip::PAD_X;
-                    if l.is_rtl() {
-                        let text_right = at.x + (at.w + measured) * 0.5 - pad;
-                        assert!(text_right + 3.9 <= slot.x);
-                    } else {
-                        assert!(slot.x + slot.w + 3.9 <= at.x + pad + leading);
-                    }
+                    assert!(name.contains(t(l, Key::QueueRoom)));
                 }
             }
         }
     }
+}
+
+#[test]
+fn inbox_cards_keep_the_workspace_bot_chips_when_entering_a_bot_row() {
+    let _theme = crate::tests::lock_theme();
+    let mut v = view(3);
+    for width in [600., 1100.] {
+        v.set_viewport(width, 720.);
+        render(&mut v, Lang::En);
+        let frame = v.frame.as_ref().unwrap();
+        let all = frame.node(v.key_for(Action::Filter(None))).unwrap();
+        let bot = frame
+            .node(v.key_for(Action::Filter(Some(Filter::ListedBot(uuid(2))))))
+            .unwrap();
+        assert!(all.rect.w < 120. && bot.rect.w < 140.);
+        assert!((bot.rect.x - all.rect.x - all.rect.w - 6.).abs() < 0.1);
+        assert!(matches!(&all.label,Some(koru_draw::el::Name::Text(s)) if s=="All Bots · 3"));
+    }
+    v.filter = Some(Filter::ListedBot(uuid(2)));
+    v.select(result(1));
+    render(&mut v, Lang::En);
+    let controls = v.controls();
+    for name in ["All Bots · 3", "Growth · 3", "All 3 waiting"] {
+        assert!(controls.iter().any(|(_, s, _, _)| s == name), "{name}");
+    }
+}
+
+#[test]
+fn inbox_keeps_the_reply_visible_and_copying_the_result_preserves_the_draft() {
+    let _theme = crate::tests::lock_theme();
+    let mut v = view(3);
+    let mut opened = result(1);
+    opened.text = "### Highlights\n\n- A long **result**\n\n".repeat(30);
+    let id = opened.id();
+    v.select(opened);
+    type_answer(&mut v, "keep this draft");
+    for width in [320., 400., 480., 800.] {
+        v.set_viewport(width, 520.);
+        v.scroll = 0.;
+        render(&mut v, Lang::En);
+        let at = |v: &QueueView, a| v.frame.as_ref().unwrap().node(v.key_for(a)).unwrap().rect;
+        let field = at(&v, Action::Input(0));
+        assert!(field.y + field.h <= 520. && field.y > 350., "{field:?}");
+        assert!(at(&v, Action::CopyResult).y < field.y);
+        v.scroll = 200.;
+        render(&mut v, Lang::En);
+        assert!(v.scroll > 0.);
+        assert_eq!(at(&v, Action::Input(0)).y, field.y);
+    }
+    v.receive(Reply::Copied(v.scope, None, true));
+    assert_eq!(v.id(), Some(id));
+    assert_eq!(v.draft().text(), "keep this draft");
+    v.activate(Action::Menu(uuid(2)));
+    v.activate(Action::Filter(Some(Filter::Routine(uuid(35)))));
+    assert_eq!(v.root, None);
+    assert_eq!(v.filter, Some(Filter::Routine(uuid(35))));
+}
+
+#[test]
+fn floating_reply_picker_and_voice_stay_with_their_card() {
+    use koru_ai_ui::ComputerPickerKind;
+    use koru_dictation::DictationAction::*;
+    let _theme = crate::tests::lock_theme();
+    let mut v = view(2);
+    v.floating = true;
+    v.set_viewport(400., 568.);
+    v.select(result(1));
+    render(&mut v, Lang::En);
+    let plus = v
+        .frame
+        .as_ref()
+        .unwrap()
+        .node(v.key_for(Action::AddContext))
+        .unwrap()
+        .rect;
+    assert!(v.activate(Action::AddContext));
+    render(&mut v, Lang::En);
+    let popup = v.frame.as_ref().unwrap().node(elements::LIST).unwrap().rect;
+    assert!(
+        (popup.y + popup.h + 4. - plus.y).abs() < 0.1,
+        "{popup:?} {plus:?}"
+    );
+    assert!(v.activate(Action::InsertPath(ComputerPickerKind::File)));
+    assert_eq!(v.take_reply_picker(), Some(ComputerPickerKind::File));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("review notes.txt");
+    assert!(v.insert_reply_path(&path));
+    assert!(v.draft().text().contains("review notes.txt"));
+    assert!(!v.insert_reply_path(&path));
+    let draft = v.draft().text();
+    assert!(v.activate(Action::Dictate));
+    assert!(v.take_reply_voice());
+    assert!(!v.take_reply_voice());
+    assert!(v.dictate_reply(&Begin { generation: 5 }));
+    assert!(v.dictate_reply(&Update {
+        generation: 5,
+        text: "partial".into()
+    }));
+    assert_eq!(v.draft().text(), draft);
+    assert!(v.dictate_reply(&Cancel { generation: 5 }));
+    assert_eq!(v.draft().text(), draft);
+    assert!(v.dictate_reply(&Begin { generation: 6 }));
+    assert!(!v.dictate_reply(&Commit {
+        generation: 5,
+        text: "stale".into()
+    }));
+    assert!(v.dictate_reply(&Commit {
+        generation: 6,
+        text: "confirmed".into()
+    }));
+    assert!(v.draft().text().contains("confirmed"));
+    render(&mut v, Lang::En);
+    assert!(v.controls.iter().any(|(_, a)| *a == Action::Reply));
+    assert!(v.activate(Action::AddContext));
+    assert!(v.activate(Action::InsertPath(ComputerPickerKind::Folder)));
+    assert_eq!(v.take_reply_picker(), Some(ComputerPickerKind::Folder));
+    assert!(v.dictate_reply(&Begin { generation: 7 }));
+    v.select(result(2));
+    assert!(!v.insert_reply_path(&path));
+    assert!(!v.dictate_reply(&Commit {
+        generation: 7,
+        text: "late".into()
+    }));
+    assert!(!v.draft().has_text());
+}
+
+#[test]
+fn floating_schedule_changes_do_not_handle_the_result_or_discard_its_draft() {
+    let _theme = crate::tests::lock_theme();
+    let mut v = view(2);
+    v.floating = true;
+    v.select(result(1));
+    type_answer(&mut v, "Keep this");
+    for (revision, enabled) in [(7, false), (8, true)] {
+        let action = Action::SetEnabled {
+            routine: uuid(35),
+            revision,
+            enabled,
+        };
+        render(&mut v, Lang::En);
+        assert!(v.controls.iter().any(|(_, a)| *a == action));
+        let pending = v.request_action(action).unwrap();
+        assert!(!pending.settles);
+        assert!(matches!(&pending.command, Write::Routine(R::Enable {
+            routine, bot, revision: rev, enabled: on, ..
+        }) if *routine == uuid(35) && bot.as_uuid() == uuid(2) && *rev == revision && *on == enabled));
+        v.pending = Some(pending.clone());
+        v.reset_controls();
+        assert!(v.advancing_frame.is_some());
+        assert!(!v.activate(action));
+        v.receive(Reply::Receipt(v.scope, pending, Ok(())));
+        assert_eq!(v.id(), Some(result(1).id()));
+        assert_eq!(v.draft().text(), "Keep this");
+        assert_eq!(v.session.borrow().read, 0);
+        assert!(v.notice.is_none() && v.seek.is_none());
+        v.catalog[0].share.revision += 1;
+        v.catalog[0].share.enabled = enabled;
+        assert!(v.request_action(action).is_none());
+    }
+}
+
+#[test]
+fn floating_review_keeps_the_routine_pager_and_reply_in_place() {
+    let _theme = crate::tests::lock_theme();
+    let mut v = view(79);
+    v.floating = true;
+    Arc::get_mut(v.snapshot.as_mut().unwrap())
+        .unwrap()
+        .features
+        .importance = true;
+    let mut opened = result(2);
+    opened.text = "A long result with several paragraphs.\n\n".repeat(45);
+    opened.card.item.name = "Random question every 2 minutes".into();
+    opened.run = Some(Arc::new(koru_ai_core::bots::routines::RoutineRunReport {
+        took_ms: Some(124_000),
+        tokens: Some(koru_ai_core::bots::routines::RunTokens {
+            input: Some(1_300_000),
+            output: Some(100_000),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+    v.catalog[0].share.next_due_ms = Some(chrono::Utc::now().timestamp_millis() + 120_000);
+    v.select(opened);
+    for lang in Lang::ALL {
+        for width in [320., 400., 700.] {
+            v.set_viewport(width, 568.);
+            v.scroll = 0.;
+            render(&mut v, lang);
+            let rect =
+                |v: &QueueView, a| v.frame.as_ref().unwrap().node(v.key_for(a)).unwrap().rect;
+            let priority = rect(&v, Action::Importance);
+            let menu = rect(&v, Action::Menu(uuid(2)));
+            let field = rect(&v, Action::Input(0));
+            assert!(rect(&v, Action::Filter(None)).y < priority.y);
+            assert!(menu.y < priority.y && field.y > 470.);
+            let details = rect(&v, Action::RunDetails);
+            let schedule = rect(
+                &v,
+                Action::SetEnabled {
+                    routine: uuid(35),
+                    revision: 7,
+                    enabled: false,
+                },
+            );
+            if width == 700. {
+                assert!((rect(&v, Action::NextCard).centre().1 - menu.centre().1).abs() < 1.);
+                assert!((details.centre().1 - priority.centre().1).abs() < 1.);
+            }
+            assert!((schedule.centre().1 - priority.centre().1).abs() < 1.);
+            assert!(
+                !v.controls
+                    .iter()
+                    .any(|(_, a)| matches!(a, Action::Edit(_) | Action::Metrics(_)))
+            );
+            assert!(!v.controls.iter().any(|(_, a)| *a == Action::Back));
+            v.scroll = 180.;
+            render(&mut v, lang);
+            assert!(v.scroll > 0.);
+            assert_eq!(rect(&v, Action::Menu(uuid(2))), menu);
+            assert_eq!(rect(&v, Action::Input(0)), field);
+        }
+    }
+    v.set_viewport(400., 568.);
+    render(&mut v, Lang::En);
+    for (a, width) in [
+        (Action::More(result(2).id()), 218.),
+        (Action::Menu(uuid(2)), 248.),
+        (Action::Importance, 184.),
+        (Action::RunDetails, 256.),
+    ] {
+        let anchor = v.frame.as_ref().unwrap().node(v.key_for(a)).unwrap().rect;
+        assert!(v.activate(a));
+        render(&mut v, Lang::En);
+        let popup = v.frame.as_ref().unwrap().node(elements::LIST).unwrap().rect;
+        assert_eq!(popup.w, width);
+        if matches!(a, Action::More(_)) {
+            assert!(v.controls.iter().any(|(_, a)| *a == Action::Edit(uuid(35))));
+            assert!((anchor.x + anchor.w - popup.x - popup.w).abs() < 1.);
+            assert!(
+                v.controls
+                    .iter()
+                    .any(|(_, a)| matches!(a, Action::Clear(c) if c.count == 79))
+            );
+        } else if a == Action::RunDetails {
+            assert!(
+                v.controls
+                    .iter()
+                    .any(|(_, a)| *a == Action::Metrics(uuid(35)))
+            );
+        } else {
+            assert!((anchor.x - popup.x).abs() < 1., "{anchor:?} {popup:?}");
+        }
+        assert!(v.back_in_inbox());
+        assert!(v.current.is_some());
+        render(&mut v, Lang::En);
+    }
+    assert!(v.back_in_inbox());
+    assert!(v.current.is_none());
+}
+
+#[test]
+fn row_popup_is_anchored_and_dismissal_keeps_the_list() {
+    let _theme = crate::tests::lock_theme();
+    let mut v = view(6);
+    let mut doc =
+        koru_core::schema::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "Queue").unwrap();
+    v.set_viewport(720., 640.);
+    render(&mut v, Lang::En);
+    let a = Action::More(result(1).id());
+    let button = v.frame.as_ref().unwrap().node(v.key_for(a)).unwrap().rect;
+    let row = v
+        .frame
+        .as_ref()
+        .unwrap()
+        .node(v.key_for(Action::View(result(1).id())))
+        .unwrap()
+        .rect;
+    for x in [row.x + 24., row.x + row.w - 15.] {
+        let y = row.centre().1;
+        assert!(v.context_menu(&mut doc, x, y));
+        render(&mut v, Lang::En);
+        let popup = v.frame.as_ref().unwrap().node(elements::LIST).unwrap().rect;
+        assert!(popup.x >= 8. && popup.x + popup.w <= 712.);
+        assert_eq!(popup.x, if x < 360. { x + 4. } else { x - popup.w - 4. });
+        assert_eq!(popup.y, y + 4.);
+        assert!(v.activate(Action::Cancel));
+        render(&mut v, Lang::En);
+    }
+    let (x, y) = button.centre();
+    assert!(v.mouse_down(&mut doc, x, y, false));
+    render(&mut v, Lang::En);
+    let popup = v.frame.as_ref().unwrap().node(elements::LIST).unwrap().rect;
+    assert!(
+        popup.w < 300. && popup.y >= button.y + button.h,
+        "{popup:?} {button:?}"
+    );
+    assert!(
+        v.controls
+            .iter()
+            .all(|(_, a)| !matches!(a, Action::View(_)))
+    );
+    assert!(v.mouse_down(&mut doc, 2., 2., false));
+    render(&mut v, Lang::En);
+    assert!(v.menu.is_none() && v.current.is_none());
+    assert_eq!(
+        v.frame.as_ref().unwrap().node(v.key_for(a)).unwrap().rect.y,
+        button.y
+    );
+}
+
+#[test]
+fn done_and_next_hold_the_painted_card_without_replaying_actions() {
+    let _theme = crate::tests::lock_theme();
+    for done in [false, true] {
+        let mut pages = Pages::new(vec![result(1), result(2)]);
+        let mut v = view(2);
+        v.floating = true;
+        v.activate(Action::View(result(1).id()));
+        pages.drive(&mut v);
+        render(&mut v, Lang::En);
+        if done {
+            let request = v.request_action(Action::Done).unwrap();
+            v.pending = Some(request.clone());
+            v.reset_controls();
+            assert!(v.advancing_frame.is_some());
+            v.receive(Reply::Receipt(v.scope, request, Ok(())));
+            pages.items.remove(0);
+            pages.version.assign_summary_rev += 1;
+            pages.publish(&mut v);
+        } else {
+            assert!(v.activate(Action::Next));
+        }
+        assert!(v.advancing_frame.is_some());
+        v.paint(&mut Scene::new(), Affine::IDENTITY, Lang::En);
+        assert!(v.frame.is_none() && v.controls().is_empty());
+        assert!(!v.activate(Action::Next));
+        assert!(!v.activate(Action::Done));
+        pages.drive(&mut v);
+        assert!(v.advancing_frame.is_none());
+        assert_eq!(v.id(), Some(result(2).id()));
+        render(&mut v, Lang::En);
+        assert!(v.frame.is_some());
+        assert!(v.activate(Action::Next));
+        assert!(v.advancing_frame.is_some());
+        pages.drive(&mut v);
+        assert!(v.current.is_none() && v.advancing_frame.is_none());
+        render(&mut v, Lang::En);
+    }
+}
+
+#[test]
+fn reopening_the_inbox_reads_the_same_filtered_card_and_preserves_the_pager() {
+    let _theme = crate::tests::lock_theme();
+    let pages = Pages::new(vec![result(1), result(2), result(3)]);
+    let mut v = view(3);
+    assert!(v.activate(Action::View(result(1).id())));
+    pages.drive(&mut v);
+    assert!(v.activate(Action::NextCard));
+    pages.drive(&mut v);
+    let bookmark = v.bookmark();
+    let mut reopened = QueueView::new(scope(), Default::default(), bookmark.open());
+    reopened.restore_bookmark(bookmark);
+    assert!(reopened.current.is_none() && reopened.pending.is_none());
+    pages.publish(&mut reopened);
+    pages.drive(&mut reopened);
+    assert_eq!(reopened.root, None);
+    assert_eq!(reopened.filter, Some(Filter::ListedBot(uuid(2))));
+    assert_eq!(reopened.id(), Some(result(2).id()));
+    assert!(reopened.activate(Action::PreviousCard));
+    pages.drive(&mut reopened);
+    assert_eq!(reopened.id(), Some(result(1).id()));
+    assert!(reopened.back_in_inbox());
+    assert!(reopened.filter.is_none() && reopened.current.is_none());
+}
+
+#[test]
+fn card_pager_revisits_a_card_and_preserves_its_reply() {
+    let _theme = crate::tests::lock_theme();
+    let pages = Pages::new(vec![result(1), result(2), result(3)]);
+    let mut v = view(3);
+    v.set_viewport(700., 700.);
+    v.activate(Action::View(result(1).id()));
+    pages.drive(&mut v);
+    render(&mut v, Lang::En);
+    assert!(
+        v.controls()
+            .iter()
+            .any(|(_, label, _, _)| label == "All 3 waiting")
+    );
+    type_answer(&mut v, "Draft one");
+    assert!(v.activate(Action::NextCard));
+    pages.drive(&mut v);
+    assert_eq!(v.id(), Some(result(2).id()));
+    assert!(v.activate(Action::PreviousCard));
+    pages.drive(&mut v);
+    assert_eq!(v.id(), Some(result(1).id()));
+    assert_eq!(v.draft().text(), "Draft one");
 }

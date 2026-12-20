@@ -3,7 +3,9 @@
 //! Only the worker contacts the service. Reads never advance the visible
 //! card. A write retains the precise original command until its receipt.
 use super::*;
+use koru_ai_core::bots::routines::BotRoutineControlAction;
 use koru_ai_wire::{bot_routines as r, bot_threads as t};
+use koru_delegate_schedule::ScheduleState;
 use std::sync::mpsc;
 
 #[derive(Clone)]
@@ -108,6 +110,29 @@ impl Pending {
                 _ => return Err(Fault::Refused),
             },
             Write::Routine(command) => match (command, api.routine(command)?) {
+                (
+                    r::Command::Enable {
+                        routine, enabled, ..
+                    },
+                    r::Response::Enabled {
+                        request, control, ..
+                    },
+                ) if control.schedule_id.as_uuid() == *routine
+                    && matches!(
+                        (*enabled, control.action, &control.state),
+                        (
+                            true,
+                            BotRoutineControlAction::Enable,
+                            ScheduleState::Active { .. }
+                        ) | (
+                            false,
+                            BotRoutineControlAction::Pause,
+                            ScheduleState::Paused { .. }
+                        )
+                    ) =>
+                {
+                    request
+                }
                 (
                     r::Command::SetImportance { routine, level, .. },
                     r::Response::ImportanceSet { request, item, .. },
@@ -326,6 +351,16 @@ impl Read {
     }
 
     pub(super) fn result_text(api: &impl Service, address: Address) -> Result<String> {
+        Self::result_detail(api, address).map(|(text, _)| text)
+    }
+
+    fn result_detail(
+        api: &impl Service,
+        address: Address,
+    ) -> Result<(
+        String,
+        Option<koru_ai_core::bots::routines::RoutineRunReport>,
+    )> {
         let CardId::Result(occurrence) = address.order.id else {
             return Err(Fault::Refused);
         };
@@ -348,25 +383,26 @@ impl Read {
                 return Err(Fault::Refused);
             }
             text.push_str(&detail.text);
-            let Some(next) = detail.next else { break };
+            let Some(next) = detail.next else {
+                return Ok((text, detail.run));
+            };
             if next <= offset {
                 return Err(Fault::Refused);
             }
             offset = next;
         }
-
-        Ok(text)
     }
 
     fn open(&self, api: &impl Service, card: Card<r::ReviewItem>) -> Result<Opened> {
-        let text = if matches!(card.address.order.id, CardId::Result(_)) {
-            Self::result_text(api, card.address)?
+        let (text, run) = if matches!(card.address.order.id, CardId::Result(_)) {
+            Self::result_detail(api, card.address)?
         } else {
-            card.item.preview.clone()
+            (card.item.preview.clone(), None)
         };
         Ok(Opened {
             card,
             text,
+            run: run.map(Into::into),
             settled: false,
         })
     }
@@ -481,14 +517,15 @@ pub(super) enum Job {
     Read(Read),
     History(history::Ask),
     Write(Scope, Pending),
-    Copy(Scope, CardId, String),
+    // Only copying a recovered draft consumes it. Copying a result never does.
+    Copy(Scope, Option<CardId>, String),
 }
 pub(super) enum Reply {
     Threads(Scope, u64, Stamp, Result<threads::Page>),
     History(Scope, u64, Stamp, Result<history::Data>),
     List(Scope, u64, Stamp, Result<Answer>),
     Receipt(Scope, Pending, Result<()>),
-    Copied(Scope, CardId, bool),
+    Copied(Scope, Option<CardId>, bool),
 }
 
 pub(super) struct Worker {

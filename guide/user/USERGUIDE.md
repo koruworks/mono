@@ -2015,7 +2015,9 @@ the title size, and the composer in the middle. The message box has generous
 inner spacing and a soft shadow; at the bottom of an active chat, the shadow
 stays clear of the window edge. The +, model and permission
 menus open below the composer when they fit. Once the first message is sent,
-the composer moves to the bottom and those menus open above it. The `@`, `/`
+the composer moves to the bottom and those menus open above it. Bot chats
+with routine runs or other activity also keep the composer at the bottom,
+even before you send a message. The `@`, `/`
 and `$` pickers always open above the composer. In the
 composer, `Up` on its first line brings back the messages you sent in this chat,
 newest first; keep pressing `Up` to go further back. Each comes back with the
@@ -7149,7 +7151,7 @@ restart.
 ## Bot conversations
 
 To create a Bot, choose **Bots** in the sidebar and press **+** beside
-**Chats**, choose **Bot** on a new tab,
+the heading, choose **Bot** on a new tab,
 or choose **New bot** in the **Assign to Bot** picker. Enter a name, choose an avatar,
 and pick its agent/runtime from the pills below **This device**. The selected
 runtime's readiness appears beneath the choices. **Manage agent providers**
@@ -7168,40 +7170,51 @@ the tab strip.
 
 #### Find a Bot or Room
 
-Choose **Bots** in the sidebar. Under **Chats**, choose **All**, **Bots**
-or **Rooms**. Select the magnifying glass to search by name. Press
-**Enter** to open the first match. **Esc** clears the search.
+Choose **Bots** in the sidebar. Use **All**, **Bots**
+or **Rooms**. Start typing with the list focused or choose **… → Search chats**
+to search by name. Press **Enter** to open the first match. Press **Esc**
+or select **×** inside the search field to clear and close it. The **+** menu
+offers **New bot** and **New room**.
 
-Select **Only unread** to hide conversations you’ve read on this device.
+Select the filter beside **+**, then open **Status** and choose **Only unread**
+or **All**. The checkmark shows the current choice.
 The chat you’re looking at stays in the list until you leave it.
 **Show all** brings the read chats back within your current search and
 category. Each window starts with this filter off. In a Room, only a new
 Bot reply counts as unread. Reading a conversation leaves its cards waiting
-in **All threads**.
+in **Inbox**.
 
-Select a Bot to open its main chat. Its other conversations appear below
-the name. You see up to three, starting with any that need you, then work in
-progress, then recent messages. Opening another Bot folds the first list.
-Select the name above the conversation for **Routines** and **Artifacts**.
-A Room opens over the current page. Its faces stay in the same order when
-the lead changes. Right-click a chat row or use **…** in the chat header
-to **Find in chat**.
+Select a Bot to open its main chat. Its preview stays visible when selected.
+Double-click the Bot or hover over its row and select the chevron
+to show or hide up to three recent threads. The main chat stays on the
+Bot row and is excluded from the thread list and count.
+Opening another Bot folds the first list. Select the name above the
+conversation to switch threads or open **Routines** and **Artifacts**.
+Select a Room in **Bots** to open its conversation in a tab. Selecting it
+again returns to that tab. If no Bot remains, the Room history fills the
+chat area. Its faces stay in the same order when
+the lead changes. To search within a conversation, choose **Find in chat**
+from the conversation menu.
 
 #### Find a thread
 
-Use **+** to start another conversation. Choose **All 14 threads** (the
-number varies) to see the whole list for one Bot. Type part of a title,
+Hover over the Bot and select **+** to start another thread. You can also choose
+**New thread** from the Bot’s right-click menu or the **+** menu in the composer.
+Choose **Show all**
+under its recent threads to browse by date. Type part of a title,
 then choose **All**, **Assigned** or **Routines**. A shared Room appears
-under each participating Bot. Press Escape to go back.
+under each participating Bot. The header shows the Bot’s name, **+** for a
+new thread and **…** for Bot settings. Use the back arrow or Escape to go back.
 
 Select a thread to open it here. Its **…** menu also lets you open a Bot
 conversation in a tab, rename it or move an additional conversation to
-Trash. In the separate Chats window, opening in a tab brings the main
+Trash. In the separate Bots window, opening in a tab brings the main
 window forward. For an assignment, choose **Open origin** or select the
 page name beside the Bot’s name to return to the line you assigned.
 
-The **All threads** row above the Bots shows how many threads are in
-progress while work is running. Open it to find conversations across
+The line under **Inbox** shows how many cards need you and how many
+threads are running. When both counts are zero, it says **All done**.
+Open **Inbox** to find conversations across
 Bots. **Needs you** holds waiting cards. **In progress** shows threads
 where work is running. **All** includes finished threads. Search by title
 on either thread list. A Room appears once here. A new message moves a
@@ -7211,17 +7224,47 @@ With an older service you can still open the Bot’s conversations in
 their usual order and use **Threads** in the side pane. The workspace
 queue shows only **Needs you**.
 
-#### Keep Chats in its own window
+#### Keep Bots in its own window
 
-Right-click **Bots** on the sidebar rail or open the **Chats** menu.
-Choose **Open in its own window**. Choose it again to bring the same
-window forward. Resize it once and Koru remembers its size independently
-of the main window.
+Right-click **Bots** on the sidebar rail or open **…** beside **Bots**.
+Choose **Open as standalone app**. While Koru Bots is open, its icon
+leaves the workspace rail. In the standalone window, choose **Bots** →
+**…** → **Dock to rail** to return to Bots in the workspace. Closing
+the standalone window also restores the icon to its original position.
+Koru remembers the standalone window’s size independently of the main window.
 
-You can close the main window and continue in Chats. On a desktop with a
+Choose **+** → **New bot** to create a Bot directly in the standalone
+window. Its chat opens there when creation finishes. **Manage agent
+providers** opens Settings in the workspace. Return to **+** → **New bot**
+in the standalone window to resume your draft.
+
+When a Bot asks a question, the chat shows your answer above the reply that
+follows it.
+
+In a Bot conversation, select the panel icon beside the window controls
+to show or hide the context pane for routines and artifacts.
+Drag the divider beside the Bots list to adjust its width. Drag toward
+the edge to collapse the list to avatars, or double-click the divider to
+switch between avatars and the default list. Select an avatar or Inbox
+to open it beside the rail. Choosing **Show all** from a Bot’s thread
+picker expands the list.
+When the details panel sits beside the conversation, drag its inner edge
+to resize it. Double-click that divider to reset the details width. These
+widths last until you close the window.
+
+On Windows, the standalone window appears on the taskbar as **Koru Bots**
+with the first face from the workspace bubble. If no Bot is available, it uses
+the robot icon. Right-click that icon to choose **Show floating chat**,
+**Open workspace**, or **Pin to taskbar**.
+The pin opens or restores the Bots window even when Koru is hidden in
+the notification area.
+The same Koru installation runs both windows. The floating bubble stays
+off the taskbar.
+
+You can close the main window and continue in Bots. On a desktop with a
 notification area, Ctrl-click the main window’s close button to hide it
-while Chats stays open. Use **Open in main window** on a chat’s menu to
-bring the main window back. Opening a document or settings from Chats
+while Bots stays open. Use **Open in main window** on a chat’s menu to
+bring the main window back. Opening a document or settings from Bots
 also brings the main window forward.
 
 Both windows show the same sent messages. Each keeps its own unsent
@@ -7229,25 +7272,95 @@ words. Switching workspaces changes the list and clears the search and
 filters. Return to the original workspace and select the conversation
 to resume your draft while the window is open.
 
-#### Keep Chats above other apps on Windows
+#### Keep Bots above other apps on Windows
 
 Right-click **Bots** on the rail and choose **Open as floating chat**.
-Drag the bubble to move it. Hover to check the workspace and how many
+The workspace bubble shows up to four of your most recently active Bots.
+Ties follow the order in the Bots list. Click the bubble to open the workspace’s
+chat list. Drag a bubble to move it. If its chat is open, the chat hides while
+you drag and reopens beside the bubble when you let go. Your draft stays
+in place. Hover over the bubble to check the workspace and how many
 cards are waiting. The number includes low-priority results and pauses
-in Rooms without a lead. Click to open Chats or close its small window.
-You can also choose **Focus floating chat** on the rail.
+in Rooms without a lead. Click once to open Bots. If another window
+completely covers the chat, one click brings it back to the same conversation
+or Inbox card. Clicking the bubble while the chat is visible closes the chat.
+If you close the floating window while reviewing **Inbox**, reopen it from
+the shared bubble to return to the same Bot filter and card, as long as
+the card is still waiting. Koru remembers this position for the current
+session in that workspace.
+You can also choose **Show floating chat** on the rail or from the
+Koru Bots taskbar menu.
 
-**All threads** stays at the top even with **Only unread** on. Open it
+The right-click menu opens on the same side of the bubble as its chat.
+If you move the chat, the menu follows its new position on that display.
+
+Choose **Open workspace** to bring Koru forward. On the workspace bubble,
+choose **Bots** to give a Bot its own bubble, or **Rooms** to open a Room
+in the main window. In either list, type part of a name to select a match,
+then press Enter. Use the arrow keys to move through a long list.
+
+Right-click the workspace bubble and choose **Change avatar** to use a
+specific Bot’s face. This also changes the running **Koru Bots** window’s
+taskbar icon. A closed window’s pin keeps its original artwork.
+The choice is saved for this workspace on this device.
+Choose **Automatic** to show the group of recent Bots again. The
+bubble still opens the same chat list and shows the same notifications.
+Individually floated Bots keep their own faces.
+
+The face moves while a Bot in the bubble is working, unless you’ve
+turned off animations in Windows. A dot on the corner means there’s
+an unread reply. A count takes its place when cards are waiting.
+
+At 600 pixels wide, the floating conversation and Inbox show the Bots list on
+the left if the display scale leaves room for both columns. Widening the
+list alone opens the most recently active Bot beside it. If the list is
+filtered or no Bot is available, Inbox fills the right pane. Double-click the
+divider to switch between the list and a narrow rail of avatars. You can
+also drag the divider toward the list edge to collapse it, or drag it back
+to expand it. Three dots appear while the conversation loads, including
+when the only history is a group of routine runs.
+Use the chevron beside the Bot’s name in the conversation header to see
+its threads. You can switch threads while the avatar rail stays narrow.
+**Show all** expands the rail to display the full thread list beside the chat.
+Select **Context details** in the header or press Ctrl+J to open the panel on
+the right. At 800 pixels and wider it sits beside the conversation.
+At narrower widths it floats over the conversation. Press Ctrl+J again
+to close it.
+
+Drag the floating chat by its header to move the bubble with it. When the
+Bots list is beside a conversation or Inbox, you can also drag the
+**Bots** title or the empty space beside it.
+When you let go near a screen edge, the bubble can switch sides to stay visible.
+Drag an edge or corner to resize it. Each bubble remembers its own chat
+size. On a smaller display, Koru fits the chat to the available space
+and keeps your preferred size for larger displays.
+
+Hover over a button in the floating chat header to see what it does.
+When the chat list is hidden, use the back arrow or your mouse’s Back
+button to return to it. In two columns, Back moves focus to the list
+and keeps the conversation or Inbox open beside it. If you’re viewing
+a card, Back returns to the conversation or Inbox first.
+The mouse’s Forward button retraces those steps until you choose a new chat.
+Select the arrow pointing up and right to
+open that conversation in the main Koru window. The small chat closes
+once the main window opens the conversation. The bubble stays available.
+
+Use the search field to find a chat by name. Select the filter beside
+**+** to toggle **Only unread**.
+**Inbox** stays at the top even with **Only unread** on. Open it
 to start at **Needs you**. Reading a conversation leaves its cards
-waiting. Go back from a Bot’s chat to see its main chat and up to three
-more threads. Open the full list under that Bot to search older threads.
+waiting. Use the down arrow in a floating conversation to switch threads
+or choose **Show all** to search older threads. In two columns, the
+thread list opens beside the current conversation.
 Use F6 to reach the window controls, then Tab and Enter to choose one.
 Escape dismisses an open menu or card before leaving the chat.
 
-Switching workspaces takes the small window back to the list. Koru
+Switching workspaces opens the new workspace’s list, with Inbox beside
+it in two columns. Koru
 remembers where you placed the bubble in each workspace. Right-click
-the bubble and choose **Dock back to rail** to turn it off there.
-**Hide until a new card or reply** takes it off the screen temporarily.
+the shared bubble and choose **Close bubble** at the bottom of the menu to turn
+it off there. Koru and individual Bot bubbles stay open.
+**Hide until activity** takes it off the screen temporarily.
 It comes back when a card or reply arrives, even in another thread of
 a Bot. It also comes back if Koru cannot finish checking for changes.
 On the next launch the bubble is visible again.
@@ -7258,7 +7371,7 @@ ordinary window exits Koru even when the bubble is still on screen.
 
 #### Start a Room
 
-Select **New room** in **Bots → Chats**, the separate Chats window or
+Select **+ → New room** in **Bots**, the standalone Bots window or
 the floating chat list on Windows. Enter the topic and choose two to
 eight Bots. Use **Find bots** to narrow the list. Everyone in the Room
 can read its whole history.
@@ -7266,33 +7379,50 @@ can read its whole history.
 The first Bot you pick is the lead. To choose another, open **Lead** and
 select it. Choose **Create room**. In the main window, select the faces
 in the page chat header or choose **More actions → Members** to see
-who leads and choose another Bot. The separate and floating Chats
+who leads and choose another Bot. The standalone and floating Bots
 headers list the members and identify the lead. If creation has no
 confirmation, **Retry** checks the same request. Older services that
-cannot create a Room leave **New room** out of the list.
+cannot create a Room leave **New room** out of the **+** menu.
 
 The lead answers first when you don’t name anyone. Select a Bot with
 `@` to ask it directly. After it replies, that Bot answers your next
 unaddressed message. If the Bots pause after four handoffs, open
-**All threads**. There’s one card for the Room under the lead.
+**Inbox**. There’s one card for the Room under the lead.
 Choose **Continue 4 more rounds** or **Stop here**.
+
+On Windows, right-click an active Room in **Bots** and choose **Open as
+floating chat**. The bubble shows the same participant avatars as the
+chat list. Click it to open the Room. An unread dot belongs to that Room,
+and its Inbox cards stay with the lead Bot. Choose **Close bubble** from
+the bubble’s right-click menu to remove it from the desktop.
 
 #### Keep one Bot in its own bubble
 
-On Windows, hover over a Bot in Chats and click the pop-out icon.
-You can also choose **Float on its own** from the Bot’s menu or drag
+On Windows, right-click a Bot in the list and choose **Open as floating chat**.
+This option appears when the Bot doesn’t already have its own bubble.
+In the Bot’s full thread list, open **…** and choose **Show [Bot name] as a bubble**.
+You can also drag
 its row out of the window and release it on the desktop. Dragging
 onto a pane inside Koru still opens the Bot in that pane.
 
 Click the Bot’s face to open its chat. You can float several Bots.
-Each row says **Floating on its own**. To put one back, choose
-**Put back with the others** from the face or row menu, or drop the
-face onto the shared Bots bubble.
+To put one back, choose
+**Close bubble** at the bottom of the bubble’s right-click menu, or drop the
+face onto the shared Bots bubble. This closes only that Bot’s bubble.
+Its conversations remain in **Bots**.
+
+Closing Koru’s main window leaves the bubbles and their open chats on the
+desktop. Select a bubble to keep chatting. The arrow in a floating chat
+brings the main window back. Quitting Koru closes the bubbles too.
+
+Choose **Keep on top** in a floating chat or its Inbox to keep that
+window above other apps while you work. Choose **Unpin window** to
+return to normal window stacking. Each open chat has its own pin.
 
 Each face counts its own cards. The shared bubble counts the rest.
 A paused Room counts once, on its lead. If the lead is archived or
-the Room has no lead, the shared bubble counts the pause. **All
-threads** always shows the full list.
+the Room has no lead, the shared bubble counts the pause. **Inbox**
+always shows the full list.
 
 A Bot’s bubble normally stays with its workspace. Switch back to see
 it in the same place. A **Global** Bot’s bubble follows you between
@@ -7303,8 +7433,10 @@ ends a temporary hide.
 
 #### Review what needs you
 
-Choose **All threads** at the top of Chats. The number beside **Needs you**
-counts cards. One conversation can have several. You can answer a question,
+Choose **Inbox** at the top of **Bots**. The number beside **Needs you**
+counts cards and disappears when the queue is clear. A green checkmark
+shows when there’s nothing waiting. One conversation can have several
+cards. You can answer a question,
 approve or decline a request, retry or stop a failed start, read a routine
 result, or continue or stop a paused Room. A Room appears once, even if it
 has several Bots.
@@ -7315,17 +7447,39 @@ before results at the same priority. The oldest item comes first in each
 group. Several results from a routine share a row. Open it to see the
 oldest one.
 
-Use the filters to see one Bot or Room. In a Bot's **Main** conversation,
-choose the number beside the composer to open just that Bot's queue.
-A single card opens directly. Filter by routine or choose **Chats** for
-the rest. A card attached to an assignment stays in its conversation.
+Choose **All Bots** or a Bot or Room to filter the list. Each chip shows
+its waiting count. Open a card from **Inbox** and those filters stay at
+the top. Use the back arrow to return to the list.
+
+In a floating Inbox, select a routine’s name to filter its Bot’s waiting
+results. Select the priority under the title to move the routine up or
+down the queue. Use the pause icon beside the next run to pause the
+routine without clearing results. Select the play icon to resume it.
+
+Select the run duration or token count to see reported usage and open
+**View metrics**. Choose **…** to edit the routine or clear results.
+You can also right-click a result row for these actions.
+When you scroll a long result, the reply field and actions stay at the
+bottom of the window.
+
+In the reply field, **+** inserts a file or folder path as visible text.
+The file stays on your computer. You can edit or remove the path before
+sending. The microphone dictates into the draft. Stop recording and
+review the words before choosing **Send**.
+
+In a Bot’s **Main** conversation, choose the number beside the composer
+to review cards right in the chat. Choose it again to close the card.
+Right-click the number to pick a routine. A card attached to an
+assignment stays in its conversation.
 
 If the Bot's provider disconnects, Koru can still accept an ordinary
 answer or approval and resume the work later. If any question in the
 form asks for a secret, wait for a live connection. A failed send leaves
 your draft on the card.
 
-**Next** leaves the card waiting. At the end, choose **Go through them**
+Use the arrows beside the card number to move through the review. The
+back arrow beside the waiting count returns to the list. **Next** leaves
+the card waiting. At the end, choose **Go through them**
 to make another pass through anything you left. New work can change the
 list while you read. Your open card stays in place.
 
@@ -7336,8 +7490,11 @@ They do not add to the count.
 
 Right-click the composer count or a card's Bot heading to choose a routine
 or clear results. **Clear all** affects only the results counted for that Bot
-when the menu opened. A routine row's **…** menu can also clear its own
-results, pause the routine, open its instructions or show its metrics.
+when the menu opened. Select **…** to open a routine’s options over the
+list. Click outside the menu or press **Esc** to close it. You can clear
+the routine’s results, pause it, open its instructions or show its metrics.
+The confirmation opens with **Cancel** selected. Choose **Clear and pause**
+to clear the counted results and pause future runs of that routine.
 A deleted routine keeps its earlier results but has no settings to change.
 
 Choose **High**, **Normal** or **Low** when creating or editing a routine,
@@ -7388,6 +7545,10 @@ Bots are read-only; continue your own discussion in the originating chat.
 Assigned work stays with the Bots you choose. In a shared Room, you
 can address a participant with `@`. See [Working with several Bots](#working-with-several-bots).
 
+In a Bot’s main chat, consecutive quiet updates such as finished Routine
+runs appear together. Select the summary to see the individual updates.
+Work in progress and items that need your attention stay visible separately.
+
 Bot chats follow new replies at the bottom. Scroll up to read earlier messages
 without being pulled away; return to the bottom to follow again. Sending does
 not lift your message to the top or add an empty area beneath it. The model
@@ -7436,7 +7597,7 @@ less detail. Producing this label does not make another AI request or consume
 additional model tokens.
 
 Messages arriving in the same conversation while a Bot is answering wait for
-its next turn. Bot chats do not offer branching; use **New conversation** to
+its next turn. Bot chats do not offer branching; use **New thread** to
 start another discussion.
 
 Saved outputs appear as cards beside the conversation. Main also lists outputs
@@ -7457,9 +7618,14 @@ Ask a Bot to create a routine, then choose **Routines** in the context pane to r
 timing, time zone and separate access. New routines start on; existing paused
 routines stay paused. **Run now** requests one occurrence without changing that setting. History
 shows what actually happened, including missed or busy occurrences, and keeps
-each occurrence's own reply. Select a completed result to review that exact
+each occurrence's own reply. In **Runs**, a failed run shows the reason Koru
+recorded under **Failed**. If Koru couldn’t finish provider setup, check
+the Bot’s provider and model in **Settings**. A failed run leaves the next
+scheduled run in place.
+
+Select a completed result to review that exact
 result above the Bot's main composer. This view has **More** for long
-results. To work through pending results, use [All threads](#review-what-needs-you).
+results. To work through pending results, use [Inbox](#review-what-needs-you).
 **Done** marks a result read and keeps it in history. A reply from its card
 goes to the Bot's Main conversation. A result cleared before you send stays
 cleared, and your text stays available to copy. You can still respond to
@@ -7605,9 +7771,14 @@ handoffs waiting in the queue.
 Permanently deleting a Bot leaves the shared history and results in
 the Room. If the lead is gone, pick a replacement or address a
 remaining participant. If no Bots remain, you can still read the
-conversation and open its results. Choose **Rooms** in Chats to find
+conversation and open its results. Choose **Rooms** in **Bots** to find
 it even if the original link is gone. Add a Bot to resume work.
-To restore a Room or confirm **Delete room**, open the app's **Trash**
+Right-click a Room in **Bots** and choose **Archive** to hide it from the list.
+To bring it back, open the Bots **…** menu, select **Show archived**, then
+right-click the Room and choose **Unarchive**.
+
+To remove a Room, right-click it, choose **Move to Trash**, then confirm
+**Move room to Trash**. To restore a Room or confirm **Delete room**, open the app's **Trash**
 and choose **Rooms** in the header menu. Permanent
 deletion removes the conversation and its shared files.
 
@@ -7676,7 +7847,7 @@ In **Bot settings → Access**, turn on **Available in every workspace
 in this profile**. This switch takes effect immediately. If you don’t
 see it, check that the Bot is active and your Koru service is up to date.
 
-The Bot now appears as **Global** in Chats. You can assign work to it,
+The Bot now appears as **Global** in the Bots list. You can assign work to it,
 invite it to a Room and answer its cards from any workspace in the
 profile. Answer a card once and it leaves every list. A workspace name
 beside the sender shows where a request began. The Bot keeps its original

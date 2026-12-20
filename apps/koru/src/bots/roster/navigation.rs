@@ -14,8 +14,14 @@ pub(super) struct Navigation {
     pub drag: Option<Drag>,
     pub unread: HashSet<BotId>,
     pub current: Option<ChatId>,
+    pub pending_threads: Option<(BotId, threads::RowIntent)>,
     floating: Vec<uuid::Uuid>,
-    float_request: Option<(BotId, Words, Option<(i32, i32)>)>,
+    float_request: Option<FloatRequest>,
+}
+
+enum FloatRequest {
+    Bot(BotId, Words, Option<(i32, i32)>),
+    Room(ChatId),
 }
 
 pub(super) struct Drag {
@@ -25,12 +31,6 @@ pub(super) struct Drag {
     armed: bool,
 }
 
-pub(crate) fn float_key(bot: BotId, on: bool) -> Key {
-    Key::model(
-        bot.as_uuid().as_u128(),
-        if on { "bot-put-back" } else { "bot-float" },
-    )
-}
 pub(crate) fn more_key(bot: BotId) -> Key {
     Key::model(bot.as_uuid().as_u128(), "bot-more")
 }
@@ -93,24 +93,51 @@ impl BotsRoster {
         if self.float_action(bot) != Some(action) {
             return false;
         }
-        self.navigation.float_request = Some((bot, action, at));
+        self.navigation.float_request = Some(FloatRequest::Bot(bot, action, at));
+        true
+    }
+    pub(crate) fn floating_room_owner(&self, chat: ChatId) -> Option<&RosterBot> {
+        let room = self.listed_room(chat)?;
+        if self.writes_blocked()
+            || room.lifecycle != "active"
+            || self.workspace?.as_uuid() != room.room.workspace_id
+        {
+            return None;
+        }
+        self.row(BotId::from_uuid(room.bot?))
+            .filter(|owner| !owner.archived)
+    }
+    pub(crate) fn can_float_room(&self, chat: ChatId) -> bool {
+        koru_window::non_activating::is_supported()
+            && !self.navigation.floating.contains(&chat.as_uuid())
+            && self.floating_room_owner(chat).is_some()
+    }
+    pub(crate) fn request_float_room(&mut self, chat: ChatId) -> bool {
+        if !self.can_float_room(chat) {
+            return false;
+        }
+        self.navigation.float_request = Some(FloatRequest::Room(chat));
         true
     }
     pub(crate) fn take_float(&mut self) -> Option<koru_workspace_host::FloatCommand> {
         use koru_workspace_host::{FloatCommand, ItemAction};
-        let (bot, word, at) = self.navigation.float_request.take()?;
-        if self.float_action(bot) != Some(word) {
-            return None;
-        }
-        let workspace = koru_core::WorkspaceId::from_uuid(self.workspace?.as_uuid());
-        let action = if word == Words::FloatBotBack {
-            ItemAction::Dock
-        } else {
-            ItemAction::Pin(at)
+        let (id, action) = match self.navigation.float_request.take()? {
+            FloatRequest::Bot(bot, word, at) if self.float_action(bot) == Some(word) => {
+                let action = if word == Words::FloatBotBack {
+                    ItemAction::Dock
+                } else {
+                    ItemAction::Pin(at)
+                };
+                (bot.as_uuid(), action)
+            }
+            FloatRequest::Room(chat) if self.can_float_room(chat) => {
+                (chat.as_uuid(), ItemAction::Pin(None))
+            }
+            _ => return None,
         };
         Some(FloatCommand::Item {
-            workspace,
-            id: bot.as_uuid(),
+            workspace: koru_core::WorkspaceId::from_uuid(self.workspace?.as_uuid()),
+            id,
             action,
         })
     }
@@ -128,35 +155,10 @@ impl BotsRoster {
             Some((x.round() as i32, y.round() as i32)),
         )
     }
-    pub(super) fn float_button(&self, bot: &RosterBot) -> Option<El> {
-        self.float_action(bot.id)?;
-        let on = self.floating(bot.id);
-        if !on && self.hover != Some(bot.id) {
-            return None;
-        }
-        Some(
-            koru_draw::el::boxed("Float Bot")
-                .id(float_key(bot.id, on))
-                .w(metrics::TRAILING_LANE_W)
-                .h(metrics::NAV_ROW_MIN)
-                .hit()
-                .states(&BOT_ROW_STATES)
-                .action(Action::Click)
-                .semantics(Role::Button)
-                .name_text(self.float_label(bot))
-                .radius(Radius::S)
-                .child(
-                    icon(
-                        if on {
-                            icons::WINDOW_RESTORE
-                        } else {
-                            icons::POP_OUT
-                        },
-                        IconSize::S,
-                    )
-                    .decorative(),
-                ),
-        )
+    pub(crate) fn current_thread(&self, bot: BotId) -> Option<ChatId> {
+        self.navigation
+            .current
+            .filter(|_| self.selected == Some(bot))
     }
     pub(crate) fn set_current_conversation(&mut self, current: Option<(BotId, ChatId)>) -> bool {
         let chat = current.map(|(_, chat)| chat);
@@ -167,6 +169,13 @@ impl BotsRoster {
         self.navigation.current = chat;
         if self.selected != bot {
             self.threads = Default::default();
+        }
+        if self
+            .navigation
+            .pending_threads
+            .is_some_and(|(id, _)| Some(id) != bot)
+        {
+            self.navigation.pending_threads = None;
         }
         self.selected = bot;
         if changed {
@@ -206,7 +215,7 @@ impl BotsRoster {
                 key == row_key(*bot)
                     || key == more_key(*bot)
                     || key == archived_key(*bot)
-                    || key == float_key(*bot, self.floating(*bot))
+                    || self.thread_control_owner(key) == Some(*bot)
             });
         let Some(bot) = bot else {
             return false;
@@ -351,6 +360,7 @@ impl BotsRoster {
         self.navigation.float_request = None;
         self.navigation.unread.clear();
         self.navigation.current = None;
+        self.navigation.pending_threads = None;
     }
 
     pub(super) fn carried_key(&self) -> Option<Key> {

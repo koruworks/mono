@@ -4,6 +4,7 @@
 use super::super::{
     accessibility::{Shell, bot_key, bot_occurrence, bot_tab_semantics, instance_of, queue_nodes},
     bot_context::panel_semantics,
+    new_bot,
 };
 use super::*;
 use crate::panes::explore::accessibility::{Context, bots};
@@ -13,6 +14,7 @@ use koru_workspace_host::accessibility::{
 };
 
 const MENU: &str = "chats-window-menu";
+const DETAILS: &str = "chats-window-context";
 
 impl Chats {
     fn cx(&self, view: ViewSlot) -> Shell {
@@ -44,11 +46,13 @@ impl Chats {
         let mut r = Revision::new();
         r.f32(self.viewport.0)
             .f32(self.viewport.1)
+            .f32(self.list.w)
+            .f32(self.body.w)
             .u64(self.visit)
             .u64(self.focus as u64)
             .str(t(
                 crate::format::lang(),
-                self.voice.notice.map_or(Words::ChatsTitle, |n| n.0),
+                self.voice.notice.map_or(Words::BotsTitle, |n| n.0),
             ));
         if let Some(menu) = &self.menu {
             r.u64(menu.popup.row_instance(0))
@@ -58,11 +62,15 @@ impl Chats {
             r.str(dialog.body())
                 .bool(dialog.focused() == Some(koru_ui::confirm::Outcome::Confirm));
         }
+        if let Some(dialog) = self.creation.dialog() {
+            dialog.revise(&mut r);
+        }
         if let Some(form) = self.roster.room_form() {
             form.revise(&mut r);
         }
         bots::revise(&self.roster, &mut r);
         r.bool(self.room_chip)
+            .bool(self.section.is_some())
             .bool(self.in_queue)
             .bool(self.compact)
             .str(self.compact_focus.map_or("", compact::Button::part));
@@ -96,6 +104,11 @@ impl Chats {
         r.finish()
     }
     pub(super) fn nodes(&self, view: ViewSlot) -> Vec<SemanticNode> {
+        if let Some(dialog) = self.creation.dialog() {
+            return new_bot::dialog_semantics(dialog, &self.cx(view))
+                .into_iter()
+                .collect();
+        }
         if let Some(form) = self.roster.room_form() {
             return form.semantics(self.window, view).into_iter().collect();
         }
@@ -144,6 +157,7 @@ impl Chats {
                 .items()
                 .iter()
                 .enumerate()
+                .filter(|(_, action)| **action != MenuAction::Divider)
                 .map(|(i, action)| {
                     SemanticNode::new(
                         cx.instance(MENU, m.popup.row_instance(i), ControlPart::ROOT),
@@ -156,9 +170,30 @@ impl Chats {
                 .collect();
         }
         let mut out = Vec::new();
+        if let Some(rect) = self.context_button() {
+            out.push(
+                SemanticNode::new(
+                    cx.instance(DETAILS, self.visit, ControlPart::ROOT),
+                    Role::Button,
+                )
+                .with_label(MenuAction::ThreadDetails.label().into_owned())
+                .with_bounds(rect)
+                .with_toggled(self.section.is_some())
+                .with_actions([Action::Click]),
+            );
+        }
         if self.compact && !self.panel.floating {
+            if self.split_chat() {
+                out.extend(bots::semantics(
+                    &self.roster,
+                    &self.list_cx(view),
+                    self.list.y,
+                ));
+            }
             if let Some(s) = self.small() {
-                for (id, label, rect, action) in s.view.controls() {
+                for (id, label, mut rect, action) in s.view.controls() {
+                    rect.x += self.body.x;
+                    rect.y += self.body.y;
                     let target = cx.instance("compact-chat", self.small_id(id), ControlPart::ROOT);
                     let node = if let Some(text) = s.view.field_value(id) {
                         SemanticNode::new(target, Role::MultilineTextInput)
@@ -176,8 +211,8 @@ impl Chats {
                     && let Some(body) = s.view.body()
                 {
                     let mut composer = s.view.surface().composer_box();
-                    composer.x += body.x;
-                    composer.y += body.y;
+                    composer.x += self.body.x + body.x;
+                    composer.y += self.body.y + body.y;
                     out.push(
                         SemanticNode::new(
                             cx.instance("compact-composer", self.visit, ControlPart::ROOT),
@@ -232,17 +267,21 @@ impl Chats {
                 }
             }
         } else if !self.panel.floating {
-            out.push(
-                SemanticNode::new(
-                    cx.surface("chats-window", ControlPart::new("title")),
-                    Role::Heading,
-                )
-                .with_label(t(
-                    cx.lang,
-                    self.voice.notice.map_or(Words::ChatsTitle, |n| n.0),
-                ))
-                .with_bounds(Rect::new(0., 0., self.viewport.0, theme::CAPTION_H)),
-            );
+            if let Some((notice, _)) = self.voice.notice {
+                out.push(
+                    SemanticNode::new(
+                        cx.surface("chats-window", ControlPart::new("title")),
+                        Role::Label,
+                    )
+                    .with_label(t(cx.lang, notice))
+                    .with_bounds(Rect::new(
+                        0.,
+                        0.,
+                        self.viewport.0,
+                        theme::CAPTION_H,
+                    )),
+                );
+            }
             out.extend(bots::semantics(
                 &self.roster,
                 &self.list_cx(view),
@@ -279,6 +318,9 @@ impl Chats {
         out
     }
     pub(super) fn focused_control(&self, view: ViewSlot) -> Option<Occurrence> {
+        if let Some(dialog) = self.creation.dialog() {
+            return Some(new_bot::occurrence_of(&self.cx(view), dialog.focus()));
+        }
         if let Some(form) = self.roster.room_form() {
             return Some(form.focused(self.window, view));
         }
@@ -341,6 +383,13 @@ impl Chats {
         if target.window != self.window || target.view != self.slot {
             return false;
         }
+        if let Some(dialog) = self.creation.dialog_mut() {
+            let Some(key) = new_bot::new_bot_key(target) else {
+                return false;
+            };
+            let outcome = new_bot::apply_dialog_action(dialog, key, action, data);
+            return self.settle_creation(outcome);
+        }
         if let Some(form) = self.roster.room_form_mut() {
             return form.action(&mut self.engine, target, action, data);
         }
@@ -370,6 +419,9 @@ impl Chats {
                 Action::Click => self.choose(Some(i)),
                 _ => false,
             };
+        }
+        if let Some(id) = instance_of(target, DETAILS) {
+            return id == self.visit && action == Action::Click && self.toggle_details();
         }
         if let Some(id) = instance_of(target, library::SURFACE) {
             self.sync_panel();
@@ -474,9 +526,7 @@ impl Chats {
             }
             return ok;
         }
-        if (!self.compact || self.on_list())
-            && bots::action(&mut self.roster, self.list, target, action).is_some()
-        {
+        if self.list.w > 0. && bots::action(&mut self.roster, self.list, target, action).is_some() {
             self.compact_focus = None;
             self.focus_on(Focus::List);
             return true;

@@ -55,6 +55,7 @@ fn shared_roster_shows_restart_dims_cached_rows_and_retires_denied_snapshots() {
     roster.set_scope(Some(scope));
     let snapshot = std::sync::Arc::new(crate::bots_hub::Snapshot {
         progress: None,
+        archived_rooms: vec![],
         room_replies: vec![],
         rooms: vec![],
         features: Default::default(),
@@ -947,6 +948,45 @@ fn archived_asked(f: &Fixture) -> u64 {
             _ => continue,
         }
     }
+}
+
+#[test]
+fn search_close_lives_inside_the_field_without_covering_text() {
+    let _theme = crate::tests::lock_theme();
+    let mut roster = BotsRoster::default();
+    roster.inbox_fixture(WorkspaceId::new(), vec![], vec![], vec![], 0);
+    for lang in koru_i18n::Lang::ALL {
+        roster.lang = lang;
+        assert!(roster.press_key(inbox::SEARCH));
+        let (x, y) = roster.with_input_frame(area(), top(), |_, frame| {
+            let outer = frame.rect_of("Search chats").unwrap();
+            let field = frame.node(inbox::FIELD).unwrap().rect;
+            let close = frame.node(inbox::SEARCH).unwrap().rect;
+            assert!(close.x > outer.x && close.x + close.w < outer.x + outer.w);
+            assert!(close.x + close.w <= field.x || field.x + field.w <= close.x);
+            close.centre()
+        });
+        assert!(roster.mouse_down(area(), top(), x, y));
+        assert!(roster.inbox.input.is_none());
+    }
+}
+
+#[test]
+fn status_menu_keeps_category_and_search_when_switching_read_state() {
+    let mut roster = BotsRoster::default();
+    roster.inbox_fixture(WorkspaceId::new(), vec![], vec![], vec![], 0);
+    assert!(roster.press_key(inbox::BOTS));
+    roster.inbox.filters.search("Atlas");
+    let original = roster.inbox.filters.clone();
+    assert!(roster.press_key(inbox::FILTER));
+    assert!(roster.take_filter_menu());
+    assert!(!roster.take_add_menu());
+    assert_eq!(roster.inbox.filters, original);
+    assert!(roster.set_unread_filter(true));
+    assert!(roster.set_unread_filter(true));
+    assert!(roster.only_unread());
+    assert!(roster.set_unread_filter(false));
+    assert_eq!(roster.inbox.filters, original);
 }
 
 /// **The Archived filter** (S14): closed, it asks nothing; opened, it asks
@@ -2487,6 +2527,7 @@ fn all_threads_exposes_card_count_to_the_keyboard_and_native_roster_tree() {
     }));
     let snapshot = crate::bots_hub::Snapshot {
         progress: None,
+        archived_rooms: vec![],
         room_replies: vec![],
         rooms: vec![],
         features: Default::default(),
@@ -2517,10 +2558,18 @@ fn all_threads_exposes_card_count_to_the_keyboard_and_native_roster_tree() {
         ..Default::default()
     });
     assert_eq!(roster.waiting_count(), Some(6));
+    roster.with_input_frame(area(), top(), |_, frame| {
+        let tile = frame.rect_of("Threads avatar").unwrap();
+        let face = frame.rect_of("Bot face").unwrap();
+        assert_eq!((tile.x, tile.w), (face.x, face.w));
+        let count = frame.rect_of("Thread activity").unwrap();
+        assert!(frame.rect_of("Waiting cards").is_none());
+        assert!(count.x >= tile.x + tile.w && count.x + count.w <= area().w);
+    });
     assert_eq!(roster.keyboard_stops().first(), Some(&ALL_THREADS));
     assert!(roster.focus_queue());
     let tree = crate::panes::explore::accessibility::roster_tree(&roster);
-    crate::bots::tests::assert_publishable("All threads", &tree);
+    crate::bots::tests::assert_publishable("Inbox", &tree);
     assert!(
         tree.iter()
             .any(|node| node.label.as_ref().is_some_and(|s| s.contains('6')))
@@ -2554,6 +2603,7 @@ impl BotsRoster {
             snapshot: Some(std::sync::Arc::new(crate::bots_hub::Snapshot {
                 progress: None,
                 features: Default::default(),
+                archived_rooms: vec![],
                 room_replies,
                 rooms,
                 bots,
@@ -2647,9 +2697,26 @@ fn zero_waiting_still_has_one_queue_row_and_only_unread_never_hides_it() {
     let _theme = crate::tests::lock_theme();
     let mut roster = BotsRoster::default();
     roster.inbox_fixture(WorkspaceId::new(), vec![], vec![], vec![], 0);
+    roster.with_input_frame(area(), top(), |_, frame| {
+        assert!(frame.node(inbox::SEARCH).is_none());
+        assert!(frame.node(inbox::FIELD).is_none());
+        assert!(frame.node(inbox::NEW_ROOM).is_none());
+        let filter = frame.node(inbox::FILTER).unwrap().rect;
+        let all = frame.node(inbox::ALL).unwrap().rect;
+        let bots = frame.node(inbox::BOTS).unwrap().rect;
+        assert_eq!(all.x, frame.node(inbox::TITLE).unwrap().rect.x);
+        assert_eq!(all.x, frame.rect_of("Threads avatar").unwrap().x);
+        assert!(filter.y + filter.h <= all.y);
+        assert!(
+            all.w > 30. && all.w < bots.w && all.h == 30.,
+            "{all:?} {bots:?}"
+        );
+        assert!(frame.rect_of("Waiting cards").is_none());
+        assert_eq!(frame.rect_of("Threads avatar").unwrap().w, 36.);
+    });
     for (key, words) in [
-        (inbox::SEARCH, Words::InboxSearch),
-        (inbox::UNREAD, Words::InboxOnlyUnread),
+        (inbox::ADD, Words::ChatsNew),
+        (inbox::FILTER, Words::A11yTaskFilters),
     ] {
         let (x, y) = roster.with_input_frame(area(), top(), |_, frame| {
             frame.node(key).unwrap().rect.centre()
@@ -2677,7 +2744,11 @@ fn zero_waiting_still_has_one_queue_row_and_only_unread_never_hides_it() {
             let Some(Name::Text(label)) = &frame.node(ALL_THREADS).unwrap().label else {
                 panic!("missing queue name")
             };
-            assert!(label.contains('0'), "{label}");
+            assert!(
+                label.contains(t(roster.lang, Words::QueueAllDone)),
+                "{label}"
+            );
+            assert!(frame.rect_of("Thread activity").is_some());
         });
         assert!(roster.press_key(ALL_THREADS) && roster.take_queue());
         let tree = crate::panes::explore::accessibility::roster_tree(&roster);
@@ -2714,8 +2785,9 @@ fn paused_and_empty_names_stay_visible_beside_the_face_in_both_directions() {
                     inbox::ALL,
                     inbox::BOTS,
                     inbox::ROOMS,
-                    inbox::SEARCH,
-                    inbox::UNREAD,
+                    inbox::ADD,
+                    inbox::OPTIONS,
+                    inbox::FILTER,
                 ] {
                     let r = frame.node(k).unwrap().rect;
                     assert!(
@@ -2729,7 +2801,7 @@ fn paused_and_empty_names_stay_visible_beside_the_face_in_both_directions() {
 }
 
 #[test]
-fn floating_row_uses_actual_hit_areas_and_stale_actions_do_not_repin() {
+fn bot_row_has_thread_controls_and_stale_float_actions_do_not_repin() {
     use koru_workspace_host::{FloatCommand, ItemAction};
     let mut f = fixture();
     let bot = f.bot(&"λ أطلس 見本 ".repeat(20));
@@ -2738,22 +2810,23 @@ fn floating_row_uses_actual_hit_areas_and_stale_actions_do_not_repin() {
     let (x, y) = frame_of(&f.roster).node(row_key(id)).unwrap().rect.centre();
     f.roster.mouse_move(area(), top(), x, y);
     let frame = frame_of(&f.roster);
+    assert!(frame.nodes.iter().all(|n| n.name != "Float Bot"));
+    for part in ["bot-expand-threads", "bot-start-thread"] {
+        let key = Key::model(id.as_uuid().as_u128(), part);
+        let (ax, ay) = frame.node(key).unwrap().rect.centre();
+        assert_eq!(frame.hit_at(ax, ay), Some(key));
+    }
     if !koru_window::non_activating::is_supported() {
-        assert!(!frame.contains(float_key(id, false)));
         return;
     }
-    let button = frame.node(float_key(id, false)).unwrap().rect;
-    let (ax, ay) = button.centre();
-    assert_eq!(frame.hit_at(ax, ay), Some(float_key(id, false)));
-    assert!(f.roster.mouse_down(area(), top(), ax, ay));
+    assert!(f.roster.request_float(id, Words::SmallChatFloat, None));
     assert!(
         matches!(f.roster.take_float(), Some(FloatCommand::Item{id:uuid,action:ItemAction::Pin(None),..}) if uuid==id.as_uuid())
     );
     assert!(f.roster.set_floating(&[id.as_uuid()]));
     assert!(!f.roster.request_float(id, Words::SmallChatFloat, None));
     let current = frame_of(&f.roster);
-    assert!(!current.contains(float_key(id, false)));
-    assert!(current.contains(float_key(id, true)));
+    assert!(current.nodes.iter().all(|n| n.name != "Float Bot"));
     assert!(
         f.roster
             .accessible_name(f.roster.row(id).unwrap())

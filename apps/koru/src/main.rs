@@ -115,6 +115,7 @@ struct Manager {
     /// hidden and shown; ended on quit, on a last-document quit, and by
     /// End chat. `None` until Contact support is first chosen.
     support: Option<support::Session>,
+    floating_inbox: mainview::chats_window::InboxMemory,
     /// Real workspace chrome, with inert services and no content identity,
     /// shown only while the required setup modal owns the window.
     setup_background: Option<Box<MainView>>,
@@ -191,6 +192,8 @@ impl Host for Manager {
             let mut chat = mainview::chats_window::Chats::compact(scope);
             if let Some(id) = item {
                 chat.attach_item(id);
+            } else {
+                chat.attach_inbox_memory(self.floating_inbox.clone());
             }
             ManagerView::Chats(Box::new(chat))
         } else {
@@ -412,6 +415,10 @@ impl Host for Manager {
     /// its own window; the taskbar module only signals that one is owed.
     fn take_activation_focus(&self) -> bool {
         crate::taskbar::take_foreground()
+    }
+
+    fn take_floating_chat_activation(&self) -> bool {
+        crate::taskbar::take_floating_chat()
     }
 
     /// A Jump List *Search* click. The overlay is the agent's, so the host
@@ -828,7 +835,14 @@ fn main() {
             || std::env::args().any(|arg| {
                 matches!(
                     arg.as_str(),
-                    "--search" | "--new-document" | "--open" | "--open-document" | "--open-trash"
+                    "--bots"
+                        | "--floating-chat"
+                        | "--show-workspace"
+                        | "--search"
+                        | "--new-document"
+                        | "--open"
+                        | "--open-document"
+                        | "--open-trash"
                 ) || arg.starts_with("--open=")
                     || arg.starts_with("--open-document=")
                     || arg.starts_with("--open-trash=")
@@ -905,6 +919,9 @@ fn main() {
     let new_document = run && std::env::args().any(|arg| arg == "--new-document");
     // `--search` is how the taskbar's *Search* task asks for the global overlay.
     let search = run && std::env::args().any(|arg| arg == "--search");
+    let bots = run && std::env::args().any(|arg| arg == "--bots");
+    let floating_chat = run && std::env::args().any(|arg| arg == "--floating-chat");
+    let show_workspace = run && std::env::args().any(|arg| arg == "--show-workspace");
     // `--open <id>` is how a Recent entry names its document. Read here rather
     // than in the shell because it is the taskbar's business, and the shell's
     // parser has already accepted or rejected the whole line above.
@@ -947,14 +964,22 @@ fn main() {
         || koru_workspace_host::cli::root_from_args().is_some()
         || koru_env::value(koru_env::name::KORU_ROOT).is_some();
     let has_extra_args = std::env::args().nth(1).is_some();
-    let request = taskbar::resolve_launch_activation(
-        search,
-        new_document,
-        open_document,
-        open,
-        has_extra_args,
-        custom_root,
-    );
+    let request = if bots {
+        Some(taskbar::Activation::Bots)
+    } else if floating_chat {
+        Some(taskbar::Activation::FloatingChat)
+    } else if show_workspace {
+        Some(taskbar::Activation::Foreground)
+    } else {
+        taskbar::resolve_launch_activation(
+            search,
+            new_document,
+            open_document,
+            open,
+            has_extra_args,
+            custom_root,
+        )
+    };
     let span = koru_core::timing::Span::start("taskbar");
     let handed_off = run && !force_new_window && !picked_root && taskbar::prepare(request);
     tracing::info!(
@@ -969,6 +994,11 @@ fn main() {
     );
     if handed_off {
         return;
+    }
+    if bots {
+        taskbar::request_bots();
+    } else if floating_chat {
+        taskbar::request_floating_chat();
     }
     if run && !picked_root {
         taskbar::install_jump_list();
@@ -1046,6 +1076,7 @@ fn main() {
             match_text,
             search_enabled: !no_search,
             support: None,
+            floating_inbox: Default::default(),
             setup_background: None,
             test_upgrade,
             agent,

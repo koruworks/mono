@@ -242,7 +242,7 @@ pub(super) fn room_pages(
                 return Err(Problem::Offline);
             }
             previous = Some(room.thread);
-            if room.lifecycle == "active" {
+            if matches!(room.lifecycle.as_str(), "active" | "archived") {
                 rooms.push(room);
             }
         }
@@ -317,6 +317,9 @@ impl Reader for Gateway {
                     clock.stamp.and_then(|s| s.membership),
                 )?
             };
+            // Archived rooms remain discoverable without contributing unread replies.
+            let (rooms, archived_rooms): (Vec<_>, Vec<_>) =
+                rooms.into_iter().partition(|r| r.lifecycle == "active");
             let room_replies = room_replies(clock, &rooms, |targets| {
                 use koru_api_client::bot_threads::{Command, Response};
                 let Response::ReferenceSummaries { stamp, items } = client
@@ -358,6 +361,7 @@ impl Reader for Gateway {
                 bots,
                 activity,
                 rooms,
+                archived_rooms,
                 room_replies,
                 creations,
                 waiting,

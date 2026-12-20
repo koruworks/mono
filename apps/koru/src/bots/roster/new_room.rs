@@ -95,7 +95,7 @@ pub(crate) struct RoomForm {
 }
 
 impl BotsRoster {
-    pub(super) fn offers_room(&self) -> bool {
+    pub(crate) fn offers_room(&self) -> bool {
         self.workspace.is_some()
             && !self.writes_blocked()
             && self
@@ -129,7 +129,7 @@ impl BotsRoster {
             return false;
         };
         self.cancel_drag();
-        self.focus = Some(inbox::NEW_ROOM);
+        self.focus = Some(if self.compact { inbox::ALL } else { inbox::ADD });
         self.reveal_owed = true;
         if let Some(form) = self.inbox.form.as_mut().filter(|f| f.held()) {
             form.closed = false;
@@ -402,7 +402,7 @@ impl RoomForm {
         });
         let (reply, rx) = mpsc::sync_channel(1);
         if link.is_some_and(|link| {
-            link.send(Command::CreateRoom {
+            link.send(Command::Room {
                 command: Box::new(request.command()),
                 reply,
             })

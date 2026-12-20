@@ -250,14 +250,14 @@ batch's counts.
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 409 |
+| domain crate source files | 410 |
 | domain crate lib.rs modules | 310 |
 | domain crate lib.rs public modules | 133 |
-| domain crate modules excluded | 103 |
+| domain crate modules excluded | 102 |
 | app crates baselined | 5 |
 | app source files | 422 |
 | app files baselined | 24 |
-| app modules classified | 321 |
+| app modules classified | 322 |
 | app modules excluded | 177 |
 | records: app crates | 68 |
 | native files: Android | 30 |
@@ -2731,13 +2731,15 @@ next, and for the stories that will read these records.
   native partial, and its page when it says not applicable; a desktop
   record's phone cell is never `Existing`.
 
-### All threads and the main-conversation pill
+### Inbox and the main-conversation pill
 
 `C-AI-WAITING-ROW` maps to `koru_ai_ui::waiting_row`. Its title, source and
 state make one control. The desktop tab in `H-APP-TAB-HOSTS` owns the
 read-only list and card fixture in `bots/queue/tests.rs`. `C-AI-COMPOSER`
-accepts the count and returns an intent. `mainview::bot_queue` routes that
-intent without drawing. These records have no standalone story yet.
+accepts the count and opens the Bot’s existing review in the conversation.
+The Inbox keeps its Bot filters and uses the same formatted result body.
+`mainview::bot_queue` routes overflow and clear requests without drawing.
+These records have no standalone story yet.
 
 ### Small chat
 

@@ -8,7 +8,12 @@ use koru_ai_core::bots::threads::ReplyPosition;
 fn page_frame_tracks_the_page_not_the_window() {
     for rtl in [false, true] {
         let area = Rect::new(100., 20., 940., 724.);
-        let b = paint::layout(area, rtl, true).unwrap();
+        let reader = paint::layout(area, rtl, true, true).unwrap().chat.unwrap();
+        assert_eq!(
+            (reader.x, reader.y, reader.w, reader.h),
+            (area.x, area.y, area.w, area.h)
+        );
+        let b = paint::layout(area, rtl, true, false).unwrap();
         let c = b.chat.unwrap();
         assert_eq!((c.w, c.h, b.bubble.w, b.bubble.h), (380., 580., 56., 56.));
         assert_eq!((c.x, c.y), (if rtl { 116. } else { 644. }, 72.));
@@ -17,7 +22,10 @@ fn page_frame_tracks_the_page_not_the_window() {
             (if rtl { 116. } else { 968. }, 664.)
         );
         let narrow = Rect::new(86., 150., 719., 600.);
-        let c = paint::layout(narrow, rtl, true).unwrap().chat.unwrap();
+        let c = paint::layout(narrow, rtl, true, false)
+            .unwrap()
+            .chat
+            .unwrap();
         assert_eq!((c.x, c.y, c.w, c.h), (86., 150., 719., 600.));
     }
 }

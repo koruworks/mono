@@ -125,6 +125,48 @@ fn surface(
 }
 
 #[test]
+fn answered_question_precedes_the_reply_even_after_relayout() {
+    let mut opened = managed::tests::opened();
+    let id = Uuid::new_v4();
+    let reply = Uuid::new_v4();
+    let turn = &mut opened.snapshot.turns[0];
+    turn.state = "answered".into();
+    turn.reply_message = Some(reply);
+    opened.questions = vec![wire::Question {
+        id,
+        turn: turn.id,
+        prompt: question(false),
+        answer: Some(wire::Answer::Questions {
+            answers: Some(vec![wire::QuestionAnswer {
+                question_id: "first".into(),
+                value: wire::QuestionAnswerValue::Text {
+                    text: "Search".into(),
+                },
+            }]),
+        }),
+        state: "answered".into(),
+        delivery_state: "sent".into(),
+        provider_available: true,
+    }];
+    let mut message = managed::tests::message(11, reply);
+    message.published_reply = true;
+    opened.messages = vec![message];
+    let mut surface = ChatSurface::new_owned_at(None);
+    surface.managed_opened(opened);
+    for width in [600., 360.] {
+        surface.rebuild_messages(width);
+        let card = &surface.managed_cards[&id];
+        let response = surface
+            .message_layouts
+            .iter()
+            .find(|m| m.id == Some(MessageId::from_uuid(reply)))
+            .unwrap();
+        assert!(!card.open && card.height > 0.);
+        assert!(card.top + card.height <= response.top);
+    }
+}
+
+#[test]
 fn secret_form_sends_exact_answer_then_forgets_it_on_acceptance() {
     let (mut surface, commands, _updates, id) = surface(question(true), true);
     assert_eq!(surface.focus, Focus::ManagedQuestion(id));
