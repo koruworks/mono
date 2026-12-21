@@ -16971,6 +16971,12 @@
             "description": "False means a background read must not hydrate or otherwise fetch it.",
             "type": "boolean"
           },
+          "modified_ms": {
+            "description": "When the entry last changed on disk, in milliseconds since the\nepoch: what a folder page sorts and dates by. Absent from an\nAgent older than the field, and for an entry whose time the\nfile system does not give.",
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },

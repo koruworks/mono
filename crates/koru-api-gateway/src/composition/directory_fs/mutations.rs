@@ -198,6 +198,7 @@ fn info(file: &File, relative: &DirectoryPath) -> DirectoryResult<DirectoryEntry
             kind,
             bytes: metadata.len(),
             locally_available: local(&metadata),
+            modified_ms: modified_ms(&metadata),
         },
     })
 }

@@ -17,6 +17,7 @@ fn entry(path: &str, kind: DirectoryEntryKind, bytes: u64) -> DirectoryEntry {
         kind,
         bytes,
         locally_available: true,
+        modified_ms: None,
     }
 }
 

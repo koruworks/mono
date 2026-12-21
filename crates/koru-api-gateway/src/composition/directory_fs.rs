@@ -119,6 +119,17 @@ fn directory_identity(path: &Path) -> DirectoryResult<DirectoryRootIdentity> {
     })
 }
 
+/// When the entry last changed, as the metadata a listing already read
+/// says. No second read of the disk; `None` where the platform gives none.
+fn modified_ms(meta: &Metadata) -> Option<i64> {
+    let since = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    i64::try_from(since.as_millis()).ok()
+}
+
 fn local(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -662,6 +673,7 @@ impl DirectoryFs for NativeDirectoryFs {
                 kind,
                 bytes: meta.len(),
                 locally_available: local(&meta),
+                modified_ms: modified_ms(&meta),
             });
         }
         entries.sort_by(|a, b| {

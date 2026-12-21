@@ -65,6 +65,12 @@ pub struct DirectoryEntry {
     pub bytes: u64,
     /// False means a background read must not hydrate or otherwise fetch it.
     pub locally_available: bool,
+    /// When the entry last changed on disk, in milliseconds since the
+    /// epoch: what a folder page sorts and dates by. Absent from an
+    /// Agent older than the field, and for an entry whose time the
+    /// file system does not give.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

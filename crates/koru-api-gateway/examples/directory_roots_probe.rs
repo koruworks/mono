@@ -58,6 +58,13 @@ fn main() {
             .collect::<Vec<_>>(),
         ["sub", "notes.txt"]
     );
+    assert!(
+        listing
+            .entries
+            .iter()
+            .all(|entry| entry.modified_ms.is_some_and(|ms| ms > 0)),
+        "each entry says when it last changed"
+    );
     let listing = port.entries(&root, &relative("sub")).unwrap();
     assert_eq!(
         listing
@@ -99,7 +106,10 @@ fn main() {
         .unwrap();
     assert_eq!(found.binding.unwrap().root.id, root.id);
     assert_eq!(found.relative, relative("sub"));
-    for size in [64 * 1024 + 1, 512 * 1024, 2 * 1024 * 1024, 8 * 1024 * 1024] {
+    // One line of text up to the limit reads; a byte past it does not.
+    fs::write(path.join("oversize.txt"), vec![b'x'; MAX_TEXT_BYTES]).unwrap();
+    assert!(port.read_file(&root, &relative("oversize.txt")).is_ok());
+    for size in [MAX_TEXT_BYTES + 1, 2 * 1024 * 1024, 8 * 1024 * 1024] {
         fs::write(path.join("oversize.txt"), vec![b'x'; size]).unwrap();
         assert_eq!(
             port.read_file(&root, &relative("oversize.txt"))

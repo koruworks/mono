@@ -56,6 +56,7 @@ fn renamed(
                 kind: DirectoryEntryKind::Directory,
                 bytes: 0,
                 locally_available: true,
+                modified_ms: None,
             },
             identity: "identity".into(),
         },
@@ -276,6 +277,7 @@ fn delayed_inspect_does_not_replace_a_newer_modal() {
             kind: DirectoryEntryKind::File,
             bytes: 0,
             locally_available: true,
+            modified_ms: None,
         },
         identity: "identity".into(),
     }))
@@ -402,6 +404,7 @@ fn new_folder_is_made_at_once_then_named_in_its_row() {
                 kind: DirectoryEntryKind::Directory,
                 bytes: 0,
                 locally_available: true,
+                modified_ms: None,
             },
             identity: "identity".into(),
         })),
@@ -471,6 +474,7 @@ fn inspected_for_recycling(
             kind,
             bytes: 0,
             locally_available: true,
+            modified_ms: None,
         },
         identity: "identity".into(),
     }))

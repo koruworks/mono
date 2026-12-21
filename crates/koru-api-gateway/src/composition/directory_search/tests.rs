@@ -39,6 +39,7 @@ impl FakeFs {
                 kind,
                 bytes: body.len() as u64,
                 locally_available: local,
+                modified_ms: None,
             });
         if kind == DirectoryEntryKind::Directory && local {
             self.listings
