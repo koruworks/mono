@@ -891,7 +891,11 @@ fn assignment_composer_shows_text_cursor_only_over_input_and_arrow_elsewhere() {
     super::super::harness::fill(&view, &mut workspace.ws, 60);
     View::adopt(&mut view, &workspace.ws);
 
-    let document = view.tabs().active_tab().document.unwrap_or_else(DocumentId::new);
+    let document = view
+        .tabs()
+        .active_tab()
+        .document
+        .unwrap_or_else(DocumentId::new);
     assert!(view.begin_assignment(document, NodeId::new(), "Rail design".into(), None, false));
     view.assignments.listing = None;
     view.assignments.bots = vec![Bot {

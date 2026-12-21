@@ -915,7 +915,7 @@ impl SessionHandle {
             }),
         });
         if let Some(terminal) = state.terminal.as_mut() {
-            terminal.activity.on_attach();
+            terminal.activity.on_attach(Instant::now());
         }
         let cleared_attention = if raw {
             state.summary.attention != AttentionState::default()
@@ -1349,11 +1349,10 @@ impl SessionHandle {
                             terminal.activity.on_input(submit, now);
                         }
                         RawCommand::SendKey { key } => {
-                            let submit = matches!(
-                                key.key,
-                                koru_session_protocol::TerminalKey::Enter
-                            ) && !key.modifiers.shift
-                                && !key.modifiers.alt;
+                            let submit =
+                                matches!(key.key, koru_session_protocol::TerminalKey::Enter)
+                                    && !key.modifiers.shift
+                                    && !key.modifiers.alt;
                             terminal.activity.on_input(submit, now);
                         }
                         RawCommand::PasteText { text } => {
@@ -1369,10 +1368,10 @@ impl SessionHandle {
                                 interrupt_stopped = true;
                             }
                         }
-                        RawCommand::SendMouse { .. }
-                        | RawCommand::SetFocus { .. }
-                        | RawCommand::Resize { .. }
-                        | RawCommand::Terminate => {}
+                        RawCommand::SetFocus { .. } | RawCommand::Resize { .. } => {
+                            terminal.activity.on_control_redraw(now);
+                        }
+                        RawCommand::SendMouse { .. } | RawCommand::Terminate => {}
                     }
                     terminal.emulator.modes()
                 };
@@ -1415,12 +1414,12 @@ impl SessionHandle {
                     }
                     RawCommand::SendKey { key } => encode_key(key, modes)
                         .and_then(|bytes| writer.write_key(&bytes).map_err(map_transport)),
-                    RawCommand::SendMouse { event } => encode_mouse(*event, modes).and_then(|opt| {
-                        match opt {
+                    RawCommand::SendMouse { event } => {
+                        encode_mouse(*event, modes).and_then(|opt| match opt {
                             Some(bytes) => writer.write_key(&bytes).map_err(map_transport),
                             None => Ok(()),
-                        }
-                    }),
+                        })
+                    }
                     RawCommand::SetFocus { focused } => match encode_focus(*focused, modes) {
                         Some(bytes) => writer.write_key(bytes).map_err(map_transport),
                         None => Ok(()),
@@ -1929,7 +1928,8 @@ impl Shared {
         let transition = terminal.activity.on_timeout(now);
         let working_now = terminal.activity.is_working();
         let next_deadline = terminal.activity.deadline();
-        if transition == ActivityTransition::Completed || (state.summary.raw_working && !working_now)
+        if transition == ActivityTransition::Completed
+            || (state.summary.raw_working && !working_now)
         {
             state.summary.raw_working = working_now;
             let detached = state
@@ -1978,6 +1978,8 @@ impl Shared {
 
     fn apply_agent_event(&self, event: AgentEvent) {
         let mut state = self.lock();
+        let previous_managed = state.summary.managed;
+        let mut published_attention = false;
         let event = stamp_cancel_reason(&mut state, event);
         let event = state.reply_seam.join(event);
         let orientation_notice = delivery::observe_orientation(&mut state, &event);
@@ -2088,6 +2090,7 @@ impl Shared {
                         SessionEvent::AttentionChanged { attention },
                         &self.stats,
                     );
+                    published_attention = true;
                 }
             }
             AgentEvent::TurnCancelled { turn_id, .. } => {
@@ -2159,6 +2162,7 @@ impl Shared {
                 SessionEvent::AttentionChanged { attention },
                 &self.stats,
             );
+            published_attention = true;
         } else if let Some(approval_id) = approval_finished
             && state
                 .managed_attention
@@ -2175,7 +2179,21 @@ impl Shared {
                     },
                     &self.stats,
                 );
+                published_attention = true;
             }
+        }
+        if !published_attention && state.summary.managed != previous_managed {
+            // Managed state moved (e.g. TurnStarted -> Running, or
+            // TurnCompleted/Cancelled/Failed while a controller such as the AI
+            // chat worker still holds the lease). Notify lifecycle subscribers
+            // so session catalogs never stay stuck on stale `Running`.
+            let attention = state.summary.attention.clone();
+            publish_event_locked(
+                &mut state,
+                self.id,
+                SessionEvent::AttentionChanged { attention },
+                &self.stats,
+            );
         }
         drop(state);
         if let Some((_, attachment_id, mode, outcome)) = delivery_report {
@@ -2443,7 +2461,10 @@ fn format_terminal_attachment_path(
     }
     #[cfg(not(windows))]
     {
-        Ok(quote_path(clean, koru_session_protocol::ShellQuoting::Posix))
+        Ok(quote_path(
+            clean,
+            koru_session_protocol::ShellQuoting::Posix,
+        ))
     }
 }
 

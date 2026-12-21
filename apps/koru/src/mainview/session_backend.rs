@@ -1354,6 +1354,7 @@ impl MainView {
                 // The Agents navigator projects this same catalog — one push,
                 // on the same wake, so the tree and the tabs cannot disagree
                 // about which sessions exist.
+                let sessions_changed = self.explore.agent_sessions() != sessions.as_slice();
                 let mut changed = self.explore.set_agent_sessions(sessions.clone());
                 let mut gone = Vec::new();
                 for (_, group) in self.panes.iter_groups_mut() {
@@ -1426,6 +1427,9 @@ impl MainView {
                 }
                 let closed = self.close_gone_session_tabs(&gone);
                 self.on_code_sessions_updated(&sessions);
+                if sessions_changed || closed {
+                    changed |= self.sync_code_surfaces();
+                }
                 changed | closed
             }
             // The project registry, for the Code navigator's groups. Names
@@ -1908,7 +1912,9 @@ impl MainView {
                     }
                     gone.push(tab_id);
                 }
-                changed | self.close_gone_session_tabs(&gone)
+                let closed = self.close_gone_session_tabs(&gone);
+                let synced = self.sync_code_surfaces();
+                changed | closed | synced
             }
             BackendEvent::Backpressure => {
                 if let Some(view) = self.active_session_view() {

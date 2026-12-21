@@ -2163,7 +2163,7 @@ impl MainView {
                 let mut chat = Box::new(ChatSurface::new_at(
                     koru_workspace_host::cli::root_from_args(),
                 ));
-                chat.offer_mini_apps(true);
+                chat.offer_mini_apps(koru_features::mini_apps());
                 // Koru has a Settings tab: the picker's + opens *Agent
                 // providers*.
                 chat.offer_agent_settings(true);
@@ -13595,13 +13595,15 @@ impl View for MainView {
         }
         let handled = MainView::key(self, ws, key, text, mods);
         self.service_launchers();
+        let attachment_opened = self.open_pending_ai_attachment();
+        let terminal_opened = self.open_pending_terminal();
+        self.reveal_paths_from_chat();
         let before = ws.version();
         let acted = self.drain_trash_all(ws);
         if ws.version() != before {
             self.adopt_siblings(ws);
         }
-        if handled || acted {}
-        handled || acted
+        handled || acted || attachment_opened || terminal_opened
     }
 
     fn mouse_down(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
@@ -13654,13 +13656,14 @@ impl View for MainView {
         let handled = self.page_press(ws, x, y, ctrl) || MainView::mouse_down(self, ws, x, y, ctrl);
         self.service_launchers();
         let attachment_opened = self.open_pending_ai_attachment();
+        let terminal_opened = self.open_pending_terminal();
+        self.reveal_paths_from_chat();
         let before = ws.version();
         let acted = self.drain_trash_all(ws);
         if ws.version() != before {
             self.adopt_siblings(ws);
         }
-        if handled || acted {}
-        handled || acted || attachment_opened
+        handled || acted || attachment_opened || terminal_opened
     }
 
     fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {

@@ -54,9 +54,7 @@ pub fn version() -> u64 {
         hash.wrapping_mul(31).wrapping_add(u64::from(b))
     });
     let app_px = u64::from(koru_draw::theme::app_text_size().to_bits());
-    VERSION
-        .load(Ordering::Relaxed)
-        .wrapping_mul(1_000_003)
+    VERSION.load(Ordering::Relaxed).wrapping_mul(1_000_003)
         ^ editor
         ^ app_px.wrapping_mul(2654435761)
 }

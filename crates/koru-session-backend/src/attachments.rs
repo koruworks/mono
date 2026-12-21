@@ -296,11 +296,9 @@ fn paste_terminal_image<S: BackendSink, B: ClipboardBackend>(
             }
         }
         Ok(ImagePayload::Empty) => {}
-        Err(error) => terminal_paste_failure(
-            sink,
-            target.session_id,
-            map_clipboard_error(error.code),
-        ),
+        Err(error) => {
+            terminal_paste_failure(sink, target.session_id, map_clipboard_error(error.code))
+        }
     }
 }
 

@@ -923,6 +923,7 @@ fn run<S: BackendSink>(
                     attachment_worker: &connection.attachment_worker,
                     generation,
                 },
+                (!lane).then_some(&mut subscribed),
                 &mut active,
                 &mut next_epoch,
                 LaunchRequest {
@@ -1008,20 +1009,31 @@ fn run<S: BackendSink>(
             BackendCommand::Select {
                 session_id,
                 columns,
-            } => attach(
-                &connection.client,
-                AttachContext {
-                    endpoint: &endpoint,
-                    sink: &sink,
-                    internal: &internal,
-                    attachment_worker: &connection.attachment_worker,
-                    generation,
-                },
-                &mut active,
-                &mut next_epoch,
-                session_id,
-                columns,
-            ),
+            } => {
+                if !lane {
+                    let _ = subscribe_session(
+                        &connection.client,
+                        &internal,
+                        generation,
+                        &mut subscribed,
+                        session_id,
+                    );
+                }
+                attach(
+                    &connection.client,
+                    AttachContext {
+                        endpoint: &endpoint,
+                        sink: &sink,
+                        internal: &internal,
+                        attachment_worker: &connection.attachment_worker,
+                        generation,
+                    },
+                    &mut active,
+                    &mut next_epoch,
+                    session_id,
+                    columns,
+                )
+            }
             BackendCommand::Intent(intent) => {
                 route_intent(&connection.client, &sink, &internal, &mut active, intent)
             }
@@ -1360,6 +1372,7 @@ fn recover<S: BackendSink>(
 fn launch<S: BackendSink>(
     client: &Arc<SessionClient>,
     context: AttachContext<'_, S>,
+    subscribed: Option<&mut BTreeSet<SessionId>>,
     active: &mut Option<Active>,
     next_epoch: &mut u64,
     request: LaunchRequest,
@@ -1383,7 +1396,17 @@ fn launch<S: BackendSink>(
             request.resume_config_dir,
             Some(request.display_name).filter(|s| !s.trim().is_empty()),
         )?;
-        send(context.sink, BackendEvent::Sessions(client.list()?));
+        let sessions = client.list()?;
+        if let Some(subscribed) = subscribed {
+            subscribe_new(
+                client,
+                context.internal,
+                context.generation,
+                subscribed,
+                &sessions,
+            );
+        }
+        send(context.sink, BackendEvent::Sessions(sessions));
         return attach(
             client,
             context,
@@ -1429,7 +1452,17 @@ fn launch<S: BackendSink>(
             "managed launch used raw fallback"
         );
     }
-    send(context.sink, BackendEvent::Sessions(client.list()?));
+    let sessions = client.list()?;
+    if let Some(subscribed) = subscribed {
+        subscribe_new(
+            client,
+            context.internal,
+            context.generation,
+            subscribed,
+            &sessions,
+        );
+    }
+    send(context.sink, BackendEvent::Sessions(sessions));
     attach(
         client,
         context,
@@ -1667,9 +1700,7 @@ fn attach<S: BackendSink>(
             events,
         );
     }
-    let current = active
-        .as_ref()
-        .expect("active session was installed");
+    let current = active.as_ref().expect("active session was installed");
     if !context.attachment_worker.load(attachments::Target {
         session_id,
         lease: current.lease.token,
