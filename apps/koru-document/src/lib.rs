@@ -922,7 +922,7 @@ impl BuiltInDocument {
             && self.focused_picture_hash().as_deref() == Some(hash)
         {
             let rows = self.menu_shape();
-            let width = menu::measure_width(&mut self.editor.view.engine, &rows);
+            let width = menu::measure_width_text_only(&mut self.editor.view.engine, &rows);
             if let Some(OpenMenu::Context(menu)) = self.menu.as_mut() {
                 menu.width = menu.width.max(width);
             }
@@ -980,7 +980,7 @@ impl BuiltInDocument {
             return false;
         }
         let rows = self.menu_shape();
-        let width = menu::measure_width(&mut self.editor.view.engine, &rows);
+        let width = menu::measure_width_text_only(&mut self.editor.view.engine, &rows);
         if let Some(OpenMenu::Context(menu)) = self.menu.as_mut() {
             menu.width = menu.width.max(width);
         }
@@ -2604,7 +2604,7 @@ impl BuiltInDocument {
         };
         snap.suggestions = Some(list.to_vec());
         let rows = self.menu_shape();
-        let width = menu::measure_width(&mut self.editor.view.engine, &rows);
+        let width = menu::measure_width_text_only(&mut self.editor.view.engine, &rows);
         if let Some(OpenMenu::Context(menu)) = self.menu.as_mut() {
             menu.width = menu.width.max(width);
             // The first suggestion is the natural target now that it exists.
@@ -3540,7 +3540,7 @@ impl BuiltInDocument {
         }
         let spell = self.context_spell();
         let rows = shape(self, spell.as_ref());
-        let width = menu::measure_width(&mut self.editor.view.engine, &rows);
+        let width = menu::measure_width_text_only(&mut self.editor.view.engine, &rows);
         let mut sub = context_menu::open(at, vp.0, self.chrome_h(), width, false);
         sub.step(&rows, 1);
         self.menu = Some(OpenMenu::Context(sub));
@@ -3758,7 +3758,7 @@ impl BuiltInDocument {
         // panel must not resize under the pointer (koru-ui rule). The one
         // exception grows it: suggestions landing in an open placeholder
         // (`fill_context_suggestions`).
-        let width = menu::measure_width(&mut self.editor.view.engine, &rows);
+        let width = menu::measure_width_text_only(&mut self.editor.view.engine, &rows);
         // **The toolbar is for text, and a pill is not text.** `spell_only` is
         // the same withholding for a third reason: a spelling menu is about one
         // word, not about a run's formatting.

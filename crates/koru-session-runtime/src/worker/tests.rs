@@ -1070,12 +1070,16 @@ fn raw_title_and_osc_progress_drive_working_then_completed_until_attach() {
     handle.detach(attached.lease.token).unwrap();
 
     // Claude-style Braille spinner title marks the raw session working.
-    harness.feeder.send(b"\x1b]0;\xE2\xA0\x82 Claude Code\x07".to_vec());
+    harness
+        .feeder
+        .send(b"\x1b]0;\xE2\xA0\x82 Claude Code\x07".to_vec());
     eventually(|| handle.summary().raw_working);
 
     // Switching to an idle asterisk title completes immediately and marks Done
     // (AttentionReason::Completed) while detached.
-    harness.feeder.send(b"\x1b]0;\xE2\x9C\xB3 Claude Code\x07".to_vec());
+    harness
+        .feeder
+        .send(b"\x1b]0;\xE2\x9C\xB3 Claude Code\x07".to_vec());
     eventually(|| {
         let s = handle.summary();
         !s.raw_working && s.attention.reason == Some(AttentionReason::Completed)
@@ -1094,6 +1098,31 @@ fn raw_title_and_osc_progress_drive_working_then_completed_until_attach() {
     assert!(!summary.raw_working);
     assert_eq!(summary.attention, AttentionState::default());
 
+    // Multi-row idle TUI redraw while `✳` stays the active title must not re-arm working.
+    harness.feeder.send(b"row1\r\nrow2\r\nrow3\r\n".to_vec());
+    eventually(|| {
+        handle
+            .snapshot(
+                ViewportGeneration::new(3).unwrap(),
+                RowRange {
+                    first: koru_session_protocol::RowIndex(0),
+                    count: 6,
+                },
+                20,
+            )
+            .unwrap()
+            .rows
+            .iter()
+            .any(|r| {
+                r.cells
+                    .iter()
+                    .map(|c| c.text.as_str())
+                    .collect::<String>()
+                    .contains("row3")
+            })
+    });
+    assert!(!handle.summary().raw_working);
+
     // OSC 9;4;3 -> OSC 9;4;0 works while attached (Idle on finish, not Completed).
     harness.feeder.send(b"\x1b]9;4;3\x07".to_vec());
     eventually(|| handle.summary().raw_working);
@@ -1102,6 +1131,55 @@ fn raw_title_and_osc_progress_drive_working_then_completed_until_attach() {
     assert_eq!(handle.summary().attention, AttentionState::default());
 
     handle.detach(reattached.lease.token).unwrap();
+    harness.owner.shutdown();
+}
+
+#[test]
+fn managed_turn_lifecycle_publishes_attention_invalidation_while_controller_held() {
+    use koru_session_protocol::{AgentEvent, ManagedState};
+
+    let mut harness = harness();
+    let handle = harness.owner.handle();
+    {
+        let mut state = handle.shared.lock();
+        state.summary.mode = SessionMode::Managed {
+            provider: ProviderKind::from_str("claude").unwrap(),
+        };
+        state.summary.managed = Some(ManagedState::Idle);
+        state.terminal = None;
+    }
+    let attached = handle.attach(viewport(1, 0, 1), 10).unwrap();
+    let lifecycle = handle.subscribe_events();
+    let turn_id = koru_session_protocol::AgentTurnId::mint();
+
+    // Starting a turn notifies lifecycle subscribers so catalogs see `Running`.
+    handle
+        .shared
+        .apply_agent_event(AgentEvent::TurnStarted { turn_id });
+    assert_eq!(handle.summary().managed, Some(ManagedState::Running));
+    assert!(matches!(
+        lifecycle.recv_timeout(Duration::from_millis(50)),
+        Ok(SessionEventUpdate::Event(SequencedSessionEvent {
+            event: SessionEvent::AttentionChanged { .. },
+            ..
+        }))
+    ));
+
+    // Completing while a controller (e.g. the AI chat worker) still holds the
+    // lease must still publish an invalidation event so catalogs clear `Running`.
+    handle
+        .shared
+        .apply_agent_event(AgentEvent::TurnCompleted { turn_id });
+    assert_eq!(handle.summary().managed, Some(ManagedState::Completed));
+    assert!(matches!(
+        lifecycle.recv_timeout(Duration::from_millis(50)),
+        Ok(SessionEventUpdate::Event(SequencedSessionEvent {
+            event: SessionEvent::AttentionChanged { .. },
+            ..
+        }))
+    ));
+
+    handle.detach(attached.lease.token).unwrap();
     harness.owner.shutdown();
 }
 
@@ -1128,7 +1206,20 @@ fn paste_attachment_writes_bracketed_path_without_newline_and_clears_pending() {
     let attached = handle.attach(viewport(1, 0, 6), 10).unwrap();
     // Enable bracketed paste mode as Claude Code / Codex / modern shells do.
     harness.feeder.send(b"\x1b[?2004h".to_vec());
-    eventually(|| handle.snapshot(ViewportGeneration::new(2).unwrap(), RowRange { first: koru_session_protocol::RowIndex(0), count: 1 }, 20).unwrap().modes.bracketed_paste);
+    eventually(|| {
+        handle
+            .snapshot(
+                ViewportGeneration::new(2).unwrap(),
+                RowRange {
+                    first: koru_session_protocol::RowIndex(0),
+                    count: 1,
+                },
+                20,
+            )
+            .unwrap()
+            .modes
+            .bracketed_paste
+    });
 
     let attachment_id = AttachmentId::mint();
     let attachment = Attachment {
