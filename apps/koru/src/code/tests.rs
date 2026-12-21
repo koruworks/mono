@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Unit tests on fixed inputs for the Koru Code window module (TECHNICAL.final §13):
+//! Unit tests on fixed inputs for the Koru Projects window module (TECHNICAL.final §13):
 //! - projection (most-specific session placement, run sessions, chat-origin hidden,
 //!   Not started, Task unreadable, unknown as dashes, binary not_measured);
 //! - Start agent (every custody scenario in §13);

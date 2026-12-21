@@ -105,7 +105,7 @@ struct HostState {
     /// agents for every open chat surface — never holds attaching a terminal
     /// or sending a turn behind it.
     model_asks: Arc<Semaphore>,
-    /// Koru Code Git requests have their own semaphore permits so long-running
+    /// Koru Projects Git requests have their own semaphore permits so long-running
     /// worktree operations never hold `control_slots` needed for keystrokes.
     code_asks: Arc<Semaphore>,
     create_replays: Mutex<VecDeque<CreateReplay>>,

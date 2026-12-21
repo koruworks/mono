@@ -770,7 +770,7 @@ pub struct MainView {
     explore_preview_fade: Option<Instant>,
     explore_preview_deadline: Option<Instant>,
     explore: ExploreView,
-    /// Koru Code worktree state, dialogs, refresh coordinator and custody tasks.
+    /// Koru Projects worktree state, dialogs, refresh coordinator and custody tasks.
     pub(super) code: crate::code::CodeState,
     /// Whether the tree needs rebuilding before it is next drawn. Set by
     /// `adopt` and by anything that expands a row, so a rebuild costs one walk
@@ -3631,7 +3631,7 @@ impl MainView {
         true
     }
 
-    /// Remove a project from Koru Code, behind a confirmation dialog: nothing on
+    /// Remove a project from Koru Projects, behind a confirmation dialog: nothing on
     /// disk is deleted. If the project has running sessions, asks the user
     /// whether to stop them and remove the project; cancelling leaves everything
     /// untouched so the user can wait.

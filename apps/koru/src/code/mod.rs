@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Feature-owned window state and UI for **Koru Code** (TECHNICAL.final §5).
+//! Feature-owned window state and UI for **Koru Projects** (TECHNICAL.final §5).
 //!
 //! Coordinates:
 //! - worktree listings and on-demand status per project, fed by `koru-session-backend`;
@@ -158,7 +158,7 @@ pub struct SessionDiscoveryFinished {
     pub stats: SessionDiscoveryStats,
 }
 
-/// Window-owned state for Koru Code, held by `MainView`.
+/// Window-owned state for Koru Projects, held by `MainView`.
 pub struct CodeState {
     pub worktrees: HashMap<ProjectId, WorktreeListOutcome>,
     pub statuses: HashMap<String, WorktreeStatus>,
@@ -632,7 +632,7 @@ impl CodeState {
     }
 
     /// Find the session header data for a chat tab, if that chat belongs to any
-    /// worktree's recorded chat (C1, §5) or a Koru Code project folder.
+    /// worktree's recorded chat (C1, §5) or a Koru Projects project folder.
     pub fn header_for_chat(
         &self,
         chat_id: &str,

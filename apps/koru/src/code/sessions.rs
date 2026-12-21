@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Discovery and caching of resumable sessions and conversations inside a
-//! Koru Code worktree.
+//! Koru Projects worktree.
 //!
 //! Combines:
 //! - live Koru terminal sessions running in that worktree,

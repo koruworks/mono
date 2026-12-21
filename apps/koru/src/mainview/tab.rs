@@ -59,11 +59,11 @@ pub enum TabView {
     /// Link dialog's Linked devices tab (ADR-449-onemanagetab).
     /// Send feedback — a form, never a document.
     Feedback(crate::feedback::FeedbackView),
-    /// Koru Code home (*Open a project* / *Set up project*).
+    /// Koru Projects home (*Open a project* / *Set up project*).
     CodeHome(crate::code::home::CodeHomeView),
-    /// Koru Code Worktree Overview (*Worktree · Sessions* / *No sessions*).
+    /// Koru Projects Worktree Overview (*Worktree · Sessions* / *No sessions*).
     CodeWorktree(crate::code::worktree_view::WorktreeOverviewView),
-    /// Lightweight read-only file preview opened from the Koru Code Files pane.
+    /// Lightweight read-only file preview opened from the Koru Projects Files pane.
     CodeFile(crate::code::file_view::CodeFileView),
     BotQueue(Box<crate::bots::queue::QueueView>),
     BotMetrics(Box<crate::bots::metrics::MetricsView>),
@@ -1628,7 +1628,7 @@ impl Tab {
         Self::ai_chat_view(AiChatView::existing(id, block))
     }
 
-    /// A stand-in Koru Code chat tab pre-seeded with its folder, agent, model
+    /// A stand-in Koru Projects chat tab pre-seeded with its folder, agent, model
     /// and title, persisted to `ai.db` only when the first message is sent.
     pub fn ai_chat_seeded(seed: koru_ai_ui::UnmadeChatSeed) -> (Self, koru_ai_ui::ChatId) {
         let initial_title = seed.title.clone();

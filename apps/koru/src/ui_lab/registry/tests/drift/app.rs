@@ -1943,7 +1943,7 @@ pub(super) const ROOTS: &[Root] = &[
                     "orchestration: hands the chat's diagram requests to the diagram worker",
                 ),
             ),
-            // Koru Code hosts the Code Home tab, worktree headers, files pane,
+            // Koru Projects hosts the Code Home tab, worktree headers, files pane,
             // and project/worktree dialogs. Dedicated UI Lab records await follow-up.
             ("code", Module::Records(&["H-APP-TAB-HOSTS"])),
             (

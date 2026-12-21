@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! MainView integration for **Koru Code** (TECHNICAL.final §§5–9).
+//! MainView integration for **Koru Projects** (TECHNICAL.final §§5–9).
 //!
 //! Connects `MainView::code` (`crate::code::CodeState`) to:
 //! - the session backend (`BackendEvent::Code`, setup terminal exit watching,
@@ -48,7 +48,7 @@ use crate::code::{CodeEventAction, PendingWorktreeLaunch};
 use crate::panes::explore::NavigatorMode;
 
 impl MainView {
-    /// Whether any Koru Code modal dialog is currently open.
+    /// Whether any Koru Projects modal dialog is currently open.
     pub(super) fn code_modal_open(&self) -> bool {
         self.code.remove_dialog.is_some()
     }
@@ -381,7 +381,7 @@ impl MainView {
         changed
     }
 
-    /// Whether the focused group already has a Koru Code tab open
+    /// Whether the focused group already has a Koru Projects tab open
     /// (`CodeHome`, a Code project/worktree `AiChat`, or a project-linked `Session`).
     pub(super) fn has_open_code_tab(&self) -> bool {
         self.tabs().iter().any(|tab| match &tab.view {
@@ -1207,7 +1207,7 @@ impl MainView {
         self.open_agent_terminal_in_worktree(project_id, folder_path, preferred_agent.as_deref());
     }
 
-    /// True when the active tab is a Koru Code project Chat or Terminal tab that
+    /// True when the active tab is a Koru Projects project Chat or Terminal tab that
     /// hosts the right-hand Files pane (toggled via `Ctrl+J` or the header icon).
     pub(super) fn active_tab_has_code_files_pane(&self) -> bool {
         if !koru_features::code() {
@@ -1251,7 +1251,7 @@ impl MainView {
     }
 
     /// Resolve `(project, worktree_path, session)` if `view` is a session or
-    /// chat connected to a Koru Code project, so `Ctrl+Shift+E` switches the
+    /// chat connected to a Koru Projects project, so `Ctrl+Shift+E` switches the
     /// sidebar to **Code** and selects it in the Code tree.
     pub(super) fn code_place_of_tab(
         &self,

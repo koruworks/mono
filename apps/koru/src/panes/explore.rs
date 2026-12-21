@@ -190,7 +190,7 @@ pub enum NavigatorMode {
     /// [`koru_chats_ui::ChatsSurface`]. Opening, starting and the question
     /// before a delete are reported as outcomes; the container answers them.
     Chats,
-    /// **Koru Code**: repositories, Git worktrees, agent chats, terminal
+    /// **Koru Projects**: repositories, Git worktrees, agent chats, terminal
     /// sessions, scheduled work and delegated runs (TECHNICAL.final C3).
     Code,
     /// What the workspace's delegated runs produced, and what they left in
@@ -903,7 +903,7 @@ pub struct ExploreView {
     /// sharing the set would forget every Agents fold on the next Documents
     /// rebuild.
     agent_collapsed: HashSet<NodeId>,
-    // --------------------------------------------------------- Koru Code
+    // --------------------------------------------------------- Koru Projects
     /// Per-project Git worktree listings pushed from `MainView::code`.
     code_worktrees: HashMap<ProjectId, koru_session_protocol::WorktreeListOutcome>,
     /// Projects whose Git remote resolves to a GitHub repository (drawn with
@@ -1690,7 +1690,7 @@ impl ExploreView {
         true
     }
 
-    /// Push fresh Koru Code worktree listings, statuses, live chat activity and
+    /// Push fresh Koru Projects worktree listings, statuses, live chat activity and
     /// row errors from `MainView::code`.
     pub fn set_code_projection_inputs(
         &mut self,
@@ -3624,7 +3624,7 @@ impl ExploreView {
             }
         }
 
-        // Unassigned and Schedules sections are intentionally omitted in Koru Code;
+        // Unassigned and Schedules sections are intentionally omitted in Koru Projects;
         // the Code sidebar shows Projects (with the dashed "No projects yet" empty
         // card when none exist) and active Runs when present.
         let _ = projection.other_sessions;

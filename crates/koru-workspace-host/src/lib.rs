@@ -889,7 +889,7 @@ pub trait View {
         false
     }
 
-    /// **The answer to [`PaneRequest::ChooseProjectFolder`]** (Koru Code).
+    /// **The answer to [`PaneRequest::ChooseProjectFolder`]** (Koru Projects).
     /// Called only on a real choice; `true` when the view wants redrawing.
     fn project_folder_chosen(&mut self, _chosen: std::path::PathBuf) -> bool {
         false
@@ -3368,7 +3368,7 @@ pub enum PaneRequest {
         title: String,
         start: Option<std::path::PathBuf>,
     },
-    /// **Choose the directory a project points at** (Koru Code / Terminal
+    /// **Choose the directory a project points at** (Koru Projects / Terminal
     /// `SetProjectRoot`). A choice returns through
     /// [`View::project_folder_chosen`]; cancelling answers nothing.
     ChooseProjectFolder {
