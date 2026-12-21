@@ -408,7 +408,7 @@ fn a_path_in_a_reply_opens_a_picture_in_the_viewer_and_a_file_in_the_preview() {
 #[test]
 fn project_relative_file_reference_links_and_offers_open_default_app_reveal_and_copy() {
     let root = if cfg!(windows) {
-        std::path::PathBuf::from(r"D:\projects\koru-mono")
+        std::path::PathBuf::from(r"C:\work\koru-mono")
     } else {
         std::path::PathBuf::from("/work/koru-mono")
     };

@@ -671,10 +671,12 @@ impl MainView {
     /// still showing it (in any split pane), or reopen/reattach if its tab was
     /// closed while the session is still alive. Exited or missing sessions
     /// return `false` so `step_history` walks past them cleanly.
-    fn restore_session_spot(&mut self, session: koru_session_protocol::SessionId, tab: u64) -> bool {
-        let on_session = |candidate: &super::tab::Tab| {
-            matches!(&candidate.view, TabView::Session(view) if view.session == Some(session))
-        };
+    fn restore_session_spot(
+        &mut self,
+        session: koru_session_protocol::SessionId,
+        tab: u64,
+    ) -> bool {
+        let on_session = |candidate: &super::tab::Tab| matches!(&candidate.view, TabView::Session(view) if view.session == Some(session));
         let find = |want: &dyn Fn(&super::tab::Tab) -> bool| {
             self.panes.iter_groups().find_map(|(path, group)| {
                 group

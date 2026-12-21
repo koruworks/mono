@@ -961,7 +961,7 @@ mod tests {
     #[test]
     fn project_relative_code_spans_bare_paths_and_links_resolve_under_working_folder() {
         let root = if cfg!(windows) {
-            Path::new(r"D:\projects\koru-mono")
+            Path::new(r"C:\work\koru-mono")
         } else {
             Path::new("/work/koru-mono")
         };
@@ -1059,16 +1059,16 @@ mod tests {
     #[test]
     fn file_uris_resolve_in_path_from_link_and_reject_remote_hosts() {
         assert_eq!(
-            path_from_link("file:///D:/projects/koru/TECHNICAL.rev1.md#L10-L20"),
-            Some(PathBuf::from("D:/projects/koru/TECHNICAL.rev1.md"))
+            path_from_link("file:///C:/work/koru/TECHNICAL.rev1.md#L10-L20"),
+            Some(PathBuf::from("C:/work/koru/TECHNICAL.rev1.md"))
         );
         assert_eq!(
             path_from_link("file:///home/ada/My%20Doc.md"),
             Some(PathBuf::from("/home/ada/My Doc.md"))
         );
         assert_eq!(
-            address_for_card("file:///D:/projects/koru/TECHNICAL.rev1.md#L10"),
-            "D:/projects/koru/TECHNICAL.rev1.md"
+            address_for_card("file:///C:/work/koru/TECHNICAL.rev1.md#L10"),
+            "C:/work/koru/TECHNICAL.rev1.md"
         );
         assert_eq!(path_from_link("file://server/share/doc.md"), None);
     }
