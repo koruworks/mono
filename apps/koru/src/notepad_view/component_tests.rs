@@ -566,7 +566,7 @@ fn plain_text_is_set_in_the_page_column_at_the_document_size() {
     let workspace =
         Workspace::new(WorkspaceDoc::create(koru_core::WorkspaceId::new(), "test").unwrap());
     let images = ImageCache::new();
-    let mut draw = |view: &mut NotepadView, width: f32| {
+    let draw = |view: &mut NotepadView, width: f32| {
         View::set_viewport(view, width, 600.0);
         View::draw(
             view,

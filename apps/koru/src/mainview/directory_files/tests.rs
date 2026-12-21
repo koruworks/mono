@@ -294,10 +294,14 @@ fn a_files_actions_are_its_menu_at_the_top_right() {
         .document_ai_button()
         .expect("a file has its `…`")
         .rect();
+    // At the top right of the column the file's text is read in, which is
+    // the page's column whichever way the file is shown (the user,
+    // 2026-12-20: plain text follows the page width) and not the pane's edge.
     let pane = view.focused_view_rect();
+    let (left, width) = crate::result_document::ResultDocument::text_column(pane.w);
     assert!(
-        button.x + button.w > pane.x + pane.w - 48.0 && button.y < pane.y + 48.0,
-        "top right: {button:?} in {pane:?}"
+        (button.x + button.w - (pane.x + left + width)).abs() < 0.5 && button.y < pane.y + 48.0,
+        "top right of the text column: {button:?} in {pane:?}"
     );
     assert!(view.open_document_menu(button));
     let menu = view.menu.as_ref().unwrap();
