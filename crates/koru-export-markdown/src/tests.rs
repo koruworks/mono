@@ -791,3 +791,54 @@ fn a_run_pill_exports_as_a_document_link_naming_the_run() {
         "{document_role}"
     );
 }
+
+/// **A Bot object exports as a Markdown link to the Bot**
+/// (ADR-000-objectlinks): its name over `koru://bot/{id}#{name}`, which
+/// `koru_link` reads back to the same Bot. **A project and a terminal
+/// session export as their labels**: neither has a `koru://` form.
+#[test]
+fn a_bot_object_exports_as_a_link_and_a_project_and_a_terminal_as_their_labels() {
+    use koru_core::attributes::{bot_object, project_object, session_object};
+
+    let (mut ws, root) = with_doc("Plan");
+    let line = ws
+        .insert(Parent::Node(root), Node::paragraph("Ask ").unwrap())
+        .unwrap();
+    let bot = koru_core::DocumentId::new().as_uuid();
+    ws.insert_pill(
+        line,
+        "Ask ".len(),
+        &bot_object(bot, "Chief of staff", "Bot"),
+    )
+    .unwrap();
+
+    let markdown = render_document(&ws, &NoBlobs, "x.assets").unwrap().markdown;
+    let link = koru_link::bot_link(bot, "Chief of staff");
+    assert!(
+        markdown.contains(&format!("Ask [Chief of staff]({link})")),
+        "{markdown}"
+    );
+    assert_eq!(
+        koru_link::parse(&link).ok(),
+        Some(koru_link::KoruLink::Bot {
+            bot,
+            name: "Chief of staff".into()
+        }),
+        "what is written is what the importer reads"
+    );
+
+    let (mut ws, root) = with_doc("Plan");
+    let line = ws
+        .insert(Parent::Node(root), Node::paragraph("").unwrap())
+        .unwrap();
+    let id = koru_core::DocumentId::new().as_uuid().to_string();
+    ws.insert_pill(line, 0, &session_object(&id, "build watch", "Terminal"))
+        .unwrap();
+    ws.insert_pill(line, 0, &project_object(&id, "Website", "Project"))
+        .unwrap();
+    let markdown = render_document(&ws, &NoBlobs, "x.assets").unwrap().markdown;
+    assert!(markdown.contains("Website"), "{markdown}");
+    assert!(markdown.contains("build watch"), "{markdown}");
+    assert!(!markdown.contains("koru://"), "{markdown}");
+    assert!(!markdown.contains(&id), "an id is never what is exported");
+}

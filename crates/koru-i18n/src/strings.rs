@@ -6590,13 +6590,29 @@ pub enum Key {
     ObjectChatNeedsAi,
     /// Said in one line when a chat object names a chat this device does not have.
     ObjectChatElsewhere,
+    /// The first row of the `@` picker's list of a Bot's conversations: links the Bot itself rather than one conversation. `{}` is the Bot's name.
+    ObjectLinkToBot,
+    /// What a link to a terminal session reads once that session is gone: it ended, or Koru restarted.
+    ObjectSessionEnded,
+    /// Said in one line when a terminal object names a session that has ended.
+    ObjectSessionGone,
+    /// Said in one line when a project object names a project this device does not have.
+    ObjectProjectElsewhere,
+    /// Said in one line when a Bot object or a Bot link names a Bot this device does not have, or one that was deleted.
+    ObjectBotUnavailable,
+    /// Said in one line when a project object is opened while Koru Projects is turned off.
+    ObjectProjectNeedsProjects,
+    /// Said in one line when a Bot object or a Bot link is opened while Agents is turned off.
+    ObjectBotNeedsAgents,
+    /// Said in one line when a terminal object that names an agent's session is opened while Agents is turned off.
+    ObjectSessionNeedsAgents,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4895] = [
+    pub const ALL: [Key; 4903] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -11492,6 +11508,14 @@ impl Key {
         Key::SlashChat,
         Key::ObjectChatNeedsAi,
         Key::ObjectChatElsewhere,
+        Key::ObjectLinkToBot,
+        Key::ObjectSessionEnded,
+        Key::ObjectSessionGone,
+        Key::ObjectProjectElsewhere,
+        Key::ObjectBotUnavailable,
+        Key::ObjectProjectNeedsProjects,
+        Key::ObjectBotNeedsAgents,
+        Key::ObjectSessionNeedsAgents,
     ];
 }
 
@@ -30161,4 +30185,12 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::SlashChat, en: "Chat", es: "Chat", pt_br: "Chat", de: "Chat", fr: "Discussion", ar: "محادثة", zh_hans: "聊天", ja: "チャット" },
     Row { key: Key::ObjectChatNeedsAi, en: "Turn on Koru AI to open this chat.", es: "Activa Koru AI para abrir este chat.", pt_br: "Ative o Koru AI para abrir este chat.", de: "Aktiviere Koru AI, um diesen Chat zu öffnen.", fr: "Activez Koru AI pour ouvrir cette discussion.", ar: "شغّل Koru AI لفتح هذه المحادثة.", zh_hans: "开启 Koru AI 以打开此聊天。", ja: "このチャットを開くには Koru AI をオンにしてください。" },
     Row { key: Key::ObjectChatElsewhere, en: "This chat is on another device.", es: "Este chat está en otro dispositivo.", pt_br: "Este chat está em outro dispositivo.", de: "Dieser Chat befindet sich auf einem anderen Gerät.", fr: "Cette discussion se trouve sur un autre appareil.", ar: "هذه المحادثة موجودة على جهاز آخر.", zh_hans: "此聊天在另一台设备上。", ja: "このチャットは別のデバイスにあります。" },
+    Row { key: Key::ObjectLinkToBot, en: "Link to {}", es: "Enlazar a {}", pt_br: "Vincular a {}", de: "Mit {} verknüpfen", fr: "Lier à {}", ar: "ربط بـ {}", zh_hans: "链接到 {}", ja: "{} にリンク" },
+    Row { key: Key::ObjectSessionEnded, en: "Session ended", es: "Sesión finalizada", pt_br: "Sessão encerrada", de: "Sitzung beendet", fr: "Session terminée", ar: "انتهت الجلسة", zh_hans: "会话已结束", ja: "セッション終了" },
+    Row { key: Key::ObjectSessionGone, en: "This terminal session has ended.", es: "Esta sesión de terminal ha finalizado.", pt_br: "Esta sessão de terminal foi encerrada.", de: "Diese Terminalsitzung wurde beendet.", fr: "Cette session de terminal est terminée.", ar: "انتهت جلسة الطرفية هذه.", zh_hans: "此终端会话已结束。", ja: "このターミナルセッションは終了しました。" },
+    Row { key: Key::ObjectProjectElsewhere, en: "This project is on another device.", es: "Este proyecto está en otro dispositivo.", pt_br: "Este projeto está em outro dispositivo.", de: "Dieses Projekt befindet sich auf einem anderen Gerät.", fr: "Ce projet se trouve sur un autre appareil.", ar: "هذا المشروع موجود على جهاز آخر.", zh_hans: "此项目在另一台设备上。", ja: "このプロジェクトは別のデバイスにあります。" },
+    Row { key: Key::ObjectBotUnavailable, en: "This Bot is not available.", es: "Este Bot no está disponible.", pt_br: "Este Bot não está disponível.", de: "Dieser Bot ist nicht verfügbar.", fr: "Ce Bot n’est pas disponible.", ar: "هذا البوت غير متاح.", zh_hans: "此 Bot 不可用。", ja: "この Bot は利用できません。" },
+    Row { key: Key::ObjectProjectNeedsProjects, en: "Turn on Koru Projects to open this project.", es: "Activa Koru Projects para abrir este proyecto.", pt_br: "Ative o Koru Projects para abrir este projeto.", de: "Aktiviere Koru Projects, um dieses Projekt zu öffnen.", fr: "Activez Koru Projects pour ouvrir ce projet.", ar: "شغّل Koru Projects لفتح هذا المشروع.", zh_hans: "开启 Koru Projects 以打开此项目。", ja: "このプロジェクトを開くには Koru Projects をオンにしてください。" },
+    Row { key: Key::ObjectBotNeedsAgents, en: "Turn on Agents to open this Bot.", es: "Activa Agentes para abrir este Bot.", pt_br: "Ative Agentes para abrir este Bot.", de: "Aktiviere Agenten, um diesen Bot zu öffnen.", fr: "Activez Agents pour ouvrir ce Bot.", ar: "شغّل الوكلاء لفتح هذا البوت.", zh_hans: "开启智能体以打开此 Bot。", ja: "この Bot を開くにはエージェントをオンにしてください。" },
+    Row { key: Key::ObjectSessionNeedsAgents, en: "Turn on Agents to open this terminal session.", es: "Activa Agentes para abrir esta sesión de terminal.", pt_br: "Ative Agentes para abrir esta sessão de terminal.", de: "Aktiviere Agenten, um diese Terminalsitzung zu öffnen.", fr: "Activez Agents pour ouvrir cette session de terminal.", ar: "شغّل الوكلاء لفتح جلسة الطرفية هذه.", zh_hans: "开启智能体以打开此终端会话。", ja: "このターミナルセッションを開くにはエージェントをオンにしてください。" },
 ];

@@ -175,6 +175,12 @@ pub enum Reference {
     /// opens whatever it names, while an object is always an ordinary Koru
     /// AI chat and says why when it cannot open (ADR-000-objectlinks).
     ChatObject(uuid::Uuid),
+    /// **A Bot named by a `koru://bot/…` link** — what a Bot object becomes
+    /// in exported Markdown, or a link somebody pasted. It opens the Bot's
+    /// tab by the rules a Bot object opens by
+    /// ([`ViewState::wants_object_open`]). A Bot has one tab, so there is no
+    /// place to choose.
+    Bot(uuid::Uuid),
 }
 
 /// **What an inline object names**: a Koru AI chat, a Bot, a project or a
@@ -228,9 +234,9 @@ impl Reference {
             }
             koru_link::KoruLink::Chat { chat, block } => Self::Chat(ChatTarget { chat, block }),
             koru_link::KoruLink::Node(node) => Self::Node(NodeId::from_uuid(node)),
-            koru_link::KoruLink::Skill { .. }
-            | koru_link::KoruLink::Command { .. }
-            | koru_link::KoruLink::Bot { .. } => return None,
+            koru_link::KoruLink::Bot { bot, .. } => Self::Bot(bot),
+            // A skill and a command are things to send, not places to go.
+            koru_link::KoruLink::Skill { .. } | koru_link::KoruLink::Command { .. } => return None,
         })
     }
 }

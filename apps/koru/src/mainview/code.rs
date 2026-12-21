@@ -667,8 +667,38 @@ impl MainView {
         // new project has not been asked about at all.
         self.code.worktrees.remove(&project);
         self.code.opening_project = Some(project);
+        self.code.opening_from_link = false;
         self.sync_code_surfaces();
         self.trigger_code_refresh();
+        true
+    }
+
+    /// **Open the project a link in a page names** (ADR-000-objectlinks):
+    /// the navigator turns to Projects, which is where the project is, and
+    /// its page is shown once Git has said what its folder holds — at once
+    /// when it already has. The pattern of [`Self::open_project_folder`]
+    /// without its two side effects: nothing Git said is thrown away, and
+    /// **no agent is started**, whatever task the worktree has waiting.
+    ///
+    /// A project with no folder has no page to show; the navigator showing
+    /// it is the whole of opening it.
+    pub(super) fn open_project_link(&mut self, project: ProjectId) -> bool {
+        if !koru_features::code() {
+            return false;
+        }
+        if self.explore.navigator_mode() != NavigatorMode::Code {
+            self.show_navigator(NavigatorMode::Code);
+        }
+        if self.explore.agent_project_root(project).is_none() {
+            return true;
+        }
+        self.code.opening_project = Some(project);
+        self.code.opening_from_link = true;
+        self.sync_code_surfaces();
+        if !self.code.worktrees.contains_key(&project) {
+            self.trigger_code_refresh();
+        }
+        let _ = self.show_opened_project();
         true
     }
 
@@ -698,7 +728,11 @@ impl MainView {
             Some(_) => None,
         };
         self.code.opening_project = None;
+        let from_link = std::mem::take(&mut self.code.opening_from_link);
         match home {
+            // A link shows the page and starts nothing; the *Open project*
+            // invitation did not lead here, and stays.
+            Some(path) if from_link => self.show_worktree_overview(project, path),
             Some(path) => {
                 let opened = self.open_worktree_row(project, path);
                 if opened {
@@ -2076,6 +2110,23 @@ impl MainView {
         if has_pending && koru_features::ai() {
             self.start_worktree_agent(project_id, wt);
             return true;
+        }
+        self.show_worktree_overview(project_id, path)
+    }
+
+    /// **Show a worktree's page, and start nothing.** The opening half of
+    /// [`Self::open_worktree_row`], which a press on the row follows with
+    /// the worktree's waiting task. A link in a page calls this half alone:
+    /// following a link never starts an agent (ADR-000-objectlinks).
+    pub(super) fn show_worktree_overview(&mut self, project_id: ProjectId, path: String) -> bool {
+        if !koru_features::code() {
+            return false;
+        }
+        let Some(wt) = self.code.find_worktree(project_id, &path).cloned() else {
+            return false;
+        };
+        if wt.missing {
+            return false;
         }
 
         let ci = platform_case_insensitive();

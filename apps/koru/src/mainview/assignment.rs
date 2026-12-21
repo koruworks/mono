@@ -256,7 +256,14 @@ impl MainView {
         }
         let (new_chat, chats) = self.chat_picker_sections();
         let bots = self.assignment_picker_section();
-        let sections: Vec<ExtraSection> = new_chat.into_iter().chain(bots).chain(chats).collect();
+        let (projects, terminals) = self.place_picker_sections();
+        let sections: Vec<ExtraSection> = new_chat
+            .into_iter()
+            .chain(bots)
+            .chain(chats)
+            .chain(projects)
+            .chain(terminals)
+            .collect();
         let Some(leaf) = self.active_editing_leaf() else {
             return false;
         };

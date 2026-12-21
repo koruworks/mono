@@ -514,3 +514,698 @@ fn a_known_chat_object_opens_at_once() {
         assert_eq!(chat_tabs_on(&v, unknown), 1);
     });
 }
+
+// ------------------------------- a Bot, a project and a terminal session
+
+use koru_ai_core::bots::BotId;
+use koru_core::attributes::{bot_object, project_object, session_object};
+use koru_session_protocol::{ProfileKind, ProjectId, ProjectSummary, SessionId, SessionSummary};
+
+use crate::bots::roster::RosterBot;
+
+const AGENTS_OFF: Features = Features {
+    agents: false,
+    ..Features::ALL_ON
+};
+
+const PROJECTS_OFF: Features = Features {
+    code: false,
+    ..Features::ALL_ON
+};
+
+/// Put any inline object at the start of a new paragraph of the page in
+/// front, and let the page read it.
+fn link_an_object(v: &mut MainView, w: &mut Workspace, object: &koru_core::node::Attr) {
+    let root = v.document_root().expect("a page in front");
+    let row =
+        w.ws.insert(Parent::Node(root), Node::paragraph("").unwrap())
+            .expect("row");
+    w.ws.insert_pill(row, 0, object).expect("pill");
+    let TabView::Leaf(leaf) = v.active_view() else {
+        panic!("a page in front");
+    };
+    leaf.set_viewport(900., 640.);
+    View::adopt(leaf, &w.ws);
+}
+
+/// How the page in front draws the object under `key`: its caption, and
+/// whether it is dimmed.
+fn drawn_under(v: &mut MainView, key: &str) -> (String, bool) {
+    let TabView::Leaf(leaf) = v.active_view() else {
+        panic!("a page in front");
+    };
+    Editing::body(leaf)
+        .rows
+        .iter()
+        .flat_map(|row| row.pills.values())
+        .find(|info| info.entity.as_deref() == Some(key))
+        .map(|info| (info.label.clone(), info.dangling))
+        .expect("the page draws the link")
+}
+
+/// One pass of what the window does about links: which ones the pages
+/// carry, then what each is called now.
+fn settle(v: &mut MainView) {
+    v.maintain_object_links();
+    v.open_held_bot_objects();
+    v.push_object_pills();
+}
+
+fn a_project(name: &str, root: Option<&str>) -> ProjectSummary {
+    ProjectSummary {
+        id: ProjectId::mint(),
+        name: name.into(),
+        root_directory: root.map(str::to_owned),
+        workspace_scope: None,
+        created_at_ms: 1,
+    }
+}
+
+/// A running session of the first built-in profile of `kind`.
+fn a_session(name: &str, kind: ProfileKind) -> SessionSummary {
+    use koru_session_protocol::*;
+    let profile = koru_session_profiles::built_in_profiles()
+        .iter()
+        .find(|profile| profile.kind == kind)
+        .map(|profile| profile.id.clone())
+        .expect("one of each kind");
+    SessionSummary {
+        id: SessionId::mint(),
+        parent_session_id: None,
+        profile,
+        display_name: name.to_owned(),
+        working_directory: None,
+        mode: SessionMode::RawPty,
+        process: ProcessState::Running,
+        controller: ControllerState::Detached,
+        managed: None,
+        active_turn_id: None,
+        attention: AttentionState::default(),
+        pending_attachment_count: 0,
+        capabilities: CapabilitySet::default(),
+        project_id: None,
+        handover: Default::default(),
+        model: None,
+        origin: Default::default(),
+        raw_working: false,
+        created_at_ms: 1,
+    }
+}
+
+fn a_run_on(session: SessionId) -> koru_runs_ui::RunRow {
+    let run = koru_delegate_core::RunId::from_uuid(uuid::Uuid::new_v4());
+    koru_runs_ui::RunRow {
+        run,
+        name: koru_delegate_core::RunName::of(run).to_string(),
+        objective: "Write the quarterly summary".into(),
+        status: "Working".into(),
+        needs_attention: false,
+        session: Some(session),
+        created_at_ms: 10,
+        motion: koru_runs_ui::Motion::Working,
+        results: 0,
+    }
+}
+
+/// A Bot of the workspace the page in front belongs to.
+fn a_bot_here(v: &MainView, name: &str) -> RosterBot {
+    let home = v.assignment_home().expect("the page has a home");
+    RosterBot::from(crate::bots::tests::bot(
+        BotId::mint(),
+        koru_store_core::ids::WorkspaceId::from_uuid(home.as_uuid()),
+        name,
+        false,
+    ))
+}
+
+/// The roster, loaded for the workspace of the page in front, listing `bots`.
+fn list_bots(v: &mut MainView, bots: Vec<RosterBot>) {
+    let home = v.assignment_home().expect("the page has a home");
+    let roster = v.explore.bots_mut();
+    roster.set_workspace(Some(koru_store_core::ids::WorkspaceId::from_uuid(
+        home.as_uuid(),
+    )));
+    roster.listed_for_test(bots);
+}
+
+fn titles(section: &koru_editor::components::entity_picker::ExtraSection) -> Vec<&str> {
+    section
+        .choices
+        .iter()
+        .map(|choice| choice.title.as_str())
+        .collect()
+}
+
+/// **The picker is fed projects, and the terminals a person can go to**:
+/// alive, not a chat's own process, not a Run's. Both stay out until
+/// something is typed. The launcher goes on listing a Run's terminal.
+#[test]
+fn the_picker_is_fed_projects_and_the_terminals_a_person_can_go_to() {
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, _w) = on_a_stored_page();
+        let build = a_project("build", None);
+        let build_id = build.id;
+        v.explore
+            .set_agent_projects(vec![build, a_project("  ", None)]);
+        let mut shell = a_session("deploy shell", ProfileKind::Shell);
+        shell.project_id = Some(build_id);
+        let agent = a_session("Claude", ProfileKind::Agent);
+        let mut ended = a_session("old shell", ProfileKind::Shell);
+        ended.process = koru_session_protocol::ProcessState::Exited { code: Some(0) };
+        let mut of_a_chat = a_session("chat process", ProfileKind::Agent);
+        of_a_chat.origin = koru_session_protocol::SessionOrigin::Chat {
+            chat_id: koru_session_protocol::ChatOriginId::mint(),
+        };
+        let of_a_run = a_session("run terminal", ProfileKind::Agent);
+        let run_session = of_a_run.id;
+        let shell_id = shell.id;
+        v.explore
+            .set_agent_sessions(vec![shell, agent, ended, of_a_chat, of_a_run]);
+        v.explore.set_agent_runs(vec![a_run_on(run_session)]);
+
+        let (projects, terminals) = v.place_picker_sections();
+
+        let projects = projects.expect("Koru Projects is on");
+        assert_eq!(projects.role, koru_core::attributes::ROLE_PROJECT);
+        assert!(!projects.show_when_empty, "out until typed text asks");
+        assert_eq!(titles(&projects), ["build"]);
+        assert_eq!(projects.choices[0].id, build_id.to_string());
+        let terminals = terminals.expect("the terminals section");
+        assert_eq!(terminals.role, koru_core::attributes::ROLE_SESSION);
+        assert!(!terminals.show_when_empty);
+        assert_eq!(titles(&terminals), ["deploy shell", "Claude"]);
+        assert_eq!(terminals.choices[0].id, shell_id.to_string());
+        assert_eq!(
+            terminals.choices[0].note.as_deref(),
+            Some("build"),
+            "which project it runs in"
+        );
+
+        // The launcher is as it was: a Run's terminal is one it lists.
+        let listed: Vec<&str> = v
+            .running_sessions(None)
+            .map(|session| session.display_name.as_str())
+            .collect();
+        assert_eq!(listed, ["deploy shell", "Claude", "run terminal"]);
+    });
+}
+
+/// With Agents off a shell is still offered and an agent's terminal is not;
+/// no project is offered with Agents or Koru Projects off.
+#[test]
+fn the_picker_follows_the_agents_and_projects_switches() {
+    koru_features::testing::with(AGENTS_OFF, || {
+        let (mut v, _w) = on_a_stored_page();
+        v.explore.set_agent_projects(vec![a_project("build", None)]);
+        v.explore.set_agent_sessions(vec![
+            a_session("deploy shell", ProfileKind::Shell),
+            a_session("Claude", ProfileKind::Agent),
+        ]);
+        let (projects, terminals) = v.place_picker_sections();
+        assert_eq!(projects, None);
+        assert_eq!(titles(&terminals.expect("terminals")), ["deploy shell"]);
+    });
+    koru_features::testing::with(PROJECTS_OFF, || {
+        let (mut v, _w) = on_a_stored_page();
+        v.explore.set_agent_projects(vec![a_project("build", None)]);
+        assert_eq!(v.place_picker_sections().0, None);
+    });
+}
+
+/// **A project link wears the project's name**, follows a rename, and is
+/// dimmed only once the session host has sent a catalog without it.
+#[test]
+fn a_project_link_wears_its_name_and_dims_only_on_a_catalog_without_it() {
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, mut w) = on_a_stored_page();
+        let mut project = a_project("build", None);
+        let id = project.id;
+        let key = format!("project:{id}");
+        link_an_object(
+            &mut v,
+            &mut w,
+            &project_object(&id.to_string(), "Build tools", "Project"),
+        );
+
+        // Nothing heard from the session host: the label stored in the page.
+        settle(&mut v);
+        assert_eq!(drawn_under(&mut v, &key), ("Build tools".into(), false));
+
+        v.explore.set_agent_projects(vec![project.clone()]);
+        settle(&mut v);
+        assert_eq!(drawn_under(&mut v, &key), ("build".into(), false));
+
+        project.name = "build-next".into();
+        v.explore.set_agent_projects(vec![project]);
+        settle(&mut v);
+        assert_eq!(drawn_under(&mut v, &key), ("build-next".into(), false));
+
+        // A catalog that no longer has it: this device does not have it.
+        v.explore.set_agent_projects(Vec::new());
+        settle(&mut v);
+        assert_eq!(drawn_under(&mut v, &key), ("build-next".into(), true));
+    });
+}
+
+/// **A terminal link wears the session's name while it runs, and reads
+/// *Session ended* once it is gone** — never before the session host has
+/// said what sessions there are.
+#[test]
+fn a_terminal_link_wears_its_name_and_reads_session_ended_once_gone() {
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, mut w) = on_a_stored_page();
+        let mut session = a_session("deploy shell", ProfileKind::Shell);
+        let id = session.id;
+        let key = format!("session:{id}");
+        link_an_object(
+            &mut v,
+            &mut w,
+            &session_object(&id.to_string(), "Deploy", "Terminal"),
+        );
+
+        settle(&mut v);
+        assert_eq!(drawn_under(&mut v, &key), ("Deploy".into(), false));
+
+        v.explore.set_agent_sessions(vec![session.clone()]);
+        settle(&mut v);
+        assert_eq!(drawn_under(&mut v, &key), ("deploy shell".into(), false));
+
+        session.process = koru_session_protocol::ProcessState::Exited { code: Some(0) };
+        v.explore.set_agent_sessions(vec![session]);
+        settle(&mut v);
+        let ended = t(crate::format::lang(), Key::ObjectSessionEnded).to_owned();
+        assert_eq!(drawn_under(&mut v, &key), (ended, true));
+    });
+}
+
+/// After a restart the session host's catalog is an answer and the session
+/// is not in it: *Session ended*.
+#[test]
+fn a_terminal_link_to_a_session_koru_no_longer_knows_reads_session_ended() {
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, mut w) = on_a_stored_page();
+        let id = SessionId::mint();
+        let key = format!("session:{id}");
+        link_an_object(
+            &mut v,
+            &mut w,
+            &session_object(&id.to_string(), "Deploy", "Terminal"),
+        );
+        v.explore.set_agent_sessions(Vec::new());
+        settle(&mut v);
+        let ended = t(crate::format::lang(), Key::ObjectSessionEnded).to_owned();
+        assert_eq!(drawn_under(&mut v, &key), (ended, true));
+    });
+}
+
+/// **A Bot link wears the Bot's name**, and is dimmed — keeping the name it
+/// was linked under — only by a roster that has loaded for the workspace
+/// the page belongs to.
+#[test]
+fn a_bot_link_wears_its_bots_name_and_dims_only_for_a_roster_about_its_page() {
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, mut w) = on_a_stored_page();
+        let bot = a_bot_here(&v, "Scout");
+        let key = bot.id.as_uuid().to_string();
+        link_an_object(
+            &mut v,
+            &mut w,
+            &bot_object(bot.id.as_uuid(), "Scout the first", "Bot"),
+        );
+
+        // A roster not read yet says nothing.
+        settle(&mut v);
+        assert_eq!(
+            drawn_under(&mut v, &key),
+            ("@Scout the first".into(), false)
+        );
+
+        list_bots(&mut v, vec![bot.clone()]);
+        settle(&mut v);
+        assert_eq!(drawn_under(&mut v, &key), ("@Scout".into(), false));
+
+        // Archived or deleted: gone from the roster of its own workspace.
+        list_bots(&mut v, Vec::new());
+        settle(&mut v);
+        assert_eq!(drawn_under(&mut v, &key), ("@Scout".into(), true));
+
+        // Back again (unarchived): drawn as it was.
+        list_bots(&mut v, vec![bot]);
+        settle(&mut v);
+        assert_eq!(drawn_under(&mut v, &key), ("@Scout".into(), false));
+    });
+}
+
+/// A roster about another workspace does not list this page's Bots, and its
+/// silence is not an answer about them.
+#[test]
+fn a_roster_about_another_workspace_does_not_dim_a_bot_link() {
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, mut w) = on_a_stored_page();
+        let bot = a_bot_here(&v, "Scout");
+        let key = bot.id.as_uuid().to_string();
+        link_an_object(
+            &mut v,
+            &mut w,
+            &bot_object(bot.id.as_uuid(), "Scout", "Bot"),
+        );
+        let roster = v.explore.bots_mut();
+        roster.set_workspace(Some(koru_store_core::ids::WorkspaceId::new()));
+        roster.listed_for_test(Vec::new());
+
+        settle(&mut v);
+
+        assert_eq!(drawn_under(&mut v, &key), ("@Scout".into(), false));
+    });
+}
+
+/// **The Bots roster is needed by a page that links a Bot, and by nothing
+/// else here**: not by a page without one, and never with Agents off.
+#[test]
+fn a_page_that_links_a_bot_needs_the_roster() {
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, mut w) = on_a_stored_page();
+        v.maintain_object_links();
+        assert!(!v.object_links_want_bots(), "no Bot is linked");
+
+        link_an_object(
+            &mut v,
+            &mut w,
+            &bot_object(uuid::Uuid::new_v4(), "Scout", "Bot"),
+        );
+        v.maintain_object_links();
+        assert!(v.object_links_want_bots());
+    });
+    koru_features::testing::with(AGENTS_OFF, || {
+        let (mut v, mut w) = on_a_stored_page();
+        link_an_object(
+            &mut v,
+            &mut w,
+            &bot_object(uuid::Uuid::new_v4(), "Scout", "Bot"),
+        );
+        v.maintain_object_links();
+        assert!(!v.object_links_want_bots(), "nothing opens a Bot");
+    });
+}
+
+fn bot_tabs(v: &MainView) -> usize {
+    v.panes
+        .iter_groups()
+        .flat_map(|(_, group)| group.iter_tabs())
+        .filter(|tab| matches!(tab.view, TabView::Bot(_)))
+        .count()
+}
+
+/// **A Bot object opens its Bot's tab, once**, and says why when it cannot:
+/// Agents off, or a roster that does not list the Bot.
+#[test]
+fn a_bot_object_opens_its_bot_or_says_why() {
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, _w) = on_a_stored_page();
+        let bot = a_bot_here(&v, "Scout");
+        let id = bot.id.as_uuid();
+        list_bots(&mut v, vec![bot]);
+
+        assert!(v.open_object(ObjectRef::Bot(id), OpenWhere::SameTab));
+        assert_eq!(bot_tabs(&v), 1);
+        assert!(matches!(v.tabs().active_tab().view, TabView::Bot(_)));
+        assert_eq!(said(&v), None);
+        // Followed again: the same tab.
+        assert!(v.open_object(ObjectRef::Bot(id), OpenWhere::NewTab));
+        assert_eq!(bot_tabs(&v), 1);
+
+        let stranger = uuid::Uuid::new_v4();
+        assert!(v.open_object(ObjectRef::Bot(stranger), OpenWhere::SameTab));
+        assert_eq!(said(&v), reason(Key::ObjectBotUnavailable));
+        assert_eq!(bot_tabs(&v), 1);
+    });
+    koru_features::testing::with(AGENTS_OFF, || {
+        let (mut v, _w) = on_a_stored_page();
+        assert!(v.open_object(ObjectRef::Bot(uuid::Uuid::new_v4()), OpenWhere::SameTab));
+        assert_eq!(said(&v), reason(Key::ObjectBotNeedsAgents));
+        assert_eq!(bot_tabs(&v), 0);
+    });
+}
+
+/// **A Bot clicked before the roster was read is held, and the roster is
+/// asked for**; it opens when the roster lists it, and a roster that loads
+/// without it says the Bot is not available.
+#[test]
+fn a_bot_clicked_before_the_roster_loaded_is_held_until_it_answers() {
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, _w) = on_a_stored_page();
+        let bot = a_bot_here(&v, "Scout");
+        let id = bot.id.as_uuid();
+
+        v.open_object(ObjectRef::Bot(id), OpenWhere::SameTab);
+        assert_eq!((bot_tabs(&v), said(&v)), (0, None), "held, nothing said");
+        assert!(v.object_links_want_bots(), "the roster is needed now");
+        // Still unread: still held.
+        assert!(!v.open_held_bot_objects());
+        assert!(v.object_links_want_bots());
+
+        list_bots(&mut v, vec![bot]);
+        assert!(v.open_held_bot_objects());
+        assert_eq!(bot_tabs(&v), 1);
+        assert!(!v.object_links_want_bots(), "nothing is held any more");
+    });
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, _w) = on_a_stored_page();
+        v.open_object(ObjectRef::Bot(uuid::Uuid::new_v4()), OpenWhere::SameTab);
+        list_bots(&mut v, Vec::new());
+        assert!(v.open_held_bot_objects());
+        assert_eq!(said(&v), reason(Key::ObjectBotUnavailable));
+        assert_eq!(bot_tabs(&v), 0);
+    });
+}
+
+/// **A `koru://bot/…` link opens what a Bot object opens**, from the place
+/// chooser's door as well, and says the same line when it cannot.
+#[test]
+fn a_bot_link_opens_what_a_bot_object_opens() {
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, w) = on_a_stored_page();
+        let bot = a_bot_here(&v, "Scout");
+        let id = bot.id.as_uuid();
+        list_bots(&mut v, vec![bot]);
+
+        assert!(v.open_reference(&w.ws, Reference::Bot(id), OpenWhere::NewTab));
+        assert_eq!(bot_tabs(&v), 1);
+
+        assert!(v.open_reference(
+            &w.ws,
+            Reference::Bot(uuid::Uuid::new_v4()),
+            OpenWhere::SameTab
+        ));
+        assert_eq!(said(&v), reason(Key::ObjectBotUnavailable));
+    });
+}
+
+/// A project with one worktree at its root, which has a task waiting.
+fn a_git_project_with_a_waiting_task(v: &mut MainView) -> ProjectId {
+    use koru_session_protocol::{
+        WorktreeHead, WorktreeKoruMeta, WorktreeListOutcome, WorktreeSummary, WorktreeTaskState,
+    };
+    let root = "D:/work/build";
+    let project = a_project("build", Some(root));
+    let id = project.id;
+    v.explore.set_agent_projects(vec![project]);
+    v.code.worktrees.insert(
+        id,
+        WorktreeListOutcome::Worktrees {
+            worktrees: vec![WorktreeSummary {
+                path: root.into(),
+                name: "main".into(),
+                home: true,
+                locked: false,
+                missing: false,
+                head: WorktreeHead::Branch {
+                    name: "main".into(),
+                },
+                koru: Some(WorktreeKoruMeta {
+                    created_ms: None,
+                    base_ref: None,
+                    chat: None,
+                    profile: None,
+                    agent: None,
+                    model: None,
+                    mode: None,
+                    task: WorktreeTaskState::Pending,
+                }),
+            }],
+            branches: vec!["main".into()],
+            default_base: Some("main".into()),
+        },
+    );
+    id
+}
+
+/// **A project object shows the project's page and starts nothing.** A
+/// press on the worktree's row starts the task it has waiting instead of
+/// showing the page; a link in a page never does.
+#[test]
+fn a_project_object_shows_the_project_and_never_starts_its_waiting_task() {
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, _w) = on_a_stored_page();
+        v.install_test_session_backend();
+        let id = a_git_project_with_a_waiting_task(&mut v);
+
+        assert!(v.open_object(ObjectRef::Project(id.as_uuid()), OpenWhere::SameTab));
+
+        assert!(
+            matches!(v.tabs().active_tab().view, TabView::CodeWorktree(_)),
+            "the project's main worktree, shown"
+        );
+        assert_eq!(said(&v), None);
+        assert_eq!(
+            v.explore.navigator_mode(),
+            crate::panes::explore::NavigatorMode::Code,
+            "the navigator is where the project is"
+        );
+        assert_eq!(v.code.opening_project, None, "nothing is left waiting");
+    });
+    // The row's own press, for contrast: the task is started, and the page
+    // is not what opens.
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, _w) = on_a_stored_page();
+        v.install_test_session_backend();
+        let id = a_git_project_with_a_waiting_task(&mut v);
+        assert!(v.open_worktree_row(id, "D:/work/build".into()));
+        assert!(!matches!(
+            v.tabs().active_tab().view,
+            TabView::CodeWorktree(_)
+        ));
+    });
+}
+
+/// A project object says why it cannot open: this device does not have the
+/// project, Koru Projects is off, or the session host has not answered —
+/// which is an outage and is said as one.
+#[test]
+fn a_project_object_that_cannot_open_says_why() {
+    let stranger = ObjectRef::Project(ProjectId::mint().as_uuid());
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, _w) = on_a_stored_page();
+        let tabs = v.tabs().len();
+        assert!(v.open_object(stranger, OpenWhere::SameTab));
+        assert_eq!(
+            said(&v),
+            Some(
+                koru_i18n::code::t(
+                    crate::format::lang(),
+                    koru_i18n::code::Key::SessionsUnavailable
+                )
+                .to_owned()
+            ),
+            "not heard yet is not *on another device*"
+        );
+
+        v.explore.set_agent_projects(vec![a_project("build", None)]);
+        assert!(v.open_object(stranger, OpenWhere::SameTab));
+        assert_eq!(said(&v), reason(Key::ObjectProjectElsewhere));
+        assert_eq!(v.tabs().len(), tabs);
+    });
+    for off in [PROJECTS_OFF, AGENTS_OFF] {
+        koru_features::testing::with(off, || {
+            let (mut v, _w) = on_a_stored_page();
+            let project = a_project("build", None);
+            let id = project.id;
+            v.explore.set_agent_projects(vec![project]);
+            assert!(v.open_object(ObjectRef::Project(id.as_uuid()), OpenWhere::SameTab));
+            assert_eq!(said(&v), reason(Key::ObjectProjectNeedsProjects));
+        });
+    }
+}
+
+/// **A terminal object goes to the session's tab**, one per window, and
+/// says why when it cannot: the session ended, or it is an agent's and
+/// Agents is off. A shell opens with Agents off.
+#[test]
+fn a_terminal_object_goes_to_its_tab_or_says_why() {
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, _w) = on_a_stored_page();
+        let shell = a_session("deploy shell", ProfileKind::Shell);
+        let mut ended = a_session("old shell", ProfileKind::Shell);
+        ended.process = koru_session_protocol::ProcessState::Exited { code: Some(0) };
+        let (shell_id, ended_id) = (shell.id, ended.id);
+        v.explore.set_agent_sessions(vec![shell, ended]);
+        let tabs = v.tabs().len();
+
+        assert!(v.open_object(ObjectRef::Session(shell_id.as_uuid()), OpenWhere::SameTab));
+        assert!(matches!(
+            &v.tabs().active_tab().view,
+            TabView::Session(view) if view.session == Some(shell_id)
+        ));
+        assert_eq!((v.tabs().len(), said(&v)), (tabs + 1, None));
+        // Followed again: the same tab.
+        assert!(v.open_object(ObjectRef::Session(shell_id.as_uuid()), OpenWhere::NewTab));
+        assert_eq!(v.tabs().len(), tabs + 1);
+
+        for gone in [ended_id, SessionId::mint()] {
+            v.toast = None;
+            assert!(v.open_object(ObjectRef::Session(gone.as_uuid()), OpenWhere::SameTab));
+            assert_eq!(said(&v), reason(Key::ObjectSessionGone));
+            assert_eq!(v.tabs().len(), tabs + 1);
+        }
+    });
+    koru_features::testing::with(AGENTS_OFF, || {
+        let (mut v, _w) = on_a_stored_page();
+        let shell = a_session("deploy shell", ProfileKind::Shell);
+        let agent = a_session("Claude", ProfileKind::Agent);
+        let (shell_id, agent_id) = (shell.id, agent.id);
+        v.explore.set_agent_sessions(vec![shell, agent]);
+
+        assert!(v.open_object(ObjectRef::Session(agent_id.as_uuid()), OpenWhere::SameTab));
+        assert_eq!(said(&v), reason(Key::ObjectSessionNeedsAgents));
+
+        v.toast = None;
+        assert!(v.open_object(ObjectRef::Session(shell_id.as_uuid()), OpenWhere::SameTab));
+        assert_eq!(said(&v), None, "a shell is not an agent");
+        assert!(matches!(v.tabs().active_tab().view, TabView::Session(_)));
+    });
+}
+
+/// Before the session host has said what sessions there are, a terminal
+/// that cannot be found is an outage, not an ended session.
+#[test]
+fn a_terminal_object_before_the_session_host_answered_says_it_is_not_answering() {
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, _w) = on_a_stored_page();
+        assert!(v.open_object(
+            ObjectRef::Session(SessionId::mint().as_uuid()),
+            OpenWhere::SameTab
+        ));
+        assert_eq!(
+            said(&v),
+            Some(
+                koru_i18n::code::t(
+                    crate::format::lang(),
+                    koru_i18n::code::Key::SessionsUnavailable
+                )
+                .to_owned()
+            )
+        );
+    });
+}
+
+/// **A terminal a Run drives is watched from a link, never attached to** —
+/// the navigator's rule for the same session. The picker does not offer
+/// one, but a link written before the Run took the session still names it.
+#[test]
+fn a_terminal_object_for_a_runs_session_watches_it() {
+    koru_features::testing::with(Features::ALL_ON, || {
+        let (mut v, _w) = on_a_stored_page();
+        let session = a_session("run terminal", ProfileKind::Agent);
+        let id = session.id;
+        v.explore.set_agent_sessions(vec![session]);
+        v.explore.set_agent_runs(vec![a_run_on(id)]);
+
+        assert!(v.open_object(ObjectRef::Session(id.as_uuid()), OpenWhere::SameTab));
+
+        let TabView::Session(view) = &v.tabs().active_tab().view else {
+            panic!("the session's tab is in front")
+        };
+        assert_eq!(view.session, Some(id));
+        assert!(view.watches_run, "it watches, and takes no controller");
+    });
+}

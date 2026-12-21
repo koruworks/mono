@@ -348,6 +348,14 @@ pub struct PillInfo {
     pub entity: Option<String>,
 }
 
+/// **Whether a pill's avatar is faded with its caption**: a dimmed Bot — a
+/// link to a Bot this device does not have, or one that was archived or
+/// deleted (ADR-000-objectlinks). An assignment's avatar in a finished row
+/// keeps its strength, as it always has.
+pub(crate) fn fades_avatar(kind: PillKind, dimmed: bool) -> bool {
+    dimmed && matches!(kind, PillKind::Bot(_))
+}
+
 /// Paint a measured pill at its inline-box origin.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
@@ -400,10 +408,26 @@ pub fn draw(
     if let Some(avatar) = &visual.avatar {
         let diameter = visual.avatar_diameter;
         let avatar_y = y + (visual.height - diameter) * 0.5;
-        scene.append(
-            avatar,
-            Some(root * Affine::translate((icon_x as f64, avatar_y as f64))),
-        );
+        let place = root * Affine::translate((icon_x as f64, avatar_y as f64));
+        // An appended scene is painted at full strength whatever `alpha`
+        // says, so a Bot this device does not have would dim its name and
+        // keep a bright face. Its face goes through an opacity group at the
+        // caption's alpha; one avatar's worth of texture, and only for a
+        // dimmed Bot.
+        let faded = fades_avatar(kind, dimmed);
+        if faded {
+            let edge = f64::from(diameter) + 1.0;
+            crate::scene::fade_layer(
+                scene,
+                place,
+                alpha,
+                &vello::kurbo::Rect::new(-1.0, -1.0, edge, edge),
+            );
+        }
+        scene.append(avatar, Some(place));
+        if faded {
+            scene.pop_layer();
+        }
         if let PillKind::Assignment(_, mark) = kind {
             match mark {
                 AssignmentMark::Working | AssignmentMark::Attention => {

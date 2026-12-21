@@ -598,6 +598,9 @@ impl MainView {
             // A chat object, from the place chooser: the object's own rules,
             // never a link's (ADR-000-objectlinks).
             Reference::ChatObject(chat) => self.open_chat_object(chat, where_),
+            // A `koru://bot/…` link opens what a Bot object opens, and says
+            // the same line when it cannot: one tab per Bot, wherever asked.
+            Reference::Bot(bot) => self.open_bot_object(bot),
         }
     }
 

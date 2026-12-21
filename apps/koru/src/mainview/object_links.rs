@@ -28,9 +28,18 @@
 //! **Opening one** (`open_chat_object`). A chat object is not a chat link:
 //! it always names an ordinary Koru AI chat, and it says why when it cannot
 //! open, where a link is dropped quietly.
+//!
+//! **A Bot, a project and a terminal** are linked from the same picker and
+//! answered from the lists the window already holds: the Bots roster, and
+//! the session host's projects and sessions. Each is dimmed only on a
+//! definite answer — a roster that has loaded for the page's own workspace,
+//! a catalog the session host has actually sent — and each opener says in
+//! one line why it could not open. A project link shows the project and
+//! never starts an agent on it.
 
 use std::collections::{HashMap, HashSet};
 
+use koru_ai_core::bots::BotId;
 use koru_ai_ui::ChatId;
 use koru_core::attributes::ObjectKind;
 use koru_core::{DocumentId, NodeId};
@@ -40,11 +49,17 @@ use koru_editor::pillinfo::{ObjectPresentation, object_id_in_key};
 use koru_editor::view_state::ObjectRef;
 use koru_editor::{ChatTarget, Editing, OpenWhere};
 use koru_i18n::{Key, t};
+use koru_session_protocol::{ProfileKind, ProjectId, SessionId};
 use koru_workspace_host::runpill::ChatOriginPill;
 
 use super::{MainView, Tab, TabView, ToastPayload};
 use crate::ai_chat_view::PassageOrigin;
 use crate::bots::labels::Resolved;
+use crate::bots::roster::Load as RosterLoad;
+
+/// How long a click on a Bot waits for the roster before the window says
+/// the Bots list is not answering.
+const HELD_BOT_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// What the window keeps about inline objects between passes.
 #[derive(Default)]
@@ -52,12 +67,22 @@ pub(super) struct ObjectLinks {
     /// The chats the pages on screen link to, as of this pass, each with
     /// the key its page draws it under.
     chats: Vec<(ChatId, String)>,
+    /// The Bots they link to, each with its key and the workspace the page
+    /// that links it belongs to: the roster lists one workspace's Bots, and
+    /// its silence about a Bot is an answer only for a page of that one.
+    bots: Vec<(BotId, String, Option<uuid::Uuid>)>,
+    /// The projects and the terminal sessions they link to.
+    projects: Vec<(ProjectId, String)>,
+    sessions: Vec<(SessionId, String)>,
     /// Chats whose whereabouts were asked about for a link's sake: once
     /// each for the life of the window. A click asks afresh.
     asked: HashSet<ChatId>,
     /// Clicks on a chat object the window could not place, held until the
     /// label read answers.
     held: Vec<HeldChatObject>,
+    /// Clicks on a Bot made before the roster had loaded, held until it
+    /// answers, each with when it was made.
+    held_bots: Vec<(BotId, std::time::Instant)>,
 }
 
 /// A click on a chat object, held: the chat, and the door it was asked by.
@@ -177,32 +202,68 @@ impl MainView {
 // ------------------------------------------------------- what a link says
 
 impl MainView {
-    /// **Which chats the pages on screen link to.** Read from the page in
-    /// front of each column — a page nobody can see is asked about when it
-    /// is shown — out of the pills its rows already hold, so this is a walk
-    /// over retained layout and never a read of a document.
+    /// **What the pages on screen link to.** Read from the page in front of
+    /// each column — a page nobody can see is asked about when it is shown —
+    /// out of the pills its rows already hold, so this is a walk over
+    /// retained layout and never a read of a document.
     fn note_linked_objects(&mut self) {
         let mut chats: Vec<(ChatId, String)> = Vec::new();
+        let mut bots: Vec<(BotId, String, Option<uuid::Uuid>)> = Vec::new();
+        let mut projects: Vec<(ProjectId, String)> = Vec::new();
+        let mut sessions: Vec<(SessionId, String)> = Vec::new();
+        let current = self.current_workspace();
         for (_, group) in self.panes.iter_groups_mut() {
             let active = group.active();
-            let Some(leaf) = group
-                .tabs_mut()
-                .get_mut(active)
-                .and_then(|tab| tab.view.retained_leaf_mut())
-            else {
+            let Some(tab) = group.tabs_mut().get_mut(active) else {
+                continue;
+            };
+            let home = tab
+                .home_workspace()
+                .or(current)
+                .map(|workspace| workspace.as_uuid());
+            let Some(leaf) = tab.view.retained_leaf_mut() else {
                 continue;
             };
             for (kind, key) in leaf.object_pill_keys() {
-                if kind != ObjectKind::Chat || chats.iter().any(|(_, seen)| *seen == key) {
+                let Some(id) = object_id_in_key(kind, &key) else {
                     continue;
-                }
-                let id = object_id_in_key(kind, &key).and_then(|id| uuid::Uuid::parse_str(id).ok());
-                if let Some(id) = id {
-                    chats.push((ChatId::from_uuid(id), key));
+                };
+                match kind {
+                    ObjectKind::Chat => {
+                        if let Ok(id) = uuid::Uuid::parse_str(id)
+                            && !chats.iter().any(|(_, seen)| *seen == key)
+                        {
+                            chats.push((ChatId::from_uuid(id), key));
+                        }
+                    }
+                    ObjectKind::Bot => {
+                        if let Ok(id) = uuid::Uuid::parse_str(id)
+                            && !bots.iter().any(|(_, seen, _)| *seen == key)
+                        {
+                            bots.push((BotId::from_uuid(id), key, home));
+                        }
+                    }
+                    ObjectKind::Project => {
+                        if let Ok(id) = id.parse::<ProjectId>()
+                            && !projects.iter().any(|(_, seen)| *seen == key)
+                        {
+                            projects.push((id, key));
+                        }
+                    }
+                    ObjectKind::Session => {
+                        if let Ok(id) = id.parse::<SessionId>()
+                            && !sessions.iter().any(|(_, seen)| *seen == key)
+                        {
+                            sessions.push((id, key));
+                        }
+                    }
                 }
             }
         }
         self.object_links.chats = chats;
+        self.object_links.bots = bots;
+        self.object_links.projects = projects;
+        self.object_links.sessions = sessions;
     }
 
     /// Whether the `@` picker that can link to an object is open on the page
@@ -225,11 +286,25 @@ impl MainView {
         koru_features::ai() && (!self.object_links.chats.is_empty() || self.object_picker_open())
     }
 
+    /// **Whether something other than the sidebar needs the Bots roster**:
+    /// a page on screen links to a Bot, or a click on one is waiting for
+    /// the roster to say who it is. Never with Agents off: nothing then
+    /// opens a Bot. The `@` picker has its own listing and does not ask.
+    pub(super) fn object_links_want_bots(&self) -> bool {
+        crate::bots::shown()
+            && (!self.object_links.bots.is_empty() || !self.object_links.held_bots.is_empty())
+    }
+
     /// **Tell every page on screen what its links are called now**, after
     /// the lists were read on this pass. A comparison per link when nothing
     /// moved; `true` when a page owes a repaint.
     pub(super) fn push_object_pills(&mut self) -> bool {
-        if self.object_links.chats.is_empty() {
+        let links = &self.object_links;
+        if links.chats.is_empty()
+            && links.bots.is_empty()
+            && links.projects.is_empty()
+            && links.sessions.is_empty()
+        {
             return false;
         }
         let objects = self.object_presentations();
@@ -250,16 +325,110 @@ impl MainView {
         changed
     }
 
-    /// **What the window can say for certain about each linked chat.** In
-    /// this window's list: its title. Not in a list that has loaded, and
-    /// the label read said *not found*: this device does not have it. Not in
-    /// the list and never asked about: asked now, once. Everything else is
-    /// left out, and a link left out keeps drawing the label stored in the
-    /// page — the window not having heard is not a state of the chat.
+    /// **What the window can say for certain about each linked object.**
+    /// Everything it cannot is left out, and a link left out keeps drawing
+    /// the label stored in the page — the window not having heard is not a
+    /// state of the thing.
     fn object_presentations(&mut self) -> HashMap<String, ObjectPresentation> {
         let mut objects = HashMap::new();
-        if !koru_features::ai() {
-            return objects;
+        self.present_bots(&mut objects);
+        self.present_projects(&mut objects);
+        self.present_sessions(&mut objects);
+        self.present_chats(&mut objects);
+        objects
+    }
+
+    /// **Bots.** In the roster: its name and the face it wears now. Not in a
+    /// roster that has loaded for the workspace the page belongs to: this
+    /// device does not have it (archived, deleted, or never here), and it
+    /// keeps the name it was linked under. A roster about another workspace
+    /// says nothing about a Bot it does not list.
+    fn present_bots(&self, objects: &mut HashMap<String, ObjectPresentation>) {
+        if !crate::bots::shown() || self.object_links.bots.is_empty() {
+            return;
+        }
+        let roster = self.explore.bots();
+        let loaded = roster.load() == RosterLoad::Ready;
+        let about = roster.workspace().map(|workspace| workspace.as_uuid());
+        let lang = crate::format::lang();
+        for (bot, key, home) in &self.object_links.bots {
+            let now = match roster.row(*bot) {
+                Some(row) => ObjectPresentation {
+                    name: Some(row.display_name(lang)),
+                    unavailable: false,
+                    face: Some(row.avatar),
+                },
+                None if loaded && about.is_some() && *home == about => ObjectPresentation {
+                    name: None,
+                    unavailable: true,
+                    face: None,
+                },
+                None => continue,
+            };
+            objects.insert(key.clone(), now);
+        }
+    }
+
+    /// **Projects.** In the session host's catalog: its name. Not in a
+    /// catalog the host has sent: this device does not have it. Before the
+    /// host has said anything, and with Koru Projects off, nothing.
+    fn present_projects(&self, objects: &mut HashMap<String, ObjectPresentation>) {
+        if !koru_features::code() || !self.explore.agent_projects_heard() {
+            return;
+        }
+        for (project, key) in &self.object_links.projects {
+            let name = self.explore.agent_project_name(*project).map(str::trim);
+            objects.insert(
+                key.clone(),
+                ObjectPresentation {
+                    name: name.filter(|name| !name.is_empty()).map(str::to_owned),
+                    unavailable: name.is_none(),
+                    face: None,
+                },
+            );
+        }
+    }
+
+    /// **Terminal sessions.** Alive: its name. Ended, or not in a catalog
+    /// the host has sent — which is every session after Koru restarts —
+    /// *Session ended*. An agent's session with Agents off is not spoken
+    /// for: it draws the label it was linked under.
+    fn present_sessions(&self, objects: &mut HashMap<String, ObjectPresentation>) {
+        if !self.explore.agent_sessions_heard() {
+            return;
+        }
+        let lang = crate::format::lang();
+        for (session, key) in &self.object_links.sessions {
+            let now = match self.explore.agent_session(*session) {
+                Some(live) if crate::code::projection::terminal_to_go_to(live, None) => {
+                    if super::launcher::session_kind(live) == ProfileKind::Agent
+                        && !koru_features::agents()
+                    {
+                        continue;
+                    }
+                    let name = live.display_name.trim();
+                    ObjectPresentation {
+                        name: (!name.is_empty()).then(|| name.to_owned()),
+                        unavailable: false,
+                        face: None,
+                    }
+                }
+                _ => ObjectPresentation {
+                    name: Some(t(lang, Key::ObjectSessionEnded).to_owned()),
+                    unavailable: true,
+                    face: None,
+                },
+            };
+            objects.insert(key.clone(), now);
+        }
+    }
+
+    /// **Chats.** In this window's list: its title. Not in a list that has
+    /// loaded, and the label read said *not found*: this device does not
+    /// have it. Not in the list and never asked about: asked now, once.
+    fn present_chats(&mut self, objects: &mut HashMap<String, ObjectPresentation>) {
+        if !koru_features::ai() || self.object_links.chats.is_empty() {
+            return;
         }
         let surface = self.explore.chats();
         let loaded = surface.load() == koru_chats_ui::Load::Ready;
@@ -296,7 +465,6 @@ impl MainView {
                 self.object_links.asked.insert(chat);
             }
         }
-        objects
     }
 
     /// **The picker's two chat sections**: the *New chat* row, offered where
@@ -341,6 +509,56 @@ impl MainView {
         };
         (new_chat, Some(chats))
     }
+
+    /// **The picker's projects and terminals**, both out of sight until
+    /// what is typed asks for one. Projects with Koru Projects on. A
+    /// terminal is offered when it is one the person could go to: alive, not
+    /// a chat's own process, not a Run's, and an agent's only with Agents on
+    /// — the launcher's rule and the Projects sidebar's, from the one
+    /// function they share.
+    pub(super) fn place_picker_sections(&self) -> (Option<ExtraSection>, Option<ExtraSection>) {
+        let lang = crate::format::lang();
+        let projects = koru_features::code().then(|| ExtraSection {
+            label: t(lang, Key::ObjectKindProject).into(),
+            role: koru_core::attributes::ROLE_PROJECT.into(),
+            icon: Some(koru_draw::pill::ObjectGlyph::Project.glyph()),
+            choices: self
+                .explore
+                .agent_projects()
+                .iter()
+                .filter(|project| !project.name.trim().is_empty())
+                .map(|project| ExtraChoice {
+                    id: project.id.to_string(),
+                    title: project.name.trim().to_owned(),
+                    note: None,
+                })
+                .collect(),
+            show_when_empty: false,
+        });
+        let claimed = self.explore.run_claimed_sessions();
+        let terminals = ExtraSection {
+            label: t(lang, Key::ObjectKindTerminal).into(),
+            role: koru_core::attributes::ROLE_SESSION.into(),
+            icon: Some(koru_draw::pill::ObjectGlyph::Terminal.glyph()),
+            choices: self
+                .running_sessions(Some(&claimed))
+                .map(|session| ExtraChoice {
+                    id: session.id.to_string(),
+                    title: match session.display_name.trim() {
+                        "" => t(lang, Key::ObjectKindTerminal).to_owned(),
+                        name => name.to_owned(),
+                    },
+                    // Which project it runs in, where two are called the same.
+                    note: session
+                        .project_id
+                        .and_then(|project| self.explore.agent_project_name(project))
+                        .map(str::to_owned),
+                })
+                .collect(),
+            show_when_empty: false,
+        };
+        (projects, Some(terminals))
+    }
 }
 
 // ------------------------------------------------------------ opening one
@@ -362,9 +580,189 @@ impl MainView {
     pub(super) fn open_object(&mut self, object: ObjectRef, where_: OpenWhere) -> bool {
         match object {
             ObjectRef::Chat(chat) => self.open_chat_object(chat, where_),
-            // A Bot, a project and a terminal session are linked from the
-            // next rung on; until then nothing writes one.
-            ObjectRef::Bot(_) | ObjectRef::Project(_) | ObjectRef::Session(_) => false,
+            // Each of these has one tab per window, focused or opened:
+            // there is no second place to ask for.
+            ObjectRef::Bot(bot) => self.open_bot_object(bot),
+            ObjectRef::Project(project) => self.open_project_object(project),
+            ObjectRef::Session(session) => self.open_session_object(session),
+        }
+    }
+
+    /// **Open the Bot a Bot object or a `koru://bot/…` link names**: its
+    /// tab, focused or opened, from the roster's row. In order:
+    ///
+    /// 1. Agents off: the reason, said.
+    /// 2. A Bot the roster lists: opened.
+    /// 3. A roster that has loaded and does not list it: *not available*.
+    /// 4. A roster that could not load says what it says in its own column
+    ///    — an outage and a refusal stay different messages.
+    /// 5. A roster not read yet: the click is **held** and the roster
+    ///    started ([`Self::open_held_bot_objects`]).
+    pub(super) fn open_bot_object(&mut self, bot: uuid::Uuid) -> bool {
+        if !crate::bots::shown() {
+            tracing::info!(
+                target: "koru::object_links",
+                bot = %bot,
+                "Bot object not opened: Agents is off"
+            );
+            return self.say_object_reason(Key::ObjectBotNeedsAgents);
+        }
+        let id = BotId::from_uuid(bot);
+        let roster = self.explore.bots();
+        if let Some(row) = roster.row(id).cloned() {
+            return self.open_bot_tab(row);
+        }
+        match roster.load() {
+            RosterLoad::Ready => {
+                tracing::info!(
+                    target: "koru::object_links",
+                    bot = %bot,
+                    "Bot object not opened: the roster does not list the Bot"
+                );
+                self.say_object_reason(Key::ObjectBotUnavailable)
+            }
+            RosterLoad::Unavailable | RosterLoad::Denied | RosterLoad::UpdateRequired => {
+                let line = roster.notice().unwrap_or(Key::BotsUnavailable);
+                self.say_object_reason(line)
+            }
+            RosterLoad::Cold | RosterLoad::Loading => {
+                let now = std::time::Instant::now();
+                match self
+                    .object_links
+                    .held_bots
+                    .iter_mut()
+                    .find(|(held, _)| *held == id)
+                {
+                    Some((_, since)) => *since = now,
+                    None => self.object_links.held_bots.push((id, now)),
+                }
+                tracing::debug!(
+                    target: "koru::object_links",
+                    bot = %bot,
+                    "Bot object held: the roster has not been read yet"
+                );
+                // The roster's pass sees the need and starts it: a pass is
+                // owed even though nothing on screen moved.
+                true
+            }
+        }
+    }
+
+    /// **Open the Bots that were clicked before the roster had loaded**,
+    /// after the roster's pass. Listed: opened. A roster that loaded
+    /// without it: *not available*. A roster that could not load, or one
+    /// that has not answered in [`HELD_BOT_PATIENCE`]: what the Bots column
+    /// says about itself. `true` when the window owes a repaint.
+    pub(super) fn open_held_bot_objects(&mut self) -> bool {
+        if self.object_links.held_bots.is_empty() {
+            return false;
+        }
+        if !crate::bots::shown() {
+            // Switched off while the answer was on its way.
+            self.object_links.held_bots.clear();
+            return self.say_object_reason(Key::ObjectBotNeedsAgents);
+        }
+        let load = self.explore.bots().load();
+        let now = std::time::Instant::now();
+        let held = std::mem::take(&mut self.object_links.held_bots);
+        let mut changed = false;
+        for (bot, since) in held {
+            if let Some(row) = self.explore.bots().row(bot).cloned() {
+                changed |= self.open_bot_tab(row);
+                continue;
+            }
+            changed |= match load {
+                RosterLoad::Ready => self.say_object_reason(Key::ObjectBotUnavailable),
+                RosterLoad::Unavailable | RosterLoad::Denied | RosterLoad::UpdateRequired => {
+                    let line = self.explore.bots().notice().unwrap_or(Key::BotsUnavailable);
+                    self.say_object_reason(line)
+                }
+                RosterLoad::Cold | RosterLoad::Loading
+                    if now.duration_since(since) >= HELD_BOT_PATIENCE =>
+                {
+                    self.say_object_reason(Key::BotsUnavailable)
+                }
+                RosterLoad::Cold | RosterLoad::Loading => {
+                    self.object_links.held_bots.push((bot, since));
+                    false
+                }
+            };
+        }
+        changed
+    }
+
+    /// **Open the project a project object names**: the navigator turns to
+    /// Projects and the project's page is shown — its main worktree for a
+    /// Git project, the *New session* view for a folder Git does not
+    /// manage. **Never starts an agent.** With Koru Projects off, and for a
+    /// project this device does not have, the reason, said.
+    pub(super) fn open_project_object(&mut self, project: uuid::Uuid) -> bool {
+        if !koru_features::code() {
+            tracing::info!(
+                target: "koru::object_links",
+                project = %project,
+                "project object not opened: Koru Projects is off"
+            );
+            return self.say_object_reason(Key::ObjectProjectNeedsProjects);
+        }
+        let known = project
+            .to_string()
+            .parse::<ProjectId>()
+            .ok()
+            .filter(|id| self.explore.agent_project_name(*id).is_some());
+        match known {
+            Some(id) => self.open_project_link(id),
+            // The session host has not said what projects there are: that
+            // is an outage, and it is said as one.
+            None if !self.explore.agent_projects_heard() => self.say_sessions_unavailable(),
+            None => {
+                tracing::info!(
+                    target: "koru::object_links",
+                    project = %project,
+                    "project object not opened: this device does not have the project"
+                );
+                self.say_object_reason(Key::ObjectProjectElsewhere)
+            }
+        }
+    }
+
+    /// **Open the terminal a terminal object names**: its tab, focused or
+    /// opened. A session that ended, or one Koru no longer knows, says so;
+    /// an agent's session with Agents off says that instead.
+    pub(super) fn open_session_object(&mut self, session: uuid::Uuid) -> bool {
+        let id = session.to_string().parse::<SessionId>().ok();
+        let summary = id.and_then(|id| self.explore.agent_session(id));
+        let live =
+            summary.filter(|summary| crate::code::projection::terminal_to_go_to(summary, None));
+        match (id, live) {
+            (Some(id), Some(live)) => {
+                if super::launcher::session_kind(live) == ProfileKind::Agent
+                    && !koru_features::agents()
+                {
+                    tracing::info!(
+                        target: "koru::object_links",
+                        session = %session,
+                        "terminal object not opened: Agents is off"
+                    );
+                    return self.say_object_reason(Key::ObjectSessionNeedsAgents);
+                }
+                // A session a Run drives is watched, never attached to:
+                // the navigator's own rule for the same session.
+                if self.explore.session_belongs_to_a_run(id) {
+                    self.open_session_tab_watching(id)
+                } else {
+                    self.open_session_tab_for_existing(id)
+                }
+            }
+            _ if !self.explore.agent_sessions_heard() => self.say_sessions_unavailable(),
+            _ => {
+                tracing::info!(
+                    target: "koru::object_links",
+                    session = %session,
+                    "terminal object not opened: the session has ended"
+                );
+                self.say_object_reason(Key::ObjectSessionGone)
+            }
         }
     }
 
@@ -470,12 +868,24 @@ impl MainView {
     /// Say in one line why an object did not open. A receipt with nothing to
     /// press: the page is as it was.
     fn say_object_reason(&mut self, reason: Key) -> bool {
+        self.say_object_line(t(crate::format::lang(), reason).to_owned())
+    }
+
+    /// The session host is not answering: what Koru Projects says about it
+    /// everywhere else, so an outage never reads as *ended* or *elsewhere*.
+    fn say_sessions_unavailable(&mut self) -> bool {
+        self.say_object_line(
+            koru_i18n::code::t(
+                crate::format::lang(),
+                koru_i18n::code::Key::SessionsUnavailable,
+            )
+            .to_owned(),
+        )
+    }
+
+    fn say_object_line(&mut self, line: String) -> bool {
         self.toast = Some((
-            koru_ui::Toast::new(
-                t(crate::format::lang(), reason).to_owned(),
-                None,
-                std::time::Instant::now(),
-            ),
+            koru_ui::Toast::new(line, None, std::time::Instant::now()),
             ToastPayload::None,
         ));
         true

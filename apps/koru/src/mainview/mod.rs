@@ -7386,9 +7386,11 @@ impl MainView {
     /// **The Bots roster's own pass** (Bots P1.8): which workspace it is
     /// about and whatever its link answered.
     ///
-    /// **Only while it is showing**, as the artifacts column's: a roster
-    /// nobody is looking at asks the Bot service for nothing and folds
-    /// nothing. Its link starts the first time it is shown.
+    /// **Only while it is showing or a page needs it**: a roster nobody is
+    /// looking at, on a window whose pages link to no Bot, asks the Bot
+    /// service for nothing and folds nothing. Its link starts the first
+    /// time either is true. A page's need keeps the listing alone
+    /// (`BotsRoster::set_needed`).
     fn maintain_bots(&mut self) -> bool {
         let scope = self
             .current_workspace()
@@ -7396,7 +7398,11 @@ impl MainView {
         let moved = self.explore.bots_mut().set_scope(scope);
         let queue_changed = self.sync_queue();
         let navigation_changed = self.maintain_bot_roster_actions() || moved || queue_changed;
-        if !self.explore.showing_bots() {
+        // A page that links to a Bot, or a held click on one, needs the
+        // listing as much as the navigator does (ADR-000-objectlinks).
+        let needed = self.object_links_want_bots();
+        self.explore.bots_mut().set_needed(needed);
+        if !self.explore.showing_bots() && !needed {
             return navigation_changed;
         }
         self.explore.start_bots(crate::search::gateway_root());
@@ -18734,15 +18740,16 @@ impl View for MainView {
             }),
             // The same for the Bots roster: only while an answer is owed to
             // a roster that is showing.
-            (self.explore.showing_bots() && self.explore.bots_awaiting()).then(|| {
+            ((self.explore.showing_bots() || self.object_links_want_bots())
+                && self.explore.bots_awaiting())
+            .then(|| {
                 (
                     Instant::now() + std::time::Duration::from_millis(50),
                     "view:explore_bots",
                 )
             }),
             // Collect a new publication without asking the gateway from the window.
-            self.explore
-                .showing_bots()
+            (self.explore.showing_bots() || self.object_links_want_bots())
                 .then(|| self.explore.bots().activity_deadline())
                 .flatten()
                 .map(|at| (at, "view:explore_bots_activity")),
@@ -19172,7 +19179,7 @@ impl View for MainView {
         let bots_changed = self.maintain_bots();
         // After both lists were read: the names and states of the links the
         // pages on screen carry.
-        let chats_changed = self.push_object_pills() | chats_changed;
+        let chats_changed = self.open_held_bot_objects() | self.push_object_pills() | chats_changed;
         // The New bot dialog's pass, then every Bot face's pose: after the
         // chat statuses and the roster's activity, which say who works.
         let (faces_structural, bot_faces_ambient_tick) = self.sync_bot_faces_detail(now);

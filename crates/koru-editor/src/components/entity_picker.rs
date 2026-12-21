@@ -160,26 +160,98 @@ pub const NEW_CHAT: &str = "new-chat";
 /// prefix of it lists the row.
 const NEW_CHAT_NAME: &str = "chat";
 
+/// **One Bot's conversations**, entered by `#` on a highlighted Bot.
+///
+/// Its first row is ***Link to {Bot}***: the Bot itself, linked without
+/// starting any work (ADR-000-objectlinks). That row is there the moment the
+/// stage opens — while the conversations load, when loading fails, and when
+/// the Bot has none — because linking the Bot needs nothing from that read.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct BotThreads {
     pub anchor: ExtraChoice,
     anchor_row: usize,
     all: Vec<ExtraChoice>,
+    /// The rows listed: the *Link to {Bot}* row when
+    /// [`links_bot`](Self::links_bot) says so, then the conversations that
+    /// match what is typed after the `#`.
     pub shown: Vec<ExtraChoice>,
+    /// Whether row 0 of [`shown`](Self::shown) is the *Link to {Bot}* row.
+    link_shown: bool,
     pub loading: bool,
     pub error: Option<String>,
     requested: bool,
 }
 
 impl BotThreads {
+    fn new(anchor: ExtraChoice, anchor_row: usize, filter: &str) -> Self {
+        let mut threads = Self {
+            anchor,
+            anchor_row,
+            all: Vec::new(),
+            shown: Vec::new(),
+            link_shown: false,
+            requested: false,
+            loading: true,
+            error: None,
+        };
+        threads.filter(filter);
+        threads
+    }
+
+    /// The *Link to {Bot}* row: the Bot's own id under the words that say
+    /// what choosing it does.
+    fn link_row(&self) -> ExtraChoice {
+        ExtraChoice {
+            id: self.anchor.id.clone(),
+            title: koru_i18n::fill(
+                koru_i18n::t(koru_i18n::current(), koru_i18n::Key::ObjectLinkToBot),
+                &[self.anchor.title.as_str()],
+            ),
+            note: None,
+        }
+    }
+
+    /// Typed text filters the link row like any other: it answers to the
+    /// Bot's name and to its own words.
     fn filter(&mut self, query: &str) {
         let needle = query.trim().to_lowercase();
+        let link = self.link_row();
+        self.link_shown = needle.is_empty()
+            || link.title.to_lowercase().contains(&needle)
+            || self.anchor.title.to_lowercase().contains(&needle);
         self.shown = self
-            .all
-            .iter()
-            .filter(|c| c.title.to_lowercase().contains(&needle))
-            .cloned()
+            .link_shown
+            .then_some(link)
+            .into_iter()
+            .chain(
+                self.all
+                    .iter()
+                    .filter(|c| c.title.to_lowercase().contains(&needle))
+                    .cloned(),
+            )
             .collect();
+    }
+
+    /// Whether `row` of [`shown`](Self::shown) links the Bot itself.
+    pub fn links_bot(&self, row: usize) -> bool {
+        self.link_shown && row == 0
+    }
+
+    /// How many of the listed rows are conversations.
+    fn conversations(&self) -> usize {
+        self.shown.len() - usize::from(self.link_shown)
+    }
+
+    /// **Whether a line under the rows says where the conversations stand**
+    /// — still loading, the read failed, or there are none. It takes a row
+    /// of the panel and is never a choice.
+    pub fn status_row(&self) -> bool {
+        self.conversations() == 0
+    }
+
+    /// The rows the panel lays out: the listed ones and the status line.
+    fn rows(&self) -> usize {
+        self.shown.len() + usize::from(self.status_row())
     }
 }
 
@@ -247,6 +319,12 @@ pub struct EntityPicker {
     pub current_document: Option<DocumentChoice>,
     /// An outline is owed for this document.
     pub(super) headings_dirty: Option<DocumentId>,
+    /// **The person moved the highlight with the arrow keys** since the list
+    /// was last laid out for what is typed. What tells `@`, arrow to a Bot,
+    /// `#` (that Bot's conversations) from a bare `@#` (this page's own
+    /// headings), which rests on the first Bot without anyone having chosen
+    /// it.
+    moved: bool,
     pub loading: bool,
     pub unavailable: bool,
     /// Optional host explanation shown instead of "No matches" when results
@@ -309,6 +387,7 @@ impl Clone for EntityPicker {
             document_query: self.document_query.clone(),
             current_document: self.current_document.clone(),
             headings_dirty: self.headings_dirty,
+            moved: self.moved,
             loading: self.loading,
             unavailable: self.unavailable,
             empty_note: self.empty_note.clone(),
@@ -343,6 +422,7 @@ impl EntityPicker {
             document_query: String::new(),
             current_document: None,
             headings_dirty: None,
+            moved: false,
             loading: true,
             unavailable: false,
             empty_note: None,
@@ -647,7 +727,7 @@ impl EntityPicker {
             // says so, and choosing it commits the document-level pill. That
             // is what keeps the empty case out of the key handling entirely.
             Stage::Headings(headings) => headings.shown.len().max(1),
-            Stage::BotThreads(threads) => threads.shown.len().max(1),
+            Stage::BotThreads(threads) => threads.rows(),
             // A create row remains available even with no matches.
             Stage::Documents => self.lead() + self.hits.len() + usize::from(self.has_create_row()),
         }
@@ -765,23 +845,19 @@ impl EntityPicker {
             self.sel = 0;
             return;
         }
+        // **A highlighted Bot**: its conversations. With nothing typed the
+        // highlight rests on the first Bot without anyone having put it
+        // there, and a bare `@#` keeps meaning this page's own headings; so
+        // with nothing typed the Bot has to have been arrowed to.
         if matches!(self.stage, Stage::Documents)
-            && !documents.is_empty()
+            && (!documents.is_empty() || self.moved)
             && self
                 .section_of(self.sel)
                 .is_some_and(|section| section.role == ASSIGN_BOT)
             && self.document_query == documents
             && let Some(anchor) = self.extra_shown.get(self.sel).cloned()
         {
-            self.stage = Stage::BotThreads(BotThreads {
-                anchor,
-                anchor_row: self.sel,
-                all: Vec::new(),
-                shown: Vec::new(),
-                requested: false,
-                loading: true,
-                error: None,
-            });
+            self.stage = Stage::BotThreads(BotThreads::new(anchor, self.sel, filter));
             self.headings_dirty = None;
             self.sel = 0;
             self.first = 0;
@@ -813,6 +889,7 @@ impl EntityPicker {
             self.stage = Stage::Documents;
             self.set_document_query(documents);
             self.sel = self.rest_row().min(self.total_count().saturating_sub(1));
+            self.moved = false;
             self.first = 0;
             self.loading = true;
             self.dirty = true;
@@ -863,6 +940,7 @@ impl EntityPicker {
         }
         self.stage = Stage::Documents;
         self.sel = self.rest_row().min(self.total_count().saturating_sub(1));
+        self.moved = false;
         self.first = 0;
         self.loading = true;
         self.dirty = true;
@@ -992,15 +1070,22 @@ impl EntityPicker {
     }
 
     pub fn key(&mut self, named: Option<NamedKey>) -> Outcome {
-        let len = self.total_count();
+        // The line that says where a Bot's conversations stand takes a row
+        // of the panel and is never a stop.
+        let len = match &self.stage {
+            Stage::BotThreads(threads) => threads.shown.len().max(1),
+            _ => self.total_count(),
+        };
         match named {
             Some(NamedKey::ArrowDown) if len > 0 => {
                 self.sel = (self.sel + 1) % len;
+                self.moved = true;
                 self.ensure_selected_visible();
                 Outcome::Consumed
             }
             Some(NamedKey::ArrowUp) if len > 0 => {
                 self.sel = (self.sel + len - 1) % len;
+                self.moved = true;
                 self.ensure_selected_visible();
                 Outcome::Consumed
             }
@@ -1030,6 +1115,16 @@ impl EntityPicker {
             let Some(row) = threads.shown.get(i) else {
                 return Outcome::Consumed;
             };
+            // The Bot itself, captioned by its name: a link, and no work.
+            if threads.links_bot(i) {
+                return Outcome::Commit(PillSpec::mention(
+                    threads.anchor.title.clone(),
+                    MentionTarget {
+                        role: koru_core::attributes::ROLE_BOT.into(),
+                        id: threads.anchor.id.clone(),
+                    },
+                ));
+            }
             let mut label = format!("{}#{}", threads.anchor.title, row.title);
             label.truncate(label.floor_char_boundary(96));
             return Outcome::Commit(PillSpec::mention(
@@ -2463,6 +2558,150 @@ mod tests {
                 show_when_empty: false,
             },
         ]
+    }
+
+    /// The Bot-conversation stage's rows, by title.
+    fn thread_rows(picker: &EntityPicker) -> Vec<&str> {
+        let Stage::BotThreads(threads) = &picker.stage else {
+            panic!("the Bot's conversations are listed")
+        };
+        threads.shown.iter().map(|row| row.title.as_str()).collect()
+    }
+
+    fn link_to(bot: &str) -> String {
+        koru_i18n::fill(
+            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::ObjectLinkToBot),
+            &[bot],
+        )
+    }
+
+    /// **`#` on a Bot the person arrowed to lists that Bot's conversations
+    /// with nothing typed.** A bare `@#`, where the highlight only rests on
+    /// the first Bot, is still this page's own headings.
+    #[test]
+    fn hash_on_an_arrowed_bot_with_nothing_typed_lists_its_conversations() {
+        let here = choice("This page");
+        let document = here.target.document;
+        let mut picker = mention_picker();
+        picker.current_document = Some(here);
+        assert!(picker.set_extras(sections()));
+        assert_eq!(picker.sel, 1, "resting on the first Bot");
+
+        picker.refilter(Trigger::at_start(), "#");
+        assert_eq!(
+            picker.headings().map(|h| h.anchor.target.document),
+            Some(document),
+            "nobody chose a Bot: this page's headings"
+        );
+
+        picker.refilter(Trigger::at_start(), "");
+        picker.key(Some(NamedKey::ArrowDown));
+        assert_eq!(picker.extra_shown[picker.sel].id, "id-legal");
+        picker.refilter(Trigger::at_start(), "#");
+        assert!(matches!(picker.stage, Stage::BotThreads(_)));
+        assert_eq!(
+            picker.take_bot_thread_request().as_deref(),
+            Some("id-legal")
+        );
+
+        // Arrowed onto a page instead: that page's headings, as before.
+        picker.refilter(Trigger::at_start(), "");
+        for _ in 0..3 {
+            picker.key(Some(NamedKey::ArrowDown));
+        }
+        assert!(picker.sel >= picker.lead(), "on a page");
+        picker.refilter(Trigger::at_start(), "#");
+        assert!(picker.headings().is_some());
+    }
+
+    /// ***Link to {Bot}* is row 0 the moment the stage opens**: while the
+    /// conversations load, when the read fails, when the Bot has none, and
+    /// above them when it has some. The line that says where the read
+    /// stands is never a stop, and Enter on the row links the Bot.
+    #[test]
+    fn link_to_bot_is_row_0_in_every_load_state_and_commits_the_bot() {
+        let open = || {
+            let mut picker = mention_picker();
+            picker.set_extras(sections());
+            picker.refilter(Trigger::at_start(), "cf");
+            picker.refilter(Trigger::at_start(), "cf#");
+            assert_eq!(picker.take_bot_thread_request().as_deref(), Some("id-cfo"));
+            picker
+        };
+        let link = link_to("CFO");
+
+        // Loading.
+        let mut picker = open();
+        assert_eq!(thread_rows(&picker), [link.as_str()]);
+        assert_eq!(picker.row_count(), 2, "the row, and the line under it");
+        picker.key(Some(NamedKey::ArrowDown));
+        assert_eq!(picker.sel, 0, "the status line is not a stop");
+        let Outcome::Commit(spec) = picker.key(Some(NamedKey::Enter)) else {
+            panic!("Enter links the Bot while its conversations load")
+        };
+        let mention = spec.mention.expect("a Bot");
+        assert_eq!(
+            (mention.role.as_str(), mention.id.as_str()),
+            (koru_core::attributes::ROLE_BOT, "id-cfo")
+        );
+        assert_eq!(spec.label, "CFO", "captioned by the Bot's name");
+
+        // The read failed.
+        let mut picker = open();
+        assert!(picker.set_bot_threads("id-cfo", Err("unavailable".into())));
+        assert_eq!(thread_rows(&picker), [link.as_str()]);
+        assert_eq!(picker.row_count(), 2);
+
+        // No conversations.
+        let mut picker = open();
+        assert!(picker.set_bot_threads("id-cfo", Ok(Vec::new())));
+        assert_eq!(thread_rows(&picker), [link.as_str()]);
+        assert_eq!(picker.row_count(), 2);
+
+        // Some: the row, then them, and no status line.
+        let mut picker = open();
+        assert!(picker.set_bot_threads(
+            "id-cfo",
+            Ok(vec![
+                extra("first", "Plans", None),
+                extra("second", "Budget", None)
+            ])
+        ));
+        assert_eq!(thread_rows(&picker), [link.as_str(), "Plans", "Budget"]);
+        assert_eq!(picker.row_count(), 3);
+        assert_eq!(picker.sel, 0);
+        picker.key(Some(NamedKey::ArrowDown));
+        let Outcome::Commit(spec) = picker.key(Some(NamedKey::Enter)) else {
+            panic!("Enter chooses the conversation")
+        };
+        assert_eq!(
+            spec.mention.expect("a conversation").role,
+            koru_core::attributes::ROLE_BOT_ASSIGNMENT
+        );
+    }
+
+    /// Text typed after the `#` filters the link row like any other: it
+    /// answers to the Bot's name and to its own words, and to nothing else.
+    #[test]
+    fn text_after_the_hash_filters_the_link_to_bot_row() {
+        let mut picker = mention_picker();
+        picker.set_extras(sections());
+        picker.refilter(Trigger::at_start(), "cf");
+        picker.refilter(Trigger::at_start(), "cf#");
+        picker.take_bot_thread_request();
+        picker.set_bot_threads("id-cfo", Ok(vec![extra("second", "Budget", None)]));
+        let link = link_to("CFO");
+
+        picker.refilter(Trigger::at_start(), "cf#cfo");
+        assert_eq!(thread_rows(&picker), [link.as_str()]);
+        let words = link.to_lowercase();
+        let word = words.split_whitespace().next().expect("a word");
+        picker.refilter(Trigger::at_start(), &format!("cf#{word}"));
+        assert_eq!(thread_rows(&picker)[0], link);
+        picker.refilter(Trigger::at_start(), "cf#bud");
+        assert_eq!(thread_rows(&picker), ["Budget"]);
+        picker.refilter(Trigger::at_start(), "cf#zzz");
+        assert!(thread_rows(&picker).is_empty());
     }
 
     fn shown(picker: &EntityPicker) -> Vec<(&str, &str)> {

@@ -9004,6 +9004,9 @@ pub trait Editing {
             Reference::ChatObject(chat) => {
                 view.wants_object_open = Some((crate::view_state::ObjectRef::Chat(chat), where_));
             }
+            Reference::Bot(bot) => {
+                view.wants_object_open = Some((crate::view_state::ObjectRef::Bot(bot), where_));
+            }
         }
     }
 
@@ -9680,6 +9683,9 @@ pub trait Editing {
             .link_at(cx, y)
             .and_then(crate::view_state::Reference::of_link)
         {
+            // A Bot has one tab: there is no place to choose, so Alt follows
+            // the link like a plain click.
+            let choose = choose && !matches!(reference, crate::view_state::Reference::Bot(_));
             if choose {
                 self.view_mut().wants_place_chooser = Some(reference);
             } else {
@@ -13166,12 +13172,10 @@ mod tests {
                 note: None,
             }])
         ));
-        editor.key(
-            &mut ws,
-            &Key::Named(NamedKey::Enter),
-            None,
-            ModifiersState::empty(),
-        );
+        // Row 0 links the Bot itself; its conversations are under it.
+        for key in [NamedKey::ArrowDown, NamedKey::Enter] {
+            editor.key(&mut ws, &Key::Named(key), None, ModifiersState::empty());
+        }
         assert!(editor.view.wants_assignment.is_none());
         assert!(!editor.body.rows[0].text.contains("@c#"));
         let stored = ws.read(node).unwrap();
@@ -13182,6 +13186,68 @@ mod tests {
                 .iter()
                 .find_map(koru_core::attributes::assignment_thread),
             Some(thread)
+        );
+    }
+
+    /// **`@Bot#`, Enter links the Bot itself**: the row above its
+    /// conversations writes a stored `koru.bot` object under the Bot's name,
+    /// while the conversations are still loading, and asks for no assignment.
+    #[test]
+    fn link_to_bot_replaces_the_trigger_with_a_bot_object_and_requests_nothing() {
+        use crate::components::entity_picker::{ASSIGN_BOT, ExtraChoice, ExtraSection};
+        let (mut ws, mut editor) = editor_over(&[""]);
+        editor.view.active = true;
+        let node = editor.body.rows[0].id;
+        let bot = uuid::Uuid::new_v4();
+        for c in ["@", "c", "#"] {
+            editor.key(
+                &mut ws,
+                &Key::Character(c.into()),
+                Some(c),
+                ModifiersState::empty(),
+            );
+            if c == "@" {
+                editor.set_entity_extras(vec![ExtraSection {
+                    role: ASSIGN_BOT.into(),
+                    choices: vec![ExtraChoice {
+                        id: bot.to_string(),
+                        title: "CFO".into(),
+                        note: None,
+                    }],
+                    ..Default::default()
+                }]);
+            }
+        }
+        editor.key(
+            &mut ws,
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+        );
+        assert!(editor.view.wants_assignment.is_none());
+        assert!(matches!(editor.view.overlay, Overlay::None));
+        assert!(!editor.body.rows[0].text.contains("@c#"));
+        let stored = ws.read(node).unwrap();
+        let object = stored
+            .content
+            .attrs()
+            .iter()
+            .find(|attr| attr.role == koru_core::attributes::ROLE_BOT)
+            .expect("a stored Bot object");
+        assert_eq!(koru_core::attributes::bot_of(object), Some(bot));
+        assert_eq!(
+            object.label.as_deref(),
+            Some("CFO"),
+            "its name, without the @"
+        );
+        assert!(
+            stored
+                .content
+                .attrs()
+                .iter()
+                .find_map(koru_core::attributes::assignment_thread)
+                .is_none(),
+            "no conversation was linked"
         );
     }
 
@@ -15826,6 +15892,65 @@ mod tests {
         );
     }
 
+    /// **Choosing a project or a terminal in the picker links it**, each
+    /// under its own role, with its glyph, and under the key the window
+    /// pushes its name to. The id is stored as the host gave it.
+    #[test]
+    fn choosing_a_project_or_a_terminal_in_the_picker_writes_its_object() {
+        use crate::components::entity_picker::{ExtraChoice, ExtraSection};
+        use koru_draw::pill::{ObjectGlyph, PillKind};
+        for (role, glyph, prefix, typed, title) in [
+            (
+                koru_core::attributes::ROLE_PROJECT,
+                ObjectGlyph::Project,
+                "project",
+                "bu",
+                "build",
+            ),
+            (
+                koru_core::attributes::ROLE_SESSION,
+                ObjectGlyph::Terminal,
+                "session",
+                "de",
+                "deploy shell",
+            ),
+        ] {
+            let target = uuid::Uuid::new_v4().to_string();
+            let (mut ws, mut e, id) = at_picker_with_sections(uuid::Uuid::new_v4());
+            assert!(e.set_entity_extras(vec![ExtraSection {
+                role: role.into(),
+                choices: vec![ExtraChoice {
+                    id: target.clone(),
+                    title: title.into(),
+                    note: None,
+                }],
+                show_when_empty: false,
+                ..Default::default()
+            }]));
+            type_str(&mut e, &mut ws, typed);
+            press(&mut e, &mut ws, NamedKey::Enter);
+            assert!(!e.view.overlay.is_open(), "{role}: the picker stayed open");
+            let stored = ws.read(id).unwrap();
+            let attrs = stored.content.attrs();
+            assert_eq!(attrs.len(), 1, "{role}: one link: {attrs:?}");
+            assert_eq!(attrs[0].role, role);
+            assert_eq!(
+                koru_core::attributes::object_target(&attrs[0]).map(|(_, id)| id),
+                Some(target.as_str())
+            );
+            assert_eq!(attrs[0].label.as_deref(), Some(title));
+            let info = &e.body.row(id).unwrap().pills[&attrs[0].id];
+            assert_eq!(info.kind, PillKind::Object(glyph), "{role}");
+            assert_eq!(
+                info.entity.as_deref(),
+                Some(format!("{prefix}:{target}").as_str())
+            );
+            // A click asks the window to open it, as its own kind.
+            assert!(e.view.wants_assignment.is_none());
+            assert!(e.take_wants_chat().is_none());
+        }
+    }
+
     /// **`/dictate` asks for a dictation and takes its own text back out.**
     ///
     /// The row exists so somebody who cannot remember the chord can still
@@ -17056,6 +17181,42 @@ mod tests {
             Reference::of_link(&koru_link::node_link(node)),
             Some(Reference::Node(NodeId::from_uuid(node)))
         );
+    }
+
+    /// **A `koru://bot/…` link is a reference to its Bot** — what a Bot
+    /// object becomes in exported Markdown — and following one asks the
+    /// container for the Bot the way a Bot object does. A skill and a
+    /// command are things to send, not places to go, and stay refused.
+    #[test]
+    fn a_bot_link_is_a_reference_to_its_bot_and_asks_like_a_bot_object() {
+        use crate::view_state::{ObjectRef, Reference};
+
+        let bot = uuid::Uuid::new_v4();
+        assert_eq!(
+            Reference::of_link(&koru_link::bot_link(bot, "Chief of staff")),
+            Some(Reference::Bot(bot))
+        );
+        assert_eq!(
+            Reference::of_link(&format!("koru://bot/{bot}")),
+            Some(Reference::Bot(bot)),
+            "with no name in it too"
+        );
+        assert_eq!(
+            Reference::of_link(&koru_link::skill_link("review").unwrap()),
+            None
+        );
+        assert_eq!(
+            Reference::of_link(&koru_link::command_link("compact").unwrap()),
+            None
+        );
+
+        let (_, mut e, _, _) = editor_over_pill();
+        e.ask_open(Reference::Bot(bot), OpenWhere::SameTab);
+        assert_eq!(
+            e.take_wants_object_open(),
+            Some((ObjectRef::Bot(bot), OpenWhere::SameTab))
+        );
+        assert_eq!(e.take_wants_chat_open(), None, "never as a chat link");
     }
 
     #[test]

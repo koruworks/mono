@@ -1801,6 +1801,30 @@ mod tests {
             crate::icons::for_scheme(Some("koru://chat/0b8f6f0e-3c5e-4d0a-9a51-7d5b7c1f2a11")),
             "a chat object and a chat link wear the same glyph"
         );
+        assert_eq!(
+            crate::icons::for_scheme(Some("koru://bot/0b8f6f0e-3c5e-4d0a-9a51-7d5b7c1f2a11#CFO")),
+            crate::icons::ROBOT,
+            "a link to a Bot wears the Bot's mark"
+        );
+        assert_eq!(
+            crate::icons::for_scheme(Some("koru://doc/0b8f6f0e-3c5e-4d0a-9a51-7d5b7c1f2a11")),
+            crate::icons::LINK,
+            "and no other Koru link does"
+        );
+    }
+
+    /// **A dimmed Bot dims whole**: its face is faded with its name. Nothing
+    /// else's avatar is — an assignment in a finished row keeps its face.
+    #[test]
+    fn only_a_dimmed_bot_fades_its_face() {
+        use crate::pill::{AssignmentMark, PillKind, fades_avatar};
+        assert!(fades_avatar(PillKind::Bot(3), true));
+        assert!(!fades_avatar(PillKind::Bot(3), false));
+        assert!(!fades_avatar(
+            PillKind::Assignment(3.into(), AssignmentMark::None),
+            true
+        ));
+        assert!(!fades_avatar(PillKind::Document, true));
     }
 
     /// **An object's caption is fitted to the line it is in.** A chat is

@@ -849,6 +849,12 @@ pub struct ExploreView {
     agent_projects: Vec<ProjectSummary>,
     /// The device's sessions, pushed on every catalog event the same way.
     agent_sessions: Vec<SessionSummary>,
+    /// Whether the session host has said what projects, and what sessions,
+    /// there are. Until it has, an empty list is silence and not an answer:
+    /// a link to a project or a terminal is not dimmed on it
+    /// (ADR-000-objectlinks).
+    agent_projects_heard: bool,
+    agent_sessions_heard: bool,
     /// Bridged row key → the session it names. `Row::node` carries the
     /// session's UUID bytes (the same bridge the manifest rows use for
     /// `DocumentId`), and this map is how a press converts back without
@@ -1664,6 +1670,7 @@ impl ExploreView {
     /// Stored whatever the mode, so switching to Agents shows the catalog the
     /// window already holds; rebuilt only when Agents is the mode showing.
     pub fn set_agent_sessions(&mut self, sessions: Vec<SessionSummary>) -> bool {
+        self.agent_sessions_heard = true;
         if self.agent_sessions == sessions {
             return false;
         }
@@ -1679,6 +1686,7 @@ impl ExploreView {
     ///
     /// [`set_agent_sessions`]: Self::set_agent_sessions
     pub fn set_agent_projects(&mut self, projects: Vec<ProjectSummary>) -> bool {
+        self.agent_projects_heard = true;
         if self.agent_projects == projects {
             return false;
         }
@@ -1800,6 +1808,27 @@ impl ExploreView {
     /// and what the session menu filters into live shells and agents.
     pub fn agent_sessions(&self) -> &[SessionSummary] {
         &self.agent_sessions
+    }
+
+    /// Whether the project list is an answer from the session host, rather
+    /// than the empty list a window starts with.
+    pub fn agent_projects_heard(&self) -> bool {
+        self.agent_projects_heard
+    }
+
+    /// The same for the session list.
+    pub fn agent_sessions_heard(&self) -> bool {
+        self.agent_sessions_heard
+    }
+
+    /// **The sessions this window's Runs own.** A Run's terminal is listed
+    /// under its Run and nowhere else in the navigator, and is not offered
+    /// to link (`crate::code::projection::terminal_to_go_to`).
+    pub fn run_claimed_sessions(&self) -> HashSet<SessionId> {
+        self.agent_runs
+            .iter()
+            .filter_map(|run| run.session)
+            .collect()
     }
 
     /// The catalog's summary for one session, if this window has heard of it —

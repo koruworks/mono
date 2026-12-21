@@ -962,7 +962,9 @@ fn draw_entity_panel(
                 Some(theme::p().text),
             );
         }
-        if threads.shown.is_empty() {
+        // Under the rows — which is under *Link to {Bot}* when nothing else
+        // is listed — the line that says where the conversations stand.
+        if threads.status_row() {
             let text = threads.error.as_deref().unwrap_or_else(|| {
                 koru_i18n::t(
                     koru_i18n::current(),
@@ -973,7 +975,16 @@ fn draw_entity_panel(
                     },
                 )
             });
-            draw_entity_status(scene, root, engine, px, rows_y, pw, text);
+            let under = threads.shown.len().saturating_sub(picker.first) as f32;
+            draw_entity_status(
+                scene,
+                root,
+                engine,
+                px,
+                rows_y + under * theme::ROW_H,
+                pw,
+                text,
+            );
         }
         if let Some(thumb) = scrollbar {
             draw_entity_scrollbar(scene, root, px, py, thumb);
