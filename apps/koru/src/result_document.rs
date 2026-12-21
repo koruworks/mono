@@ -116,6 +116,9 @@ impl ResultDocument {
         // none of its own and must not be given one.
         leaf.hide_title_row(&doc);
         leaf.set_read_only(!editable);
+        // Its workspace is private and thrown away: a picture has nowhere to
+        // go, and outside text must not wait on the window for one.
+        leaf.without_images();
         Editing::set_view_mode(&mut leaf, MODE);
         if editable {
             // **Ctrl+Z is part of being editable.** Undo is off by default so

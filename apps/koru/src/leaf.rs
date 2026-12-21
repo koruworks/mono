@@ -181,6 +181,22 @@ impl Leaf {
         d.editor.view_mut().read_only = on;
     }
 
+    /// **This page has nowhere to keep a picture.**
+    ///
+    /// For a page whose document is not the window's workspace: there is no
+    /// store behind it to put an image's bytes in. Turning the capability off
+    /// takes `/image` out of its command list, and — the part that was a bug —
+    /// makes text copied anywhere else paste at once. With images on, such
+    /// text is handed to the window to interleave any pictures that came with
+    /// it, and the window only ever answers a document tab, so in one of
+    /// these pages the paste never arrived.
+    ///
+    /// Set once, when the view is built, as [`set_read_only`](Self::set_read_only) is.
+    pub fn without_images(&mut self) {
+        let Self::Document(d) = self;
+        d.editor.view_mut().images_enabled = false;
+    }
+
     /// Drop the title row: this page's name is not in the document.
     ///
     /// A document opened from the library puts its name in row 0, editable in
