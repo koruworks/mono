@@ -5922,6 +5922,213 @@ and nobody has installed one and shared to it end to end. Everything on
 either side of the row is built and checked; the row itself is the
 unproven step.
 
+## Folders
+
+**A folder holds pages, canvases, files and other folders.** Choose **+** in
+the heading above the tree and pick **Folder**, type a name and press Enter. The folder is made inside the folder whose page is in
+front, or at the top of the workspace when none is. **New folder** in the
+tree's **…** menu and a right-click on the tree's empty space do the same.
+
+Drag a row onto a folder to file it there. A folder takes anything; a page
+takes pages only; nothing can be filed inside a file or a canvas. A drop that
+would break that changes nothing.
+
+### A folder's page
+
+**Clicking a folder opens its page and unfolds its row.** The page shows the
+path down to the folder, its name, and what it holds:
+
+- **Folders first, as a shelf of one-line tiles.** Each tile has the folder's
+  mark in the color you gave it, its name, and how many things it holds.
+- **Everything else as a card with a preview**: a page's first screen, a
+  canvas in miniature, a picture, or a file's icon.
+
+A page, a canvas or a folder opens on one click. A file is chosen by a click
+and opened by a double-click, because it opens in another app. The arrow keys
+move through the tiles and the cards as one grid and Enter opens the one the
+keyboard is on. **Back** and **Forward** step through the folder pages you
+came by. A right-click on a tile or a card opens the menu its row in the tree
+opens; **Rename** from there puts the name field on the card.
+
+**Home** is the same page for the top of the workspace. It opens when the last
+tab is closed, from the heading above the tree, which carries the workspace's
+name, and from the Launcher's **Home**.
+
+### As a list, and in another order
+
+Two controls sit at the top right of a folder's page.
+
+**The button turns the cards into a list, and back.** A list is one row an
+item: its name, when it last changed and, in a folder on disk, its size. A
+date reads as how long ago for a
+month ("3 days ago") and as the day after that. The **…** at the end of a row
+opens the menu a right-click opens. On a narrow page the list keeps the names
+and drops the other columns.
+
+**Sort** chooses the order:
+
+| Order | What comes first |
+| --- | --- |
+| **Last opened** | What you opened most recently on this device. What you never opened here follows, most recently changed first. |
+| **Last modified** | What changed most recently. A Koru folder counts as changed when anything inside it changed. |
+| **Name** | A to Z. |
+| **Manual** | The order you arranged in the tree. |
+| **Size** | The largest file. Offered for a folder on disk, which has no Manual and no Last opened. |
+
+Folders stay first in every order. Home opens by **Last opened**, a folder as
+you arranged it, and a folder on disk by **Name**.
+
+**Each folder remembers its own view and order, on this device.** Two tabs
+showing the same folder change together. Another device, and anyone the
+workspace is shared with, keeps its own. What you opened and when is kept on
+this device too, and is never sent anywhere.
+
+### Mentioning a folder
+
+Type `@` and part of a folder's name to mention it in a page. The pill wears
+the folder's mark in its color, and a click opens the folder's page. A folder
+on disk can be mentioned once the tree or an open folder page has shown it.
+Its pill saves the folder's name and nothing about where it is on disk, so on
+another device, or after the folder is removed from the workspace, the pill
+keeps the name, drawn dimmed, and says **Folder unavailable** when clicked.
+
+### External folders: a folder on this computer's disk
+
+On Windows, a workspace can show an existing folder beside its own pages.
+Choose **+** → **External folder** and pick the folder; it is attached to the
+workspace in front. Running `koru .` in a folder (with the full executable
+path if Koru is not on PATH) or choosing **Open with Koru** on it in Explorer
+attaches it too, and asks which workspace: an existing one, or a new one named
+after the folder. A folder that is already attached opens its workspace, and a
+folder inside one is shown in its place in the tree.
+
+**These are the original files on this device.** Attaching a folder does not
+import copies or sync its contents, and a Store backup does not include them.
+The folder and what is inside it are rows of the same tree, after the
+workspace's own rows; a blue folder mark says a row lives on disk. Koru
+follows the folder's `.gitignore` rules and hides files and folders whose
+names start with a dot. A linked folder is shown as a link and opens in its
+app instead of being unfolded.
+
+**A folder on disk opens the page a Koru folder opens.** A Markdown or text
+file's card shows its first lines, a picture's card a thumbnail, and anything
+else its icon. A file that is not on this device (a cloud-only file) is never
+read for a card. A text file's card opens the file where the page stood, and
+Back returns to the page.
+
+In the tree, one click on a text file opens it in the tab in front, so walking
+through a folder leaves one tab, not one per file. A tab with unsaved text is
+kept and the next file opens beside it. A picture, a PDF or any other file is
+selected by a click and opened in its own app by a double-click.
+
+**The menu.** Right-click a row or a card, press **Shift+F10**, or use the row's
+**…**:
+
+- **Show in Explorer**, with the full path as its tooltip.
+- **Rename** changes the name in the row. Koru refuses a name that is taken,
+  including a change of letter case alone on a typical Windows volume; go
+  through an unused name if you need that.
+- **New file** and **New folder**. A new folder is made at once as "New
+  folder" and its name is ready to type over.
+- **Move to Recycle Bin**, for a file or a folder inside an attached folder. A
+  file goes at once. A folder asks first and says that everything inside goes
+  with it, including files Koru does not show; Cancel is the default. Nothing
+  is deleted permanently: where an item cannot go to the Recycle Bin, Koru
+  refuses and leaves it alone. Tabs showing what was removed close, except a
+  tab with edits that are not saved.
+- **Remove from workspace**, for the attached folder itself. This leaves the
+  folder and its files on disk. Koru asks about unsaved edits from that
+  folder across open windows, then closes its file tabs and folder pages and
+  forgets its recent files. Other attached folders stay in place.
+
+These change the original files on disk. A folder deleted in Explorer while
+Koru shows it simply leaves the tree, and a page showing it moves up to the
+folder that held it.
+
+**Editing a file.** UTF-8 text of up to 1 MiB and 20,000 lines opens for
+editing. A Markdown file opens as a formatted page; saving it writes back only
+the blocks you changed, so every untouched line keeps its exact bytes, its
+line endings, its frontmatter and its link definitions. The file's **…** menu
+has **Open as plain text** and **Open formatted** to switch between the page
+and the raw text, which sit in the same column at the same size, and unsaved
+edits come across. Any other text opens as plain text, keeping its line
+endings and byte-order mark. Binary files, other encodings and larger files
+offer **Open in default app**. A file's page takes pasted text; it cannot hold
+a picture, so it does not offer images. A file with attributes Koru cannot
+keep safely through a save, such as compression, encryption or a cloud
+provider's special attributes, has to be saved from its own app or with
+**Save a copy**. Editing a file never turns it into a Koru document.
+
+**A file saves itself**, a second after your last edit. There is no Save. A
+quiet label beside the **…** speaks only when there is something to say:
+*Saving…*, *Updated from disk*, *Not saved, retrying…*, *Not saved*, *Changed
+outside Koru*. When a save cannot go through, a banner across the top of the
+file says why and offers the way out:
+
+- **Changed outside Koru.** Saving pauses so nothing is overwritten. **Reload
+  from disk** takes the disk's version; **Keep mine** writes your edits over
+  it on purpose.
+- **Save failed.** The first failure is retried once, quietly. The second
+  shows the reason, with **Try again** and **Save a copy**.
+- **No longer connected to its file.** The file is unavailable, its folder was
+  removed, or a rename could not be confirmed. Your edits stay in the tab;
+  **Save a copy**, and **Try again** or **Reopen file** where they can work.
+- **Something went wrong with this file.** **Save a copy** and **Copy
+  details**.
+
+**Save a copy** never overwrites an existing file. A tab that could not save
+to its own file goes on editing the copy.
+
+**A save leaves nothing beside the file.** The one exception: if another
+program changed the file's hidden streams while Koru was saving, the previous
+version is kept beside it as `.koru-original-<id>.tmp` and the file says
+where, so nothing that program wrote is lost. Koru hides these copies from
+its tree and its search. An earlier build kept one after every save; those
+are not removed for you and can be deleted.
+
+Renaming keeps the text you are editing, and you can go on typing while a
+rename finishes. If Koru cannot confirm the rename it keeps your text in the
+tab with **Save a copy** and **Reload from disk**, and does not write to the
+old name on its own. A folder's rename also reaches its files in search.
+
+**Opening a file that no attached folder holds.** **Open with Koru** on a text
+file opens a read-only preview with a banner offering what it can become:
+**Convert to Koru doc** where Koru can import the format, **Add to folder** to
+copy it into an attached folder and edit the copy, or **Import as file**. Any
+other file asks **Import this file?**. A preview never writes and is not
+reopened with the session.
+
+**Search.** Workspace search shows a separate **Local files** group with where
+each result sits inside its folder and whether its name or its contents
+matched. It searches included file and folder names, plus already-local UTF-8
+text up to 5 MiB a file; binary and larger files are found by name. Opening a
+hit lands on the words and marks the file's row in the tree. Searching never
+asks for a cloud-only file to be downloaded. Global search and filters that
+only Koru's own documents have, such as tags or Trash, do not include this
+group. Koru indexes a folder when it is opened and checks the folders in view
+and the open files when you return to the window; **Refresh** rescans the
+rest, and a message says when a scan is incomplete and results may be behind.
+When another app changes a file, its old content matches are hidden until it
+is read again; its name can still be found. Removing a folder from the workspace removes its results without
+touching its files; the index is a disposable cache, separate from your
+documents.
+
+**Folders kept in a cloud provider's folder.** A supported Cloud Files folder
+can be browsed when its contents are already available locally. If the folder
+itself still needs downloading, make it available in Explorer or your
+provider's app first; until then Koru can refuse to open what is inside.
+Opening one cloud-only file can ask for its download. Restoring tabs and
+checking on return never do.
+
+File tabs, the pages of folders inside an attached folder and eight recent
+files are remembered on this device. An attached folder that is disconnected
+shows as unavailable; it is not treated as empty. A trashed workspace's
+attached folder offers **Restore** or **Use elsewhere**; neither deletes
+files.
+
+An agent connected to this computer's Koru over MCP can read an attached
+folder's files. It cannot change them.
+
 ## Moving a document to Trash
 
 Deleting a document does not remove it. It goes to the **Trash**, and stays
@@ -6431,102 +6638,9 @@ put things, and a profile has as many as you like. Both are held by the Koru
 Store, not by a folder you chose — see
 [Where your work is kept](#where-your-work-is-kept).
 
-On Windows, **Local folders** in Explore can show an existing folder alongside
-your Koru documents. Run `koru .` in the folder, using the full executable path
-if Koru is not on PATH, or choose **Add folder**. Choose an existing workspace
-or create one named after the folder. A folder already attached to a workspace
-opens that workspace; a subfolder reveals its place in the same tree.
-
-These are the original files on this device. Adding a folder does not import
-copies or sync its contents. The local tree stays below native content in every
-Explore view, with its own scrolling. It respects the folder's `.gitignore`
-rules and hides dot-prefixed files and folders. Linked folders are shown as
-links and open in their app instead of being expanded.
-
-Right-click a root folder, or focus it and press **Shift+F10**, to choose
-**Remove from workspace**. This leaves the folder and its files on disk. Koru
-asks about unsaved edits from that folder across open windows, then removes
-its file tabs and recent-file entries. Other attached folders stay in place.
-If you edit a file while removal finishes, Koru keeps that newer buffer visible
-with **Save a copy**; it does not reopen that detached file on the next launch.
-Empty split panes return to Welcome while preserving your split layout.
-
-On Windows, a local folder's menu offers **New file** and **New folder**.
-**Rename** changes an item's name within its current folder. Koru refuses an
-existing destination, including a change of letter case on a typical Windows
-volume; choose an unused intermediate name if needed. These operations change
-the original files on disk. Recycling and deletion are not available yet.
-
-Renaming keeps text you are editing. If an affected tab is already saving,
-finish that save and retry. You can keep typing during a rename; an explicit
-Save waits for the confirmed new path and saves the text captured when you
-requested it. Later typing remains unsaved. If Koru cannot confirm the rename,
-it keeps the buffer with **Save a copy** and **Reload** available, without
-automatically writing to the old path. A confirmed folder rename also updates
-its descendants in local search; a previously incomplete scan still needs
-**Refresh** to finish discovering the tree.
-
-Workspace search shows a separate **Local files** group with each result's
-folder and relative path. It searches included file and folder names, plus
-already-local UTF-8 text up to 5 MiB per file. Binary and larger files are found
-by name. Searching does not request downloads of cloud-only contents. These
-results stay on this device and are not added to AI mentions, MCP search or
-native document search history. Global search and native-only filters such as
-tags or Trash do not include this group.
-
-On Windows, supported Cloud Files folders are browsable when their folder
-contents are already available locally. If the folder itself still needs
-downloading or population, make it available in Explorer or your provider's
-app first. Koru can refuse both Open and Open in app until it can validate the
-containing folders. Opening an individual cloud-only file can request its
-download once those folders are available. Saving files with special cloud
-attributes currently requires their own app.
-
-Koru indexes a folder when it is opened and checks visible folders and open
-files on return. Use **Refresh** in Local files to rescan changes elsewhere in
-the tree. Indexing and incomplete-scan messages explain when results may be
-behind. An unavailable subfolder does not mean its unseen files were deleted;
-available observations can still appear. Removing a folder from the workspace
-removes its local search results without deleting its files. The local index is
-a disposable cache, separate from your documents.
-
-If another app changes or replaces a file, old content matches are hidden when
-Koru detects the changed file metadata. Its name can still be found; Refresh
-updates the indexed contents.
-
-UTF-8 text opens in a simple text editor, up to 64 KiB and 2,000 lines. Koru
-preserves the file's existing line endings and UTF-8 byte-order mark. Binary
-files, other encodings and larger files offer **Open in app**. Editing a local
-file does not convert it into a Koru document.
-
-Local text files use **Save** explicitly. Closing a tab, leaving its workspace
-or closing the window asks **Save**, **Discard** or **Cancel** when edits are
-unsaved. A failed save keeps those edits. When another app changes the file,
-a clean tab refreshes when Koru checks it; a dirty tab keeps your text and shows
-**Changed on disk**. Choose **Reload** to read the disk version, confirming
-before discarding edits, or **Save a copy** to create a new file under an attached
-folder. Save a copy never overwrites an existing file or changes the original
-tab's saved state. Save retains the previous file beside it as
-`.koru-original-<id>.tmp` and shows that recovery path. Koru omits these files
-from its local tree and search. These
-copies use disk space and are not automatically removed. This preserves
-alternate file streams that another app could change during a save. The pane
-lists recovery locations for the most recent Save or Save a copy operation;
-earlier recovery files remain on disk. If
-replacement cannot finish, Koru keeps recovery candidates and shows their
-possible paths with the error; the original name may be temporarily absent
-after an interrupted replacement. Files with attributes Koru cannot preserve
-safely, such as compression or encryption, require Open in app or Save a copy.
-
-File tabs and eight recent files are remembered on this device. A known folder
-that is disconnected appears unavailable; it is not treated as an empty file.
-Restoring tabs and checking on return do not request downloads of cloud-only
-file contents. Explicit opening may ask the provider to download the file.
-
-If you open a file outside attached folders, Koru offers to add its containing
-folder and explains that its included siblings become browsable. Cancel leaves
-the folder unattached. A trashed workspace's binding offers **Restore** or
-**Use elsewhere**; neither action deletes files from the folder.
+On Windows, a workspace can also show a folder that stays on this computer's
+disk, beside its own pages: see
+[External folders](#external-folders-a-folder-on-this-computers-disk).
 
 **The top of the pane is two buttons onto one switcher.** Your avatar answers
 for *who*; the workspace name beside it answers for *where*. The switcher has
@@ -6924,8 +7038,9 @@ Document edits and task changes save continuously. A
 action for its arrangement and linked choices; source content keeps saving
 normally whether or not that arrangement is saved or pinned.
 
-Text files opened from **Local folders** use **Save** explicitly and remain in
-their original filesystem locations.
+A text file opened from an
+[external folder](#external-folders-a-folder-on-this-computers-disk) saves
+itself too, a second after your last edit, and stays where it is on disk.
 
 ## Usage data
 
