@@ -630,6 +630,8 @@ impl MainView {
             self.directory_files
                 .mentions
                 .remap(&renamed.source, &target, subtree);
+            // ...and so does the way its page is looked at.
+            self.library_views.remap(&renamed.source, &target, subtree);
             self.recents_stale = true;
             self.directory_entry_changed(&renamed.source, Some(&target), subtree);
         } else if let Mutation::Create(entry) = &request.mutation {

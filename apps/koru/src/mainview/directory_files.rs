@@ -645,6 +645,8 @@ impl MainView {
             if self.directory_files.mentions.iter().count() != mentioned {
                 self.refresh_entity_folders();
             }
+            self.library_views
+                .retain_known_roots(|root| roots.contains(&root));
             let restored = std::mem::take(&mut self.directory_files.restored);
             for (_, group) in self.panes.iter_groups_mut() {
                 let indexes: Vec<_> = group

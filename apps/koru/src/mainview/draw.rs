@@ -168,6 +168,7 @@ impl MainView {
         // The Welcome ticks come off a worker thread too; no request here.
         self.welcome_progress.set_client(workspace.store_client());
         self.library_previews.set_client(workspace.store_client());
+        self.library_times.set_client(workspace.store_client());
         self.opened.set_client(workspace.store_client());
         // A Welcome tab made anywhere (a closed last tab, + → Welcome, a
         // restore) learns who it greets the first time it is in front. Each

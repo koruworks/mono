@@ -6263,6 +6263,24 @@ pub enum Key {
     LibraryContents,
     /// A folder page with nothing in it, which says how to fill it.
     LibraryFolderEmpty,
+    /// The folder page's sort field: the word *Sort* and the order in force.
+    LibrarySortBy,
+    /// Sort a folder page by when each item was last opened on this device.
+    LibrarySortOpened,
+    /// Sort a folder page by when each item last changed; also the list's date column.
+    LibrarySortModified,
+    /// Sort a folder page by name; also the list's name column.
+    LibrarySortName,
+    /// Sort a folder page in the order arranged in the sidebar.
+    LibrarySortManual,
+    /// Sort a folder on disk by file size; also the list's size column.
+    LibrarySortSize,
+    /// The folder page's button that shows its items as rows.
+    LibraryViewAsList,
+    /// The folder page's button that shows its items as cards.
+    LibraryViewAsGrid,
+    /// What a screen reader calls the folders at the top of a folder page.
+    LibraryFolders,
     /// The UI Lab's name for the folder page: a folder opened as a grid of its contents.
     UiLabLibraryPageName,
     /// What the UI Lab says the folder page is for.
@@ -6567,7 +6585,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4864] = [
+    pub const ALL: [Key; 4873] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -11164,6 +11182,15 @@ impl Key {
         Key::LibraryFolderNameHint,
         Key::LibraryContents,
         Key::LibraryFolderEmpty,
+        Key::LibrarySortBy,
+        Key::LibrarySortOpened,
+        Key::LibrarySortModified,
+        Key::LibrarySortName,
+        Key::LibrarySortManual,
+        Key::LibrarySortSize,
+        Key::LibraryViewAsList,
+        Key::LibraryViewAsGrid,
+        Key::LibraryFolders,
         Key::UiLabLibraryPageName,
         Key::UiLabLibraryPagePurpose,
         Key::LibraryAdd,
@@ -28508,6 +28535,15 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::LibraryFolderNameHint, en: "Enter to create · Esc to cancel", es: "Intro para crear · Esc para cancelar", pt_br: "Enter para criar · Esc para cancelar", de: "Eingabe zum Erstellen · Esc zum Abbrechen", fr: "Entrée pour créer · Échap pour annuler", ar: "Enter للإنشاء · Esc للإلغاء", zh_hans: "按 Enter 创建 · 按 Esc 取消", ja: "Enter で作成 · Esc でキャンセル" },
     Row { key: Key::LibraryContents, en: "Contents", es: "Contenido", pt_br: "Conteúdo", de: "Inhalt", fr: "Contenu", ar: "المحتويات", zh_hans: "内容", ja: "内容" },
     Row { key: Key::LibraryFolderEmpty, en: "This folder is empty. Drag pages, canvases or files onto it in the sidebar.", es: "Esta carpeta está vacía. Arrastra páginas, lienzos o archivos sobre ella en la barra lateral.", pt_br: "Esta pasta está vazia. Arraste páginas, telas ou arquivos para ela na barra lateral.", de: "Dieser Ordner ist leer. Ziehe Seiten, Leinwände oder Dateien in der Seitenleiste darauf.", fr: "Ce dossier est vide. Faites glisser des pages, canevas ou fichiers dessus dans la barre latérale.", ar: "هذا المجلد فارغ. اسحب إليه صفحات أو لوحات أو ملفات في الشريط الجانبي.", zh_hans: "此文件夹为空。在侧边栏中将页面、画布或文件拖到它上面。", ja: "このフォルダーは空です。サイドバーでページ、キャンバス、ファイルをドラッグしてください。" },
+    Row { key: Key::LibrarySortBy, en: "Sort: {}", es: "Orden: {}", pt_br: "Ordem: {}", de: "Sortierung: {}", fr: "Tri : {}", ar: "الترتيب: {}", zh_hans: "排序：{}", ja: "並べ替え：{}" },
+    Row { key: Key::LibrarySortOpened, en: "Last opened", es: "Última apertura", pt_br: "Última abertura", de: "Zuletzt geöffnet", fr: "Dernière ouverture", ar: "آخر فتح", zh_hans: "上次打开", ja: "最後に開いた日時" },
+    Row { key: Key::LibrarySortModified, en: "Last modified", es: "Última modificación", pt_br: "Última modificação", de: "Zuletzt geändert", fr: "Dernière modification", ar: "آخر تعديل", zh_hans: "上次修改", ja: "最終更新" },
+    Row { key: Key::LibrarySortName, en: "Name", es: "Nombre", pt_br: "Nome", de: "Name", fr: "Nom", ar: "الاسم", zh_hans: "名称", ja: "名前" },
+    Row { key: Key::LibrarySortManual, en: "Manual", es: "Manual", pt_br: "Manual", de: "Manuell", fr: "Manuel", ar: "يدوي", zh_hans: "手动", ja: "手動" },
+    Row { key: Key::LibrarySortSize, en: "Size", es: "Tamaño", pt_br: "Tamanho", de: "Größe", fr: "Taille", ar: "الحجم", zh_hans: "大小", ja: "サイズ" },
+    Row { key: Key::LibraryViewAsList, en: "View as list", es: "Ver como lista", pt_br: "Ver como lista", de: "Als Liste anzeigen", fr: "Afficher en liste", ar: "عرض كقائمة", zh_hans: "以列表查看", ja: "リストで表示" },
+    Row { key: Key::LibraryViewAsGrid, en: "View as grid", es: "Ver como cuadrícula", pt_br: "Ver como grade", de: "Als Raster anzeigen", fr: "Afficher en grille", ar: "عرض كشبكة", zh_hans: "以网格查看", ja: "グリッドで表示" },
+    Row { key: Key::LibraryFolders, en: "Folders", es: "Carpetas", pt_br: "Pastas", de: "Ordner", fr: "Dossiers", ar: "المجلدات", zh_hans: "文件夹", ja: "フォルダ" },
     Row { key: Key::UiLabLibraryPageName, en: "Folder page", es: "Página de carpeta", pt_br: "Página de pasta", de: "Ordnerseite", fr: "Page de dossier", ar: "صفحة المجلد", zh_hans: "文件夹页面", ja: "フォルダーページ" },
     Row { key: Key::UiLabLibraryPagePurpose, en: "A Library folder opened as a grid of cards, one for each page, canvas, file and folder it holds, under the path to it. A card opens its item.", es: "Una carpeta de la Biblioteca abierta como una cuadrícula de tarjetas, una por cada página, lienzo, archivo y carpeta que contiene, bajo la ruta hasta ella. Una tarjeta abre su elemento.", pt_br: "Uma pasta da Biblioteca aberta como uma grade de cartões, um para cada página, tela, arquivo e pasta que ela contém, sob o caminho até ela. Um cartão abre seu item.", de: "Ein Bibliotheksordner als Raster aus Karten, eine für jede Seite, Leinwand, Datei und jeden Ordner darin, unter dem Pfad dorthin. Eine Karte öffnet ihr Element.", fr: "Un dossier de la Bibliothèque ouvert comme une grille de cartes, une pour chaque page, canevas, fichier et dossier qu’il contient, sous le chemin qui y mène. Une carte ouvre son élément.", ar: "مجلد في المكتبة يُفتح كشبكة من البطاقات، بطاقة لكل صفحة ولوحة وملف ومجلد يحتويه، تحت المسار المؤدي إليه. تفتح البطاقة عنصرها.", zh_hans: "以卡片网格打开的资料库文件夹：其中的每个页面、画布、文件和文件夹各占一张卡片，上方是通往它的路径。点按卡片即可打开对应项目。", ja: "ライブラリのフォルダーをカードのグリッドとして開いたものです。含まれるページ、キャンバス、ファイル、フォルダーごとに 1 枚のカードがあり、上にそこまでのパスが表示されます。カードを開くとその項目が開きます。" },
     Row { key: Key::LibraryAdd, en: "Add", es: "Añadir", pt_br: "Adicionar", de: "Hinzufügen", fr: "Ajouter", ar: "إضافة", zh_hans: "添加", ja: "追加" },

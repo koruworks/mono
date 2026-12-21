@@ -157,7 +157,23 @@ impl MainView {
                 listing
                     .entries
                     .iter()
-                    .map(|entry| disk_item(folder.root, entry))
+                    .map(|entry| {
+                        let mut item = disk_item(folder.root, entry);
+                        // A folder's tile says how many things it holds
+                        // once its own listing is known — when the tree
+                        // or a page has read it. Nothing is read for it.
+                        if let Some(disk) = &item.disk
+                            && item.kind == KIND_FOLDER
+                        {
+                            item.count = self
+                                .directory_ui
+                                .listings
+                                .iter()
+                                .find(|(key, _)| key == &disk.target)
+                                .map(|(_, inside)| inside.entries.len());
+                        }
+                        item
+                    })
                     .collect(),
             ),
             None => None,
@@ -193,6 +209,7 @@ impl MainView {
     fn disk_folder_view(&mut self, folder: &DirectoryTarget) -> (TabView, String) {
         let place = self.disk_place(folder);
         let mut page = LibraryPage::disk(folder.clone(), place);
+        self.seat_library_view(&mut page);
         let feed = self.disk_folder_feed(folder);
         page.set_contents(
             self.library_root_label(),
@@ -741,15 +758,26 @@ fn disk_item(
     } else {
         DiskPreview::Icon
     };
+    let folder = entry.kind == DirectoryEntryKind::Directory;
     Item {
         id: disk_item_id(&target),
         title: entry.name.clone(),
-        kind: if entry.kind == DirectoryEntryKind::Directory {
-            KIND_FOLDER
-        } else {
-            KIND_FILE
-        },
+        kind: if folder { KIND_FOLDER } else { KIND_FILE },
         mime: None,
+        // A folder kept on disk wears the one color every such folder
+        // wears, in the tree and in a mention.
+        tint: if folder {
+            koru_draw::pill::FolderTint::of(Some(
+                crate::panes::directory_tree::EXTERNAL_FOLDER_ACCENT,
+            ))
+        } else {
+            koru_draw::pill::FolderTint::PLAIN
+        },
+        count: None,
+        changed_ms: entry.modified_ms,
+        // What is on disk is opened by other apps too: Koru does not
+        // claim to know when.
+        opened_ms: None,
         disk: Some(DiskItem {
             target,
             opens_here: here && text,

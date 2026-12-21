@@ -1089,6 +1089,18 @@ pub struct MainView {
     directory_ui: directory_roots::DirectoryUi,
     /// The Library cards' previews, fetched off the frame thread.
     library_previews: library::LibraryPreviews,
+    /// When each document of the workspace last changed, fetched off the
+    /// frame thread: what a folder page sorts and dates by.
+    library_times: library::LibraryTimes,
+    /// How each folder's page is looked at on this device: cards or rows,
+    /// and its order. Read from and saved to the local session file.
+    library_views: koru_workspace_host::library_view::LibraryViews,
+    /// When each page, canvas or file was last opened on this device.
+    /// Local, like the recents.
+    library_opened: koru_workspace_host::library_view::LastOpened,
+    /// A time arrived or something was opened since the folder pages
+    /// were last fed: the next maintenance pass feeds them again.
+    library_feed_stale: bool,
     /// The folder whose page was in front at the last maintenance pass.
     library_front: Option<Option<koru_core::DocumentId>>,
     /// Document links' hover cards: the pages they asked for, and each
@@ -2309,6 +2321,10 @@ impl MainView {
             move_to: None,
             directory_ui: directory_roots::DirectoryUi::default(),
             library_previews: library::LibraryPreviews::default(),
+            library_times: library::LibraryTimes::default(),
+            library_views: Default::default(),
+            library_opened: Default::default(),
+            library_feed_stale: false,
             library_front: None,
             link_card_previews: library::LinkCardPreviews::default(),
             disk_previews: library::DiskPreviews::default(),
@@ -4614,6 +4630,7 @@ impl MainView {
         if self.is_folder_document(document) {
             return;
         }
+        self.note_opened(document);
         self.recents.retain(|&id| id != document);
         self.recents.insert(0, document);
         self.recents.truncate(koru_workspace_host::MAX_RECENTS);
@@ -10173,6 +10190,11 @@ impl MainView {
             && self.socials_window_close_veto()
         {
             return true;
+        }
+        // A file opened from anywhere — its row, its card, a search — is
+        // opened through here.
+        if let PaneRequest::OpenFile(file) = &req {
+            self.note_opened(*file);
         }
         self.pane_requests.push_back(req);
         true
@@ -16751,6 +16773,7 @@ impl View for MainView {
         self.entries = Some(entries);
         // The listing moved: a card's document may have too.
         self.library_previews.refresh();
+        self.library_times.refresh();
         self.adopt_canvas_kinds();
         self.adopt_folder_kinds();
         // ...and a link to one of those folders draws as a folder.
@@ -18813,12 +18836,16 @@ impl View for MainView {
                 .map(|at| (at, "view:ai_listing"))
         };
         let clocks: [Option<(Instant, &'static str)>; 48] = [
-            (self.library_previews.busy() || self.disk_previews.busy()).then(|| {
-                (
-                    Instant::now() + Duration::from_millis(30),
-                    "view:library_previews",
-                )
-            }),
+            (self.library_previews.busy()
+                || self.disk_previews.busy()
+                || self.library_times.busy()
+                || self.library_feed_stale)
+                .then(|| {
+                    (
+                        Instant::now() + Duration::from_millis(30),
+                        "view:library_previews",
+                    )
+                }),
             self.directory_ui
                 .deadline()
                 .map(|at| (at, "view:directory_ui")),
@@ -19227,8 +19254,10 @@ impl View for MainView {
         if appearances_changed {
             self.explore
                 .set_document_appearances(self.document_appearances.rows.clone());
-            // A folder's color is one of them, and its links wear it too.
+            // A folder's color is one of them, and its links wear it too —
+            // as its tile on a folder page does.
             self.refresh_entity_folders();
+            self.library_feed_stale = true;
         }
         // The Store said this workspace's tasks changed — a move on another
         // device, a tick in another window. The same door a write from this

@@ -30,6 +30,19 @@
 //! Koru folder from the manifest; an item says where it is on disk
 //! ([`Item::disk`]) and what its card may show — a text file's first lines
 //! as a page's miniature, a picture as its thumbnail, anything else its icon.
+//!
+//! **Folders are a shelf, everything else is a card** (the user, 2026-12-21,
+//! choosing option A of koru-ux.pen's *Folder page · Folder cards*): a folder
+//! has no first screen to show, so a card of its own was an empty box. Its
+//! tile is one line — its mark in its own color, its name, how many things
+//! it holds — on the cards' own columns, above them.
+//!
+//! **A grid or a list, sorted** (PLAN.final §5.3, §5.5): the header's two
+//! controls switch the page between cards and rows and choose its order.
+//! Folders come first under every sort. The page asks
+//! ([`Request::View`]); the container remembers the choice for the folder
+//! and hands it back ([`LibraryPage::set_view`]), so two tabs on one folder
+//! never disagree.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -40,14 +53,18 @@ use koru_core::explore::{KIND_CANVAS, KIND_DOCUMENT, KIND_FILE, KIND_FOLDER};
 use koru_core::schema::WorkspaceDoc;
 use koru_core::{DocumentId, NodeId};
 use koru_draw::geometry::Rect;
+use koru_draw::pill::FolderTint;
 use koru_draw::text::TextEngine;
 use koru_draw::theme::{self, Space};
 use koru_draw::{ImageCache, el, icons};
-use koru_i18n::{Key as Label, t};
+use koru_i18n::{Key as Label, Lang, t};
 use koru_store_wire::previews::DocumentPreview;
 use koru_ui::card_grid::{CardGrid, GridLayout};
+use koru_ui::menu::Menu;
 use koru_ui::preview_tile::PreviewTile;
+use koru_ui::{Dropdown, DropdownOption};
 use koru_workspace_host::View;
+use koru_workspace_host::library_view::{LibraryChoice, LibraryLayout, LibrarySort};
 use vello::Scene;
 use vello::kurbo::Affine;
 use winit::event::MouseScrollDelta;
@@ -55,6 +72,10 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
 pub mod miniature;
+mod order;
+mod parts;
+
+use order::Step;
 
 /// The narrowest a card is allowed to get before the grid drops a column.
 const CARD_MIN_W: f32 = 168.0;
@@ -72,6 +93,16 @@ const PAGE_PAD_W: f32 = 32.0;
 const GLYPH: f32 = 28.0;
 /// A wheel notch, in points, for a line-based scroll delta.
 const LINE_SCROLL: f32 = 40.0;
+/// List rows built beyond the screen, above and below.
+const LIST_OVERSCAN: usize = 6;
+/// Past this age a date is said as a day rather than as how long ago.
+const RELATIVE_FOR_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// The view button's two marks: the view a press switches to. The grid's
+/// is every icon pack's *layout-grid*, the mark a canvas also wears.
+const LIST_GLYPH: char = icons::LIST;
+const GRID_GLYPH: char = icons::CANVAS;
+const SORT_KEY: el::Key = el::Key::surface("library-page", "sort");
+const VIEW_KEY: el::Key = el::Key::surface("library-page", "view");
 
 /// One thing a folder holds, as the container read it from the manifest.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +115,18 @@ pub struct Item {
     /// Where the item is on disk, for an item of an external folder; `None`
     /// for everything the workspace itself holds.
     pub disk: Option<DiskItem>,
+    /// A folder's own color: the one the person gave it, the fixed one of
+    /// a folder kept on disk, or none. Plain for anything else.
+    pub tint: FolderTint,
+    /// How many things a folder holds, when the container knows without
+    /// asking anything: what its tile says.
+    pub count: Option<usize>,
+    /// When it last changed, in milliseconds since the epoch; a Koru
+    /// folder's is its newest descendant's.
+    pub changed_ms: Option<i64>,
+    /// When it was last opened on this device. Never a folder's, and never
+    /// an item of a folder on disk.
+    pub opened_ms: Option<i64>,
 }
 
 /// An item of an external folder: a file or a folder on disk. Its
@@ -135,6 +178,15 @@ impl Item {
         }
     }
 
+    /// A file's size on disk. `None` for a folder, and for everything the
+    /// workspace itself holds.
+    fn bytes(&self) -> Option<u64> {
+        self.disk
+            .as_ref()
+            .filter(|_| self.kind != KIND_FOLDER)
+            .map(|disk| disk.bytes)
+    }
+
     /// Whether the card draws a miniature laid out from a preview.
     fn has_miniature(&self) -> bool {
         match &self.disk {
@@ -152,9 +204,14 @@ pub enum Request {
     Open(Item),
     /// A breadcrumb was pressed: open that folder.
     OpenFolder(DocumentId),
-    /// A card was right-clicked: the menu its row in the Library tree has,
-    /// at the pointer.
+    /// A card was right-clicked, or a row's `…` pressed: the menu its row
+    /// in the Library tree has, at the pointer.
     Menu(Item),
+    /// The person chose how this folder is looked at: its other view, or a
+    /// sort from the header's list. The container remembers it for the
+    /// folder and hands it back to every page showing it
+    /// ([`LibraryPage::set_view`]); the page does not change itself.
+    View(LibraryChoice),
 }
 
 /// A card: the shared [`PreviewTile`] at card size, its preview area showing
@@ -275,14 +332,30 @@ pub struct LibraryPage {
     root_label: String,
     /// The folders above this one, outermost first.
     path: Vec<(DocumentId, String)>,
+    /// What the folder holds, in the order the container read it: the
+    /// *Manual* sort, and every other sort's last tie-break.
     items: Vec<Item>,
+    /// `items` in the order they are shown: folders first, then the rest,
+    /// each by the sort in force ([`order::display_order`]).
+    order: Vec<usize>,
+    /// How many of `order` — its first ones — are folders.
+    folders: usize,
+    /// The view and the sort in force, as the container last said.
+    choice: LibraryChoice,
+    /// The sorts the header's list offers here; none until the container
+    /// says, and a page with none draws no controls.
+    sorts: &'static [LibrarySort],
+    /// The header's sort list, while it is open.
+    menu: Option<Menu<DropdownOption>>,
+    /// The pointer is on the `…` of the row it is over.
+    more_hot: bool,
     engine: TextEngine,
     cache: el::TextCache,
     frame: Option<el::Frame>,
     viewport: (f32, f32),
     scroll: f32,
     hot: Option<el::Key>,
-    /// The card the keyboard is on.
+    /// The item the keyboard is on, as a position in `order`.
     focus: Option<usize>,
     /// Columns at the last layout, for the arrow keys.
     columns: usize,
@@ -294,6 +367,8 @@ pub struct LibraryPage {
     /// Where the grid starts inside the scrolled sheet, from the last frame —
     /// what turns the scroll offset into the grid's visible band.
     grid_top: f32,
+    /// The same for the shelf of folders above it.
+    shelf_top: f32,
     /// The items the last layout built — what the container fetches for.
     in_view: Vec<DocumentId>,
     /// The external files the last layout built that draw a preview.
@@ -342,6 +417,15 @@ impl LibraryPage {
             root_label: String::new(),
             path: Vec::new(),
             items: Vec::new(),
+            order: Vec::new(),
+            folders: 0,
+            choice: LibraryChoice {
+                layout: LibraryLayout::Grid,
+                sort: LibrarySort::Manual,
+            },
+            sorts: &[],
+            menu: None,
+            more_hot: false,
             engine: TextEngine::new(),
             cache: el::TextCache::default(),
             frame: None,
@@ -354,6 +438,7 @@ impl LibraryPage {
             previews: HashMap::new(),
             miniatures: HashMap::new(),
             grid_top: 0.0,
+            shelf_top: 0.0,
             in_view: Vec::new(),
             disk_in_view: Vec::new(),
             thumbnails: HashMap::new(),
@@ -497,13 +582,68 @@ impl LibraryPage {
         {
             return false;
         }
+        let focused = self.focused_id();
         self.root_label = root_label;
         self.title = title;
         self.path = path;
         self.items = items;
-        self.focus = self.focus.filter(|&i| i < self.items.len());
+        self.reorder(focused);
         self.cache.clear();
         true
+    }
+
+    /// **How this folder is looked at** — cards or rows, and its order —
+    /// and the sorts its header offers, as the container remembers them
+    /// for the folder. Answers whether anything drawn changed. A new view
+    /// or order starts at the top: what was on screen is somewhere else.
+    pub fn set_view(&mut self, choice: LibraryChoice, sorts: &'static [LibrarySort]) -> bool {
+        if self.choice == choice && self.sorts == sorts {
+            return false;
+        }
+        let moved = self.choice != choice;
+        let focused = self.focused_id();
+        self.choice = choice;
+        self.sorts = sorts;
+        self.menu = None;
+        self.reorder(focused);
+        if moved {
+            self.scroll = 0.0;
+        }
+        self.cache.clear();
+        true
+    }
+
+    /// The view and the sort in force.
+    pub fn view(&self) -> LibraryChoice {
+        self.choice
+    }
+
+    /// The item the keyboard is on.
+    fn focused_id(&self) -> Option<DocumentId> {
+        self.focus.and_then(|at| self.shown(at)).map(|item| item.id)
+    }
+
+    /// Work the display order out again, keeping the keyboard on the item
+    /// it was on wherever that item went.
+    fn reorder(&mut self, focused: Option<DocumentId>) {
+        (self.order, self.folders) = order::display_order(&self.items, self.choice.sort);
+        self.focus = focused.and_then(|id| {
+            self.order
+                .iter()
+                .position(|&index| self.items[index].id == id)
+        });
+    }
+
+    /// The item at a position of the display order.
+    fn shown(&self, at: usize) -> Option<&Item> {
+        self.order.get(at).map(|&index| &self.items[index])
+    }
+
+    /// Where an item's tile, card or row sits in the display order.
+    fn position_of(&self, key: el::Key) -> Option<usize> {
+        self.order
+            .iter()
+            .position(|&index| Self::card_key(&self.items[index]) == key)
     }
 
     /// An external folder's listing has arrived (or it cannot be reached):
@@ -526,12 +666,16 @@ impl LibraryPage {
         &self.items
     }
 
-    /// Where `id`'s card shows its name, in this view's coordinates, while
-    /// the card is on screen: where a rename field goes.
+    /// Where `id`'s tile, card or row shows its name, in this view's
+    /// coordinates, while it is on screen: where a rename field goes.
     pub fn card_label_rect(&self, id: DocumentId) -> Option<Rect> {
         let item = self.items.iter().find(|item| item.id == id)?;
         let rect = self.frame.as_ref()?.node(Self::card_key(item))?.rect;
-        Some(card_tile(&item.title, false, glyph_of(item)).label_rect(rect))
+        Some(match self.choice.layout {
+            LibraryLayout::List => parts::row_label_rect(rect, self.disk.is_some()),
+            LibraryLayout::Grid if item.kind == KIND_FOLDER => parts::tile_label_rect(rect),
+            LibraryLayout::Grid => card_tile(&item.title, false, glyph_of(item)).label_rect(rect),
+        })
     }
 
     /// Lay the page out as a draw would, so a test's pointer finds its cards.
@@ -544,6 +688,14 @@ impl LibraryPage {
             Rect::new(0.0, 0.0, self.viewport.0, self.viewport.1),
             el::FrameCx::root(),
         ));
+    }
+
+    /// Where the header's view button and its sort field are, for a test's
+    /// pointer: `None` until the page is laid out with them.
+    #[cfg(test)]
+    pub(crate) fn header_controls_for_test(&self) -> Option<(Rect, Rect)> {
+        let frame = self.frame.as_ref()?;
+        Some((frame.node(VIEW_KEY)?.rect, frame.node(SORT_KEY)?.rect))
     }
 
     pub fn take_request(&mut self) -> Option<Request> {
@@ -567,14 +719,32 @@ impl LibraryPage {
         }
     }
 
-    fn grid_layout(&self) -> GridLayout {
-        let width = (self.viewport.0 - 2.0 * PAGE_PAD_W).max(0.0);
-        Self::grid().layout(
-            width,
-            self.items.len(),
-            self.scroll - self.grid_top,
-            self.viewport.1,
-        )
+    /// The shelf of folders: the cards' own columns, one line tall.
+    fn shelf() -> CardGrid {
+        CardGrid {
+            card_h: parts::TILE_H,
+            ..Self::grid()
+        }
+    }
+
+    /// The list: one column as wide as the page, rows edge to edge.
+    fn rows() -> CardGrid {
+        CardGrid {
+            min_card_w: f32::INFINITY,
+            gap: 0.0,
+            card_h: parts::ROW_H,
+            overscan_rows: LIST_OVERSCAN,
+        }
+    }
+
+    /// The width the sheet's padding leaves for the grid.
+    fn width(&self) -> f32 {
+        (self.viewport.0 - 2.0 * PAGE_PAD_W).max(0.0)
+    }
+
+    /// `grid` over `count` items whose first row is at `top` in the sheet.
+    fn band(&self, grid: CardGrid, count: usize, top: f32) -> GridLayout {
+        grid.layout(self.width(), count, self.scroll - top, self.viewport.1)
     }
 
     #[cfg(test)]
@@ -586,15 +756,29 @@ impl LibraryPage {
 
     fn tree(&mut self, images: &ImageCache) -> el::El {
         let lang = crate::format::lang();
-        let untitled = t(lang, Label::DocUntitled);
-        let name = |title: &str| {
-            if title.is_empty() {
-                untitled.to_owned()
-            } else {
-                title.to_owned()
-            }
+        let header = self.header(lang);
+        let body = match self.choice.layout {
+            LibraryLayout::Grid => self.grid_body(lang, images),
+            LibraryLayout::List => self.list_body(lang),
         };
+        el::col("Library page").child(
+            el::scroll_y("Library scroll")
+                .fill()
+                .offset(self.scroll)
+                .scrollbar()
+                .child(
+                    el::col("Library sheet")
+                        .pad(Space::S8)
+                        .gap(Space::S6)
+                        .child(header)
+                        .child(body),
+                ),
+        )
+    }
 
+    /// The path and the title, and at their end the two controls: what the
+    /// page is sorted by, and the button for its other view.
+    fn header(&mut self, lang: Lang) -> el::El {
         // The path: *Library*, then each folder above this one, pressable.
         // Home is the top and has none: its title is the workspace's name.
         let mut crumbs = el::row("Library breadcrumb")
@@ -610,54 +794,176 @@ impl LibraryPage {
             );
         for (id, title) in &self.path {
             crumbs = crumbs.child(el::text("/").role(theme::roles::HINT)).child(
-                el::text(name(title))
+                el::text(shown_name(lang, title))
                     .role(theme::roles::HINT)
                     .id(Self::crumb_key(*id))
                     .hit()
                     .semantics(el::Role::Button)
-                    .name_text(name(title))
+                    .name_text(shown_name(lang, title))
                     .action(el::Action::Click),
             );
         }
 
-        let mut header = el::col("Library header").gap(Space::S1);
+        let mut heading = el::col("Library heading").gap(Space::S1).fill();
         if !self.is_home() {
-            header = header.child(crumbs);
+            heading = heading.child(crumbs);
         }
-        let header = header.child(
-            el::text(name(&self.title))
+        let heading = heading.child(
+            el::text(shown_name(lang, &self.title))
                 .role(theme::roles::PAGE_TITLE)
                 .truncate()
                 .semantics(el::Role::Heading)
-                .name_text(name(&self.title)),
+                .name_text(shown_name(lang, &self.title)),
         );
 
-        let layout = self.grid_layout();
+        let mut header = el::row("Library header")
+            .gap(Space::S2)
+            .items_end()
+            .child(heading);
+        if self.sorts.is_empty() {
+            return header;
+        }
+        // As wide as its widest value, so choosing an order does not move
+        // the button beside it.
+        let values: Vec<DropdownOption> = self
+            .sorts
+            .iter()
+            .map(|sort| DropdownOption::new(sort_field(lang, *sort), false))
+            .collect();
+        let width = Dropdown::width_for(&mut self.engine, &values);
+        let label = sort_field(lang, self.choice.sort);
+        header = header.child(
+            el::leaf(
+                "Library sort",
+                parts::SortField {
+                    label: label.clone(),
+                    width,
+                    open: self.menu.is_some(),
+                },
+            )
+            .semantic()
+            .id(SORT_KEY)
+            .semantics(el::Role::Button)
+            .name_text(label)
+            .hit()
+            .action(el::Action::Click),
+        );
+        let (glyph, name) = match self.choice.layout {
+            LibraryLayout::Grid => (LIST_GLYPH, Label::LibraryViewAsList),
+            LibraryLayout::List => (GRID_GLYPH, Label::LibraryViewAsGrid),
+        };
+        header.child(
+            el::leaf("Library view", parts::ViewToggle { glyph })
+                .semantic()
+                .id(VIEW_KEY)
+                .semantics(el::Role::Button)
+                .name(name)
+                .hit()
+                .action(el::Action::Click),
+        )
+    }
+
+    /// What an empty folder says, once it is known to be empty.
+    fn empty_hint(&self, lang: Lang) -> Option<el::El> {
+        (self.order.is_empty() && !self.waiting)
+            .then(|| el::text(t(lang, Label::LibraryFolderEmpty)).role(theme::roles::HINT))
+    }
+
+    /// **The grid**: the folders as a shelf of one-line tiles, then a card
+    /// for everything that is not a folder, on the same columns.
+    ///
+    /// Each builds the rows in view, and replaces its whole accessibility
+    /// subtree with them (`ATTENTION.document-delete.md`): a row scrolled
+    /// out is not patched, it is simply not built.
+    fn grid_body(&mut self, lang: Lang, images: &ImageCache) -> el::El {
+        let cards = self.order.len() - self.folders;
+        let shelf = self.band(Self::shelf(), self.folders, self.shelf_top);
+        let layout = self.band(Self::grid(), cards, self.grid_top);
         let columns = layout.columns;
         self.columns = columns;
-        // **The grid builds the rows in view**, and replaces its whole
-        // accessibility subtree with them (`ATTENTION.document-delete.md`):
-        // a row scrolled out is not patched, it is simply not built.
-        let mut grid = el::col("Library cards")
-            .semantics(el::Role::List)
-            .name(Label::LibraryContents);
-        if self.items.is_empty() && !self.waiting {
-            grid =
-                grid.child(el::text(t(lang, Label::LibraryFolderEmpty)).role(theme::roles::HINT));
+
+        let mut body = el::col("Library body").gap(Space::S5);
+        if let Some(hint) = self.empty_hint(lang) {
+            body = body.child(hint);
         }
-        if layout.space_above > 0.0 {
-            grid = grid.child(el::boxed("Library rows above").h(el::Length::Runtime(
-                layout.space_above,
-                "card rows above the view",
-            )));
+
+        if self.folders > 0 {
+            let mut list = el::col("Library folders")
+                .semantics(el::Role::List)
+                .name(Label::LibraryFolders);
+            if shelf.space_above > 0.0 {
+                list = list.child(el::boxed("Library folders above").h(el::Length::Runtime(
+                    shelf.space_above,
+                    "folder rows above the view",
+                )));
+            }
+            let built = shelf.items(self.folders);
+            for (at, chunk) in self.order[built].chunks(columns).enumerate() {
+                let mut row = el::row("Library folder row").gap(Space::S3);
+                for &index in chunk {
+                    let item = &self.items[index];
+                    let title = shown_name(lang, &item.title);
+                    let count = item
+                        .count
+                        .map(|count| koru_i18n::number::decimal(lang, count as u64))
+                        .unwrap_or_default();
+                    // A screen reader hears the number the tile shows.
+                    let spoken = if count.is_empty() {
+                        title.clone()
+                    } else {
+                        format!("{title}, {count}")
+                    };
+                    row = row.child(
+                        el::leaf(
+                            "Library folder",
+                            parts::FolderTile {
+                                title,
+                                tint: item.tint,
+                                count,
+                                min_w: CARD_MIN_W,
+                            },
+                        )
+                        .semantic()
+                        .fill()
+                        .id(Self::card_key(item))
+                        .semantics(el::Role::ListItem)
+                        .name_text(spoken)
+                        .hit()
+                        .focusable()
+                        .action(el::Action::Click),
+                    );
+                }
+                // A short last row keeps every tile the width of the others.
+                for _ in chunk.len()..columns {
+                    row = row.child(el::spacer().fill());
+                }
+                // The gap under every row but the shelf's last: the space
+                // before the cards is the body's own.
+                if shelf.rows.start + at + 1 < shelf.rows_total {
+                    row = row.pad_bottom(Space::S3);
+                }
+                list = list.child(row);
+            }
+            if shelf.space_below > 0.0 {
+                list = list.child(el::boxed("Library folders below").h(el::Length::Runtime(
+                    shelf.space_below,
+                    "folder rows below the view",
+                )));
+            }
+            body = body.child(list);
         }
-        let built = layout.items(self.items.len());
-        self.in_view = self.items[built.clone()]
+
+        let built = layout.items(cards);
+        let items: Vec<Item> = self.order[self.folders..][built]
+            .iter()
+            .map(|&index| self.items[index].clone())
+            .collect();
+        self.in_view = items
             .iter()
             .filter(|item| item.disk.is_none() && item.has_miniature())
             .map(|item| item.id)
             .collect();
-        self.disk_in_view = self.items[built.clone()]
+        self.disk_in_view = items
             .iter()
             .filter_map(|item| {
                 let disk = item.disk.as_ref()?;
@@ -670,9 +976,21 @@ impl LibraryPage {
                 })
             })
             .collect();
+        if cards == 0 {
+            return body;
+        }
+
+        let mut grid = el::col("Library cards")
+            .semantics(el::Role::List)
+            .name(Label::LibraryContents);
+        if layout.space_above > 0.0 {
+            grid = grid.child(el::boxed("Library rows above").h(el::Length::Runtime(
+                layout.space_above,
+                "card rows above the view",
+            )));
+        }
         let card_w = layout.card_w;
-        let items: Vec<Item> = self.items[built.clone()].to_vec();
-        for chunk in items.chunks(columns) {
+        for (at, chunk) in items.chunks(columns).enumerate() {
             let mut row = el::row("Library card row").gap(Space::S3);
             for item in chunk {
                 let miniature = self.miniature_of(item, card_w);
@@ -684,7 +1002,7 @@ impl LibraryPage {
                     el::leaf(
                         "Library card",
                         Card {
-                            title: name(&item.title),
+                            title: shown_name(lang, &item.title),
                             glyph: glyph_of(item),
                             selected: false,
                             miniature,
@@ -699,7 +1017,7 @@ impl LibraryPage {
                     .fill()
                     .id(Self::card_key(item))
                     .semantics(el::Role::ListItem)
-                    .name_text(name(&item.title))
+                    .name_text(shown_name(lang, &item.title))
                     .hit()
                     .focusable()
                     .action(el::Action::Click),
@@ -709,7 +1027,10 @@ impl LibraryPage {
             for _ in chunk.len()..columns {
                 row = row.child(el::spacer().fill());
             }
-            grid = grid.child(row.pad_bottom(Space::S3));
+            if layout.rows.start + at + 1 < layout.rows_total {
+                row = row.pad_bottom(Space::S3);
+            }
+            grid = grid.child(row);
         }
         if layout.space_below > 0.0 {
             grid = grid.child(el::boxed("Library rows below").h(el::Length::Runtime(
@@ -717,24 +1038,103 @@ impl LibraryPage {
                 "card rows below the view",
             )));
         }
+        body.child(grid)
+    }
 
-        el::col("Library page").child(
-            el::scroll_y("Library scroll")
-                .fill()
-                .offset(self.scroll)
-                .scrollbar()
-                .child(
-                    el::col("Library sheet")
-                        .pad(Space::S8)
-                        .gap(Space::S6)
-                        .child(header)
-                        .child(grid),
-                ),
-        )
+    /// **The list**: one row an item, folders first, under a strip of
+    /// headings. The date is when the item last changed — or when it was
+    /// last opened, while the page is sorted by that. A folder on disk adds
+    /// its files' sizes. No row draws a preview, so none is asked for.
+    fn list_body(&mut self, lang: Lang) -> el::El {
+        let count = self.order.len();
+        let layout = self.band(Self::rows(), count, self.grid_top);
+        self.columns = 1;
+        self.in_view.clear();
+        self.disk_in_view.clear();
+
+        let mut list = el::col("Library list");
+        if let Some(hint) = self.empty_hint(lang) {
+            return list.child(hint);
+        }
+        let sized = self.disk.is_some();
+        let by_opened = self.choice.sort == LibrarySort::Opened;
+        if count > 0 {
+            list = list.child(
+                el::leaf(
+                    "Library list headings",
+                    parts::ListHead {
+                        name: t(lang, Label::LibrarySortName),
+                        date: t(
+                            lang,
+                            if by_opened {
+                                Label::LibrarySortOpened
+                            } else {
+                                Label::LibrarySortModified
+                            },
+                        ),
+                        size: sized.then(|| t(lang, Label::LibrarySortSize)),
+                    },
+                )
+                .decorative(),
+            );
+        }
+
+        let now = koru_workspace::open::now_ms();
+        let mut rows = el::col("Library cards")
+            .semantics(el::Role::List)
+            .name(Label::LibraryContents);
+        if layout.space_above > 0.0 {
+            rows = rows.child(el::boxed("Library rows above").h(el::Length::Runtime(
+                layout.space_above,
+                "list rows above the view",
+            )));
+        }
+        for &index in &self.order[layout.items(count)] {
+            let item = &self.items[index];
+            let key = Self::card_key(item);
+            let when = if by_opened {
+                item.opened_ms
+            } else {
+                item.changed_ms
+            };
+            rows = rows.child(
+                el::leaf(
+                    "Library row",
+                    parts::ListRow {
+                        title: shown_name(lang, &item.title),
+                        glyph: glyph_of(item),
+                        tint: (item.kind == KIND_FOLDER).then_some(item.tint),
+                        date: when
+                            .map(|then| when_text(lang, then, now))
+                            .unwrap_or_default(),
+                        size: item
+                            .bytes()
+                            .map(|bytes| koru_i18n::number::bytes(lang, bytes))
+                            .unwrap_or_default(),
+                        sized,
+                        more_hot: self.more_hot && self.hot == Some(key),
+                    },
+                )
+                .semantic()
+                .id(key)
+                .semantics(el::Role::ListItem)
+                .name_text(shown_name(lang, &item.title))
+                .hit()
+                .focusable()
+                .action(el::Action::Click),
+            );
+        }
+        if layout.space_below > 0.0 {
+            rows = rows.child(el::boxed("Library rows below").h(el::Length::Runtime(
+                layout.space_below,
+                "list rows below the view",
+            )));
+        }
+        list.child(rows)
     }
 
     fn press(&mut self, key: el::Key) -> bool {
-        if let Some(item) = self.items.iter().find(|i| Self::card_key(i) == key) {
+        if let Some(item) = self.position_of(key).and_then(|at| self.shown(at)) {
             self.pending = Some(Request::Open(item.clone()));
             return true;
         }
@@ -745,47 +1145,161 @@ impl LibraryPage {
         false
     }
 
-    fn move_focus(&mut self, by: isize) -> bool {
-        if self.items.is_empty() {
+    /// Whether the point is on the `…` of the list row `key` names.
+    fn on_more(&self, key: el::Key, x: f32, y: f32) -> bool {
+        self.choice.layout == LibraryLayout::List
+            && self.position_of(key).is_some()
+            && self
+                .frame
+                .as_ref()
+                .and_then(|frame| frame.node(key))
+                .is_some_and(|node| parts::row_more_rect(node.rect).contains(x, y))
+    }
+
+    /// Open the header's list of sorts under its field, on the one in force.
+    fn open_sort_menu(&mut self) {
+        let Some(field) = self
+            .frame
+            .as_ref()
+            .and_then(|frame| frame.node(SORT_KEY))
+            .map(|node| node.rect)
+        else {
+            return;
+        };
+        let lang = crate::format::lang();
+        let options = self
+            .sorts
+            .iter()
+            .map(|sort| DropdownOption::new(t(lang, sort_label(*sort)), *sort == self.choice.sort))
+            .collect();
+        self.menu = Some(Dropdown::menu(&mut self.engine, field, options));
+    }
+
+    /// The open list's answer to a press: a row chooses its sort, anything
+    /// else closes the list. Either way the press is the list's.
+    fn press_menu(&mut self, x: f32, y: f32) -> bool {
+        let Some(menu) = self.menu.take() else {
+            return false;
+        };
+        if let Some(row) = menu.item_at(self.viewport, x, y) {
+            self.choose_sort(row);
+        }
+        true
+    }
+
+    fn choose_sort(&mut self, row: usize) {
+        if let Some(sort) = self.sorts.get(row).copied()
+            && sort != self.choice.sort
+        {
+            self.pending = Some(Request::View(LibraryChoice {
+                layout: self.choice.layout,
+                sort,
+            }));
+        }
+    }
+
+    fn move_focus(&mut self, by: Step) -> bool {
+        if self.order.is_empty() {
             return false;
         }
-        let last = self.items.len() as isize - 1;
+        // The list is one column with no shelf: every arrow is one row.
+        let (folders, columns) = match self.choice.layout {
+            LibraryLayout::Grid => (self.folders, self.columns),
+            LibraryLayout::List => (0, 1),
+        };
         let next = match self.focus {
             None => 0,
-            Some(i) => (i as isize + by).clamp(0, last),
-        } as usize;
+            Some(at) => order::step(at, by, folders, self.order.len(), columns),
+        };
         let changed = self.focus != Some(next);
         self.focus = Some(next);
         changed
     }
 }
 
+/// An item's name as the page says it: its title, or the word for one that
+/// has none yet.
+fn shown_name(lang: Lang, title: &str) -> String {
+    if title.is_empty() {
+        t(lang, Label::DocUntitled).to_owned()
+    } else {
+        title.to_owned()
+    }
+}
+
+/// The name of a sort, as the header's list and the list's headings say it.
+fn sort_label(sort: LibrarySort) -> Label {
+    match sort {
+        LibrarySort::Manual => Label::LibrarySortManual,
+        LibrarySort::Name => Label::LibrarySortName,
+        LibrarySort::Modified => Label::LibrarySortModified,
+        LibrarySort::Opened => Label::LibrarySortOpened,
+        LibrarySort::Size => Label::LibrarySortSize,
+    }
+}
+
+/// What the header's sort field says: "Sort: Last opened".
+fn sort_field(lang: Lang, sort: LibrarySort) -> String {
+    t(lang, Label::LibrarySortBy).replace("{}", t(lang, sort_label(sort)))
+}
+
+/// A moment as a list's date column says it: how long ago for the last
+/// month, the day itself before that, with its year once that differs.
+fn when_text(lang: Lang, then_ms: i64, now_ms: i64) -> String {
+    if now_ms - then_ms < RELATIVE_FOR_MS {
+        return koru_i18n::time::relative_long(lang, then_ms, now_ms);
+    }
+    match (
+        crate::format::local_parts(then_ms),
+        crate::format::local_parts(now_ms),
+    ) {
+        (Some(then), Some(now)) => {
+            koru_i18n::time::absolute_date(lang, then, then.year != now.year)
+        }
+        _ => String::new(),
+    }
+}
+
 impl View for LibraryPage {
     fn key(&mut self, _: &mut WorkspaceDoc, key: &Key, _: Option<&str>, _: ModifiersState) -> bool {
-        let columns = self.columns.max(1) as isize;
+        // The open list of sorts has the keyboard until it closes.
+        if let Some(menu) = self.menu.as_mut() {
+            let enabled = vec![true; menu.items().len()];
+            match key {
+                Key::Named(NamedKey::ArrowDown) => menu.step(&enabled, 1),
+                Key::Named(NamedKey::ArrowUp) => menu.step(&enabled, -1),
+                Key::Named(NamedKey::Escape) => self.menu = None,
+                Key::Named(NamedKey::Enter | NamedKey::Space) => {
+                    if let Some(row) = self.menu.take().and_then(|menu| menu.hover) {
+                        self.choose_sort(row);
+                    }
+                }
+                _ => return false,
+            }
+            return true;
+        }
         match key {
-            Key::Named(NamedKey::ArrowRight) => self.move_focus(1),
-            Key::Named(NamedKey::ArrowLeft) => self.move_focus(-1),
-            Key::Named(NamedKey::ArrowDown) => self.move_focus(columns),
-            Key::Named(NamedKey::ArrowUp) => self.move_focus(-columns),
+            Key::Named(NamedKey::ArrowRight) => self.move_focus(Step::Next),
+            Key::Named(NamedKey::ArrowLeft) => self.move_focus(Step::Previous),
+            Key::Named(NamedKey::ArrowDown) => self.move_focus(Step::Down),
+            Key::Named(NamedKey::ArrowUp) => self.move_focus(Step::Up),
             Key::Named(NamedKey::Home) => {
-                self.focus = (!self.items.is_empty()).then_some(0);
+                self.focus = (!self.order.is_empty()).then_some(0);
                 true
             }
             Key::Named(NamedKey::End) => {
-                self.focus = self.items.len().checked_sub(1);
+                self.focus = self.order.len().checked_sub(1);
                 true
             }
-            Key::Named(NamedKey::Enter | NamedKey::Space) => match self.focus {
-                Some(i) => match self.items.get(i) {
+            Key::Named(NamedKey::Enter | NamedKey::Space) => {
+                match self.focus.and_then(|at| self.shown(at)).cloned() {
                     Some(item) => {
-                        self.pending = Some(Request::Open(item.clone()));
+                        self.pending = Some(Request::Open(item));
                         true
                     }
                     None => false,
-                },
-                None => false,
-            },
+                }
+            }
             Key::Named(NamedKey::Escape) => {
                 let had = self.focus.is_some();
                 self.focus = None;
@@ -796,42 +1310,74 @@ impl View for LibraryPage {
     }
 
     fn mouse_down(&mut self, _: &mut WorkspaceDoc, x: f32, y: f32, _: bool) -> bool {
+        if self.menu.is_some() {
+            return self.press_menu(x, y);
+        }
         let Some(hit) = self.frame.as_ref().and_then(|f| f.hit_at(x, y)) else {
             return false;
         };
-        if let Some(i) = self.items.iter().position(|i| Self::card_key(i) == hit) {
-            self.focus = Some(i);
+        if hit == SORT_KEY {
+            self.open_sort_menu();
+            return true;
+        }
+        if hit == VIEW_KEY {
+            self.pending = Some(Request::View(LibraryChoice {
+                layout: self.choice.layout.other(),
+                sort: self.choice.sort,
+            }));
+            return true;
+        }
+        if let Some(at) = self.position_of(hit) {
+            self.focus = Some(at);
+            let item = self.items[self.order[at]].clone();
+            // A row's `…` opens the menu a right-click on the row does.
+            if self.on_more(hit, x, y) {
+                self.pending = Some(Request::Menu(item));
+                return true;
+            }
             // **A file is chosen by a click and opened by a double-click**:
             // it opens in another app, and a single click sending the person
             // out of Koru is the surprise the Library row never made either.
             // A text file on disk opens here, as its row in the tree does.
-            if !self.items[i].opens_on_click() {
+            if !item.opens_on_click() {
                 return true;
             }
         }
         self.press(hit)
     }
 
-    /// **A right-click on a card** asks for the menu the item's row in the
-    /// Library tree has (the user, 2026-12-06: "Right click should have the
-    /// same context as on the pane"). The card becomes the keyboard's, as a
-    /// press makes it. Anywhere else on the page, no menu.
+    /// **A right-click on a tile, a card or a row** asks for the menu the
+    /// item's row in the Library tree has (the user, 2026-12-06: "Right
+    /// click should have the same context as on the pane"). The item becomes
+    /// the keyboard's, as a press makes it. Anywhere else on the page, no
+    /// menu.
     fn context_menu(&mut self, _: &mut WorkspaceDoc, x: f32, y: f32) -> bool {
+        if self.menu.take().is_some() {
+            return true;
+        }
         let Some(hit) = self.frame.as_ref().and_then(|f| f.hit_at(x, y)) else {
             return false;
         };
-        let Some(i) = self.items.iter().position(|i| Self::card_key(i) == hit) else {
+        let Some(at) = self.position_of(hit) else {
             return false;
         };
-        self.focus = Some(i);
-        self.pending = Some(Request::Menu(self.items[i].clone()));
+        self.focus = Some(at);
+        self.pending = Some(Request::Menu(self.items[self.order[at]].clone()));
         true
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if let Some(menu) = self.menu.as_mut() {
+            let hover = menu.item_at(self.viewport, x, y).or(menu.hover);
+            let changed = hover != menu.hover;
+            menu.hover = hover;
+            return changed;
+        }
         let hot = self.frame.as_ref().and_then(|f| f.hit_at(x, y));
-        let changed = self.hot != hot;
+        let more_hot = hot.is_some_and(|key| self.on_more(key, x, y));
+        let changed = self.hot != hot || self.more_hot != more_hot;
         self.hot = hot;
+        self.more_hot = more_hot;
         changed
     }
 
@@ -840,12 +1386,19 @@ impl View for LibraryPage {
     }
 
     fn mouse_double_click(&mut self, _: &WorkspaceDoc, x: f32, y: f32) -> bool {
+        if self.menu.is_some() {
+            return false;
+        }
         let Some(hit) = self.frame.as_ref().and_then(|f| f.hit_at(x, y)) else {
             return false;
         };
+        // A row's `…` opened its menu on the first click.
+        if self.on_more(hit, x, y) {
+            return false;
+        }
         // The file a click only chose. Anything else opened on the first
         // click, and opening it again would be a second tab's worth of work.
-        match self.items.iter().find(|i| Self::card_key(i) == hit) {
+        match self.position_of(hit).and_then(|at| self.shown(at)) {
             Some(item) if !item.opens_on_click() => {
                 self.pending = Some(Request::Open(item.clone()));
                 true
@@ -859,6 +1412,8 @@ impl View for LibraryPage {
             MouseScrollDelta::LineDelta(_, y) => y * LINE_SCROLL,
             MouseScrollDelta::PixelDelta(p) => p.y as f32,
         };
+        // The list of sorts hangs from a field the scroll moves away.
+        self.menu = None;
         // Layout clamps the offset to the content; here it only stops at the
         // top so a long upward fling does not have to be undone.
         self.scroll = (self.scroll - dy).max(0.0);
@@ -914,10 +1469,7 @@ impl View for LibraryPage {
             koru_draw::scene::rect(0.0, 0.0, self.viewport.0, self.viewport.1),
             |_| {},
         );
-        let focused = self
-            .focus
-            .and_then(|i| self.items.get(i))
-            .map(Self::card_key);
+        let focused = self.focus.and_then(|at| self.shown(at)).map(Self::card_key);
         let tree = self.tree(images);
         let frame = tree.layout(
             &mut self.engine,
@@ -933,7 +1485,15 @@ impl View for LibraryPage {
         if let Some(grid) = frame.rect_of("Library cards") {
             self.grid_top = grid.y + self.scroll;
         }
+        if let Some(shelf) = frame.rect_of("Library folders") {
+            self.shelf_top = shelf.y + self.scroll;
+        }
         self.frame = Some(frame);
+        // The list of sorts, over the page it hangs from.
+        if let Some(menu) = self.menu.as_ref() {
+            let enabled = vec![true; menu.items().len()];
+            menu.draw(scene, root, &mut self.engine, self.viewport, &enabled);
+        }
     }
 }
 

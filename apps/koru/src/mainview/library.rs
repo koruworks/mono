@@ -24,8 +24,10 @@ use super::MainView;
 
 mod disk_previews;
 mod previews;
+mod times;
 pub(super) use disk_previews::DiskPreviews;
 pub(super) use previews::LibraryPreviews;
+pub(super) use times::LibraryTimes;
 
 /// The largest picture on disk a card reads for its thumbnail.
 pub(super) const MAX_PICTURE_BYTES: u64 = 32 * 1024 * 1024;
@@ -46,6 +48,27 @@ pub(crate) fn library_debug() -> bool {
 use super::new_document::NewDocument;
 use super::tab::TabView;
 use crate::library_page::{Item, LibraryPage, Request};
+use koru_draw::pill::FolderTint;
+use koru_workspace_host::library_view::{LibraryLayout, LibraryPlace, LibrarySort};
+
+/// How far up a parent chain a folder's newest change is carried: far
+/// deeper than anyone nests, and a bound a cycle in the data cannot outrun.
+const MAX_FOLDER_DEPTH: usize = 64;
+
+/// The folder `page` shows, as its view is remembered under. `None` for
+/// Home with no workspace open: there is nothing to remember it for.
+pub(super) fn library_place(
+    page: &LibraryPage,
+    workspace: Option<koru_core::WorkspaceId>,
+) -> Option<LibraryPlace> {
+    if let Some(disk) = &page.disk {
+        return Some(LibraryPlace::Disk(disk.clone()));
+    }
+    match page.folder {
+        Some(folder) => Some(LibraryPlace::Folder(folder)),
+        None => workspace.map(LibraryPlace::Home),
+    }
+}
 
 /// The kinds a folder page shows: everything a person files.
 fn shown_in_a_folder(kind: &str) -> Option<&'static str> {
@@ -103,6 +126,18 @@ impl MainView {
     /// a page edited elsewhere shows its new first screen. Nothing here waits.
     pub(super) fn maintain_library_previews(&mut self) -> bool {
         let mut changed = self.library_previews.poll();
+        // A time arrived, or something was opened: the pages are fed again.
+        let refeed = self.library_times.poll() | std::mem::take(&mut self.library_feed_stale);
+        // **Times are asked for only while the page in front shows or
+        // sorts by one**: a grid in its arranged order costs no request.
+        let dated = match &self.tabs().active_tab().view {
+            TabView::Library(page) if page.disk.is_none() => {
+                let view = page.view();
+                view.layout == LibraryLayout::List
+                    || matches!(view.sort, LibrarySort::Modified | LibrarySort::Opened)
+            }
+            _ => false,
+        };
         let front = match &self.tabs().active_tab().view {
             // An external folder's page is fed by `maintain_disk_previews`;
             // it is not Home coming to the front.
@@ -114,6 +149,13 @@ impl MainView {
         if front.as_ref().map(|(folder, _)| *folder) != self.library_front {
             self.library_front = front.as_ref().map(|(folder, _)| *folder);
             self.library_previews.refresh();
+            self.library_times.refresh();
+        }
+        if dated && let Some(workspace) = self.current_workspace() {
+            self.library_times.want(workspace);
+        }
+        if refeed {
+            changed |= self.refresh_library_pages();
         }
         if let Some((_, wanted)) = front {
             self.library_previews.want(&wanted);
@@ -275,6 +317,7 @@ impl MainView {
     /// is in it.
     pub(super) fn library_view(&self, document: DocumentId, root: NodeId) -> TabView {
         let mut page = LibraryPage::new(document, root);
+        self.seat_library_view(&mut page);
         let (title, path, items) = self.folder_contents(Some(document));
         page.set_contents(self.library_root_label(), title, path, items);
         TabView::Library(Box::new(page))
@@ -301,6 +344,7 @@ impl MainView {
     /// workspace's name.
     pub(super) fn library_home_tab(&self) -> super::Tab {
         let mut page = LibraryPage::home();
+        self.seat_library_view(&mut page);
         let (title, path, items) = self.folder_contents(None);
         page.set_contents(self.library_root_label(), title.clone(), path, items);
         let mut tab = super::Tab::welcome();
@@ -377,20 +421,112 @@ impl MainView {
             above = entry.parent;
         }
         path.reverse();
+        // What a tile and a sorted page need beyond the listing: how many
+        // things each folder holds, when each item last changed — a
+        // folder's being its newest descendant's — and when each was last
+        // opened here. One pass over the listing; no request, no document.
+        let workspace = self.current_workspace();
+        let mut held: std::collections::HashMap<DocumentId, usize> =
+            std::collections::HashMap::new();
+        let mut newest: std::collections::HashMap<DocumentId, i64> =
+            std::collections::HashMap::new();
+        for entry in entries
+            .iter()
+            .filter(|e| e.trashed_at.is_none() && shown_in_a_folder(&e.kind).is_some())
+        {
+            if let Some(parent) = entry.parent {
+                *held.entry(parent).or_default() += 1;
+            }
+            let Some(changed) = self.library_times.get(workspace, entry.id) else {
+                continue;
+            };
+            let mut above = Some(entry.id);
+            for _ in 0..MAX_FOLDER_DEPTH {
+                let Some(id) = above else { break };
+                match newest.get_mut(&id) {
+                    // Everything above it was told of a change this new
+                    // or newer by the walk that set it.
+                    Some(known) if *known >= changed => break,
+                    Some(known) => *known = changed,
+                    None => {
+                        newest.insert(id, changed);
+                    }
+                }
+                above = by_id.get(&id).and_then(|e| e.parent);
+            }
+        }
+        let opened: std::collections::HashMap<DocumentId, i64> =
+            self.library_opened.iter().collect();
         let items = entries
             .iter()
             .filter(|e| e.parent == folder && e.trashed_at.is_none())
             .filter_map(|e| {
+                let kind = shown_in_a_folder(&e.kind)?;
+                let is_folder = kind == KIND_FOLDER;
                 Some(Item {
                     id: e.id,
                     title: e.title.clone(),
-                    kind: shown_in_a_folder(&e.kind)?,
+                    kind,
                     mime: e.mime.clone(),
                     disk: None,
+                    tint: if is_folder {
+                        self.folder_tint(e.id)
+                    } else {
+                        FolderTint::PLAIN
+                    },
+                    count: is_folder.then(|| held.get(&e.id).copied().unwrap_or(0)),
+                    changed_ms: if is_folder {
+                        newest.get(&e.id).copied()
+                    } else {
+                        self.library_times.get(workspace, e.id)
+                    },
+                    // A folder is a place, not something opened (Q13).
+                    opened_ms: (!is_folder).then(|| opened.get(&e.id).copied()).flatten(),
                 })
             })
             .collect();
         (title, path, items)
+    }
+
+    /// Make `page` look the way its folder is remembered: cards or rows,
+    /// and its order. Answers whether anything drawn changed.
+    pub(super) fn seat_library_view(&self, page: &mut LibraryPage) -> bool {
+        match library_place(page, self.current_workspace()) {
+            Some(place) => page.set_view(self.library_views.get(&place), place.sorts()),
+            None => false,
+        }
+    }
+
+    /// **Every open folder page is handed its folder's remembered view**:
+    /// after one was chosen, and when the session's were read. Two tabs on
+    /// one folder change together. Answers whether anything drawn changed.
+    pub(super) fn refresh_library_views(&mut self) -> bool {
+        let workspace = self.current_workspace();
+        let views = &self.library_views;
+        let mut changed = false;
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                if let TabView::Library(page) = &mut tab.view
+                    && let Some(place) = library_place(page, workspace)
+                {
+                    changed |= page.set_view(views.get(&place), place.sorts());
+                }
+            }
+        }
+        changed
+    }
+
+    /// **Something was opened**: a page or a canvas came to the front, or
+    /// a file was sent to its viewer or its app. The Library's *Last
+    /// opened* sort reads this; it stays on this device. A folder is a
+    /// place and is never recorded (PLAN.final Q13).
+    pub(super) fn note_opened(&mut self, document: DocumentId) {
+        if self.is_folder_document(document) {
+            return;
+        }
+        self.library_opened
+            .record(document, koru_workspace::open::now_ms());
+        self.library_feed_stale = true;
     }
 
     /// **Every open folder page is handed the new listing** — its title, its
@@ -494,6 +630,20 @@ impl MainView {
         match request {
             // An external folder's cards and path, answered as its rows in
             // the tree are.
+            // The header's two controls: the folder's view is remembered,
+            // and every page showing the folder follows.
+            Some(Request::View(choice)) => {
+                let place = match &self.tabs().active_tab().view {
+                    TabView::Library(page) => library_place(page, self.current_workspace()),
+                    _ => None,
+                };
+                let Some(place) = place else {
+                    return false;
+                };
+                self.library_views.set(place, choice);
+                self.refresh_library_views();
+                true
+            }
             Some(Request::Open(Item {
                 disk: Some(item), ..
             })) => self.open_disk_item(item),

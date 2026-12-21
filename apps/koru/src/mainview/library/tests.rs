@@ -670,3 +670,171 @@ fn the_library_heading_and_the_launchers_home_place_open_home_once() {
     assert_eq!(v.tabs().len(), before + 1, "no second Home");
     assert_eq!(v.tabs().active(), home);
 }
+
+// ------------------------------------------------------------------------
+// How a folder is looked at, and what its page is fed for it.
+
+use koru_workspace_host::library_view::{LibraryChoice, LibraryPlace};
+
+/// The centre of the header's view button on the page in front, in window
+/// coordinates.
+fn view_button_in_window(v: &mut MainView) -> (f32, f32) {
+    let at = v.focused_view_rect();
+    let TabView::Library(page) = &mut v.tabs_mut().active_mut().view else {
+        panic!("the tab in front is not a folder page");
+    };
+    page.lay_out_for_test();
+    let (button, _) = page.header_controls_for_test().expect("the controls");
+    (
+        at.x + button.x + button.w / 2.0,
+        at.y + button.y + button.h / 2.0,
+    )
+}
+
+/// **A folder remembers how it is looked at, on this device, per folder**
+/// (the user, 2026-12-21: "Per folder"): the header's button turns this
+/// folder's page into a list, another folder keeps its own view, the choice
+/// is saved with the session, and a page of the folder opened later is the
+/// list again.
+#[test]
+fn a_folders_view_is_remembered_for_that_folder_and_saved_with_the_session() {
+    let (mut v, mut workspace) = container();
+    let (trips_ws, _) = a_folder("Trips");
+    let (work_ws, _) = a_folder("Work");
+    let trips = DocumentId::new();
+    let work = DocumentId::new();
+    let entries = vec![
+        listed(trips, "Trips", KIND_FOLDER, None),
+        listed(work, "Work", KIND_FOLDER, None),
+        listed(DocumentId::new(), "Packing", KIND_DOCUMENT, Some(trips)),
+    ];
+    View::set_entries(&mut v, entries.clone(), Some(trips));
+    assert!(View::show_active_document(&mut v, &trips_ws, Some(trips)));
+    let default = LibraryPlace::Folder(trips).default_choice();
+    assert_eq!(active_page(&v).view(), default, "a grid, as arranged");
+
+    let (x, y) = view_button_in_window(&mut v);
+    v.mouse_down(&mut workspace.ws, x, y, false);
+    let list = LibraryChoice {
+        layout: LibraryLayout::List,
+        sort: default.sort,
+    };
+    assert_eq!(active_page(&v).view(), list);
+
+    // Another folder is still its own.
+    View::set_entries(&mut v, entries.clone(), Some(work));
+    assert!(View::show_active_document(&mut v, &work_ws, Some(work)));
+    assert_eq!(active_page(&v).folder, Some(work));
+    assert_eq!(active_page(&v).view(), default);
+
+    // Saved with the session, under the folder...
+    let mut settings = koru_workspace_host::settings::Settings::default();
+    v.capture_session(&mut settings);
+    assert_eq!(
+        settings.library_views.get(&LibraryPlace::Folder(trips)),
+        list
+    );
+    assert_eq!(
+        settings.library_views.get(&LibraryPlace::Folder(work)),
+        default
+    );
+
+    // ...and a window that read it opens the folder as the list.
+    let (mut later, _) = container();
+    later.library_views = settings.library_views.clone();
+    View::set_entries(&mut later, entries, Some(trips));
+    assert!(View::show_active_document(
+        &mut later,
+        &trips_ws,
+        Some(trips)
+    ));
+    assert_eq!(active_page(&later).view(), list);
+}
+
+/// **A folder page is fed what its tiles and its sorts need**, from the
+/// listing and what this window already holds: how many things a folder
+/// holds, when each item last changed — a folder's being its newest
+/// descendant's — and when each was last opened here. A folder is never
+/// "opened".
+#[test]
+fn a_folder_page_is_fed_counts_times_and_what_was_opened() {
+    let (mut v, _) = container();
+    let (trips_ws, _) = a_folder("Trips");
+    let workspace = v.current_workspace().expect("the harness has a workspace");
+    let trips = DocumentId::new();
+    let japan = DocumentId::new();
+    let kyoto = DocumentId::new();
+    let (packing, plan, temples) = (DocumentId::new(), DocumentId::new(), DocumentId::new());
+    let mut gone = listed(DocumentId::new(), "Old", KIND_DOCUMENT, Some(japan));
+    gone.trashed_at = Some(1);
+    v.library_times
+        .set_for_test(workspace, &[(packing, 200), (plan, 100), (temples, 300)]);
+    v.library_opened.record(packing, 555);
+    v.library_opened.record(japan, 777);
+    View::set_entries(
+        &mut v,
+        vec![
+            listed(trips, "Trips", KIND_FOLDER, None),
+            listed(japan, "Japan", KIND_FOLDER, Some(trips)),
+            listed(kyoto, "Kyoto", KIND_FOLDER, Some(japan)),
+            listed(plan, "Plan", KIND_DOCUMENT, Some(japan)),
+            listed(temples, "Temples", KIND_DOCUMENT, Some(kyoto)),
+            gone,
+            listed(packing, "Packing", KIND_DOCUMENT, Some(trips)),
+        ],
+        Some(trips),
+    );
+    assert!(View::show_active_document(&mut v, &trips_ws, Some(trips)));
+
+    let items = active_page(&v).items();
+    let japan_tile = items.iter().find(|item| item.id == japan).unwrap();
+    assert_eq!(japan_tile.count, Some(2), "Kyoto and Plan; nothing trashed");
+    assert_eq!(
+        japan_tile.changed_ms,
+        Some(300),
+        "its newest descendant, two folders down"
+    );
+    assert_eq!(japan_tile.opened_ms, None, "a folder is a place");
+    let page = items.iter().find(|item| item.id == packing).unwrap();
+    assert_eq!(page.count, None);
+    assert_eq!(page.changed_ms, Some(200));
+    assert_eq!(page.opened_ms, Some(555));
+}
+
+/// **What is opened is remembered on this device**: a page coming to the
+/// front, a file sent to its viewer — never a folder (Q13). The folder
+/// pages are fed again, so one sorted by *Last opened* moves.
+#[test]
+fn a_page_or_a_file_opened_is_remembered_and_a_folder_is_not() {
+    let (mut v, _) = container();
+    let trips = DocumentId::new();
+    let packing = DocumentId::new();
+    let map = DocumentId::new();
+    View::set_entries(
+        &mut v,
+        vec![
+            listed(trips, "Trips", KIND_FOLDER, None),
+            listed(packing, "Packing", KIND_DOCUMENT, Some(trips)),
+            listed(map, "map.png", KIND_FILE, Some(trips)),
+        ],
+        Some(packing),
+    );
+    v.library_feed_stale = false;
+
+    v.note_opened(trips);
+    assert_eq!(v.library_opened.get(trips), None);
+    assert!(!v.library_feed_stale);
+
+    v.active_document = Some(packing);
+    v.remember();
+    assert!(v.library_opened.get(packing).is_some());
+    assert!(v.library_feed_stale);
+
+    v.ask_pane(PaneRequest::OpenFile(map));
+    assert!(v.library_opened.get(map).is_some());
+
+    let mut settings = koru_workspace_host::settings::Settings::default();
+    v.capture_session(&mut settings);
+    assert!(settings.library_opened.get(packing).is_some());
+    assert!(settings.library_opened.get(map).is_some());
+}

@@ -51,6 +51,7 @@ impl MainView {
         self.directory_removal.removed.insert(root);
         self.directory_files.recents.remove_root(root);
         self.directory_files.mentions.remove_root(root);
+        self.library_views.remove_root(root);
         // Its pills are no longer vouched for, whatever else is mentioned.
         self.refresh_entity_folders();
         self.recents_stale = true;

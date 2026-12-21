@@ -33,6 +33,11 @@ impl MainView {
         self.recents = settings.recents.clone();
         self.directory_files.recents = settings.directory_recents.clone();
         self.directory_files.mentions = settings.directory_mentions.clone();
+        self.library_views = settings.library_views.clone();
+        self.library_opened = settings.library_opened.clone();
+        // A folder page built before the session was read looks the way
+        // its folder is remembered from here on.
+        self.refresh_library_views();
         self.opened.restore_cleared(settings.recents_cleared_at_ms);
         self.recents_stale = true;
         // Set rather than slid: motion on startup is motion nobody asked for,
@@ -208,6 +213,8 @@ impl MainView {
         settings.recents = self.recents.clone();
         settings.directory_recents = self.directory_files.recents.clone();
         settings.directory_mentions = self.directory_files.mentions.clone();
+        settings.library_views = self.library_views.clone();
+        settings.library_opened = self.library_opened.clone();
         settings.recents_cleared_at_ms = self.opened.cleared_at;
         // Only this workspace's row is touched: writing the field would
         // discard every other workspace's, which is precisely the bug that made

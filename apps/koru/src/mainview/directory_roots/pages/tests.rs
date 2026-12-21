@@ -676,3 +676,42 @@ fn a_disk_folder_is_offered_to_at_remembered_once_mentioned_and_opened_from_its_
     assert!(ask(&mut view, &id.to_string()));
     assert_eq!(page(&view).disk.as_ref(), Some(&docs), "the folder's page");
 }
+
+/// **A folder on disk's page is fed when each entry last changed**, wears
+/// the color every such folder wears, and opens sorted by name with the
+/// sorts a disk has: no manual order, no last-opened, and sizes instead.
+#[test]
+fn a_disk_folders_page_is_fed_times_and_offers_a_disks_sorts() {
+    use koru_workspace_host::library_view::{LibraryLayout, LibraryPlace, LibrarySort};
+
+    let (mut view, _workspace, top) = attached();
+    view.directory_ui.listings[0].1.entries[1].modified_ms = Some(1_700_000_000_000);
+    // What is inside `docs` is known: its tile can say how many.
+    let docs = target(top.root, Path::new("docs"));
+    view.directory_ui.listings.push((
+        docs,
+        listing(vec![
+            entry("docs/a.md", DirectoryEntryKind::File, 1),
+            entry("docs/b.md", DirectoryEntryKind::File, 1),
+        ]),
+    ));
+    view.directory_action(Action::OpenFolder(top.clone()));
+
+    assert_eq!(card(&view, "README.md").changed_ms, Some(1_700_000_000_000));
+    assert_eq!(card(&view, "README.md").opened_ms, None);
+    assert_eq!(card(&view, "photo.PNG").changed_ms, None);
+    assert_eq!(card(&view, "docs").count, Some(2));
+    assert!(
+        card(&view, "docs").tint.color().is_some(),
+        "the disk's color"
+    );
+    assert_eq!(card(&view, "README.md").count, None);
+
+    let place = LibraryPlace::Disk(top);
+    assert_eq!(page(&view).view().layout, LibraryLayout::Grid);
+    assert_eq!(page(&view).view().sort, LibrarySort::Name);
+    assert_eq!(
+        place.sorts(),
+        [LibrarySort::Modified, LibrarySort::Name, LibrarySort::Size]
+    );
+}
