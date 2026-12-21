@@ -6146,6 +6146,7 @@ pub trait Editing {
                 // frame -- `koru_voice::available`'s own note asks callers to
                 // latch it, and a menu opening is exactly that moment.
                 voice: koru_voice::available(),
+                existing_block: true,
             };
             let overlay =
                 trigger::open_for_trigger(ws, &mut self.view_mut().engine, kind, node, at, allows);
@@ -6450,6 +6451,18 @@ pub trait Editing {
             // The shell drains this and asks the controller, which is what
             // makes the row and the chord one action.
             self.view_mut().wants_dictation = true;
+            return;
+        }
+        if cmd == command_menu::Command::Assign {
+            self.view_mut().overlay = Overlay::None;
+            // The typed `/assign` goes first: what the assignment quotes is
+            // the row's own words, never the command that asked. After that
+            // this is the right-click row's path, word for word.
+            if let Some(t) = trigger {
+                let node = t.node;
+                self.erase_trigger(ws, t);
+                self.request_bot_assignment(ws, node, None);
+            }
             return;
         }
         if cmd == command_menu::Command::Attachment {
@@ -8074,6 +8087,7 @@ pub trait Editing {
             task_capable: true,
             task: false,
             voice: koru_voice::available(),
+            existing_block: false,
         };
         let menu = command_menu::CommandMenu::opened(
             &mut self.view_mut().engine,
@@ -15370,6 +15384,58 @@ mod tests {
         // whole row used to be wiped when the file came back).
         assert_eq!(ws.read(id).unwrap().content.as_text(), Some("Keep this "));
         assert_eq!(editor.view.attachment_at, Some(10));
+    }
+
+    /// **`/assign` hands the paragraph to the assignment box** and takes its
+    /// own text back out: the excerpt is the row's words without the command,
+    /// no Bot is chosen yet, and nothing is written to the document.
+    #[test]
+    fn slash_assign_raises_the_assignment_with_the_paragraph_and_leaves_no_command() {
+        let (mut ws, mut e) = doc_editor(&["Check the vendor quotes "]);
+        e.view.active = true;
+        let id = e.body.focused().unwrap().id;
+        let end = "Check the vendor quotes ".len();
+        e.body.focused_mut().unwrap().place_caret(end);
+        e.reflow();
+        type_str(&mut e, &mut ws, "/assign");
+        e.key(
+            &mut ws,
+            &Key::Named(winit::keyboard::NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+        );
+        assert!(!e.view.overlay.is_open(), "the menu stayed open");
+        let (target, excerpt, bot) = e
+            .view
+            .wants_assignment
+            .take()
+            .expect("the window was never asked");
+        assert_eq!(target, id);
+        assert_eq!(excerpt.trim_end(), "Check the vendor quotes");
+        assert!(bot.is_none(), "no Bot is chosen by the command");
+        assert_eq!(
+            ws.read(id).unwrap().content.as_text(),
+            Some("Check the vendor quotes "),
+            "the typed command was left in the document"
+        );
+    }
+
+    /// **Escape out of the menu asks for nothing.**
+    #[test]
+    fn slash_assign_then_escape_raises_nothing() {
+        let (mut ws, mut e) = doc_editor(&["Check the vendor quotes "]);
+        e.view.active = true;
+        let end = "Check the vendor quotes ".len();
+        e.body.focused_mut().unwrap().place_caret(end);
+        e.reflow();
+        type_str(&mut e, &mut ws, "/assign");
+        e.key(
+            &mut ws,
+            &Key::Named(winit::keyboard::NamedKey::Escape),
+            None,
+            ModifiersState::empty(),
+        );
+        assert!(e.view.wants_assignment.is_none());
     }
 
     /// **`/dictate` asks for a dictation and takes its own text back out.**

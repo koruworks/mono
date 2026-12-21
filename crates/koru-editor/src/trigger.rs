@@ -547,6 +547,9 @@ pub fn for_command(engine: &mut TextEngine, trigger: Trigger, cmd: Command) -> O
         // `Dictate` has no sub-picker for a different reason again: it opens no
         // panel at all, ever. It is intercepted with Image and the rest.
         | Command::Dictate
+        // `Assign` hands the row to the window's assignment box, which is
+        // not an overlay of this editor's.
+        | Command::Assign
         | Command::Heading(_) => Overlay::None,
     }
 }
@@ -608,6 +611,7 @@ mod tests {
         task_capable: true,
         task: true,
         voice: true,
+        existing_block: true,
     };
     use crate::body::Body;
     use koru_core::WorkspaceId;

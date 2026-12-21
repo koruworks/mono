@@ -7677,7 +7677,10 @@ see the Bots beside the menu, or press **`Ctrl+Shift+A`** (`⌘⇧A` on macOS)
 from a paragraph, selection, document title, or selected task. On a task,
 choose **Assign to @** to open the same list.
 Pick a Bot or choose **New bot** to create one. You can also type
-`@` in a paragraph and choose a Bot. Review the quoted
+`@` in a paragraph and choose a Bot, or type `/assign` in a paragraph or
+a list item and choose **Assign to @** from the slash menu: the typed
+command is removed and the same list opens for that line. The slash menu
+does not offer it on a document's title or from a row's **+**. Review the quoted
 text and add instructions if you want to. Work starts when you
 submit the dialog. Enter adds a new line. Ctrl+Enter submits.
 
