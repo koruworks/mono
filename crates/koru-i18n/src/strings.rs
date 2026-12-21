@@ -4299,6 +4299,11 @@ pub enum Key {
     DirectorySearchContents,
     DirectorySearchNoNewWindow,
     DirectoryRecoveryFiles,
+    /// An external folder's entry: move it to the system's Recycle Bin.
+    DirectoryMoveToRecycleBin,
+    /// The question a folder asks first; `{}` is the folder's name.
+    DirectoryRecycleFolderTitle,
+    DirectoryRecycleFolderBody,
     DirectoryCopyAttachedFolder,
     DirectoryCopyFileName,
     DirectoryDiscard,
@@ -6560,7 +6565,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4860] = [
+    pub const ALL: [Key; 4863] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -9580,6 +9585,9 @@ impl Key {
         Key::DirectorySearchContents,
         Key::DirectorySearchNoNewWindow,
         Key::DirectoryRecoveryFiles,
+        Key::DirectoryMoveToRecycleBin,
+        Key::DirectoryRecycleFolderTitle,
+        Key::DirectoryRecycleFolderBody,
         Key::DirectoryCopyAttachedFolder,
         Key::DirectoryCopyFileName,
         Key::DirectoryDiscard,
@@ -26899,6 +26907,9 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::DirectorySearchContents, en: "Contents", es: "Contenido", pt_br: "Conteúdo", de: "Inhalt", fr: "Contenu", ar: "المحتوى", zh_hans: "内容", ja: "内容" },
     Row { key: Key::DirectorySearchNoNewWindow, en: "Open local results in this window", es: "Abrir los resultados locales en esta ventana", pt_br: "Abrir resultados locais nesta janela", de: "Lokale Ergebnisse in diesem Fenster öffnen", fr: "Ouvrir les résultats locaux dans cette fenêtre", ar: "فتح النتائج المحلية في هذه النافذة", zh_hans: "在此窗口中打开本地结果", ja: "ローカルの検索結果をこのウィンドウで開く" },
     Row { key: Key::DirectoryRecoveryFiles, en: "Recovery files", es: "Archivos de recuperación", pt_br: "Arquivos de recuperação", de: "Wiederherstellungsdateien", fr: "Fichiers de récupération", ar: "ملفات الاسترداد", zh_hans: "恢复文件", ja: "復旧用ファイル" },
+    Row { key: Key::DirectoryMoveToRecycleBin, en: "Move to Recycle Bin", es: "Mover a la Papelera de reciclaje", pt_br: "Mover para a Lixeira", de: "In den Papierkorb verschieben", fr: "Déplacer vers la Corbeille", ar: "نقل إلى سلة المحذوفات", zh_hans: "移到回收站", ja: "ごみ箱に移動" },
+    Row { key: Key::DirectoryRecycleFolderTitle, en: "Move {} to the Recycle Bin?", es: "¿Mover {} a la Papelera de reciclaje?", pt_br: "Mover {} para a Lixeira?", de: "{} in den Papierkorb verschieben?", fr: "Déplacer {} vers la Corbeille ?", ar: "نقل {} إلى سلة المحذوفات؟", zh_hans: "将 {} 移到回收站？", ja: "{} をごみ箱に移動しますか？" },
+    Row { key: Key::DirectoryRecycleFolderBody, en: "Everything in this folder goes with it, including files Koru does not show. It can be restored from the Recycle Bin.", es: "Todo lo que contiene esta carpeta se mueve con ella, incluidos los archivos que Koru no muestra. Se puede restaurar desde la Papelera de reciclaje.", pt_br: "Tudo o que está nesta pasta vai junto, incluindo arquivos que o Koru não mostra. Ela pode ser restaurada pela Lixeira.", de: "Alles in diesem Ordner wird mit verschoben, auch Dateien, die Koru nicht anzeigt. Der Ordner lässt sich aus dem Papierkorb wiederherstellen.", fr: "Tout le contenu de ce dossier est déplacé avec lui, y compris les fichiers que Koru n'affiche pas. Il peut être restauré depuis la Corbeille.", ar: "كل ما في هذا المجلد يُنقل معه، بما في ذلك الملفات التي لا يعرضها Koru. يمكن استعادته من سلة المحذوفات.", zh_hans: "此文件夹中的所有内容都会一并移走，包括 Koru 未显示的文件。可以从回收站还原它。", ja: "このフォルダ内のすべてが一緒に移動されます。Koru が表示していないファイルも含まれます。ごみ箱から元に戻せます。" },
     Row { key: Key::DirectoryCopyAttachedFolder, en: "Choose a file inside an attached folder", es: "Elige un archivo dentro de una carpeta añadida", pt_br: "Escolha um arquivo dentro de uma pasta adicionada", de: "Wähle eine Datei in einem hinzugefügten Ordner", fr: "Choisissez un fichier dans un dossier ajouté", ar: "اختر ملفًا داخل مجلد مضاف", zh_hans: "请选择已添加文件夹中的文件", ja: "追加済みフォルダー内のファイルを選んでください" },
     Row { key: Key::DirectoryCopyFileName, en: "Choose a file name", es: "Elige un nombre de archivo", pt_br: "Escolha um nome de arquivo", de: "Wähle einen Dateinamen", fr: "Choisissez un nom de fichier", ar: "اختر اسمًا للملف", zh_hans: "请选择文件名", ja: "ファイル名を選んでください" },
     Row { key: Key::DirectoryDiscard, en: "Discard", es: "Descartar", pt_br: "Descartar", de: "Verwerfen", fr: "Abandonner", ar: "تجاهل", zh_hans: "放弃", ja: "破棄" },

@@ -12,6 +12,12 @@ pub enum Mutation {
         entry: koru_api_client::directory_roots::RenameDirectoryEntry,
         subtree: bool,
     },
+    /// Move the entry to the system's Recycle Bin; `subtree` is whether it
+    /// is a folder, whose contents go with it.
+    Recycle {
+        entry: koru_api_client::directory_roots::RecycleDirectoryEntry,
+        subtree: bool,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MutationRequest {
@@ -24,6 +30,7 @@ pub struct MutationRequest {
 pub enum MutationResult {
     Created(koru_api_client::directory_roots::DirectoryEntryInfo),
     Renamed(koru_api_client::directory_roots::DirectoryRenameResult),
+    Recycled(koru_api_client::directory_roots::DirectoryRecycleResult),
 }
 #[derive(Clone, Debug)]
 pub struct MutationFailure {

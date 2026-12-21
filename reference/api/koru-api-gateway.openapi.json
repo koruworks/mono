@@ -17168,6 +17168,26 @@
           }
         ]
       },
+      "DirectoryRecycleResult": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DirectoryEntryKind"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DirectoryTarget"
+              }
+            ],
+            "description": "Canonical spelling of what was moved, observed from the native object."
+          }
+        },
+        "required": [
+          "target",
+          "kind"
+        ],
+        "type": "object"
+      },
       "DirectoryRenameResult": {
         "properties": {
           "entry": {
@@ -27630,6 +27650,23 @@
             "type": "object"
           }
         ]
+      },
+      "RecycleDirectoryEntry": {
+        "description": "Move one reviewed item to the operating system's Recycle Bin.",
+        "properties": {
+          "expected_identity": {
+            "description": "The native identity read when the item was chosen; an item replaced\nsince then is refused.",
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DirectoryTarget"
+          }
+        },
+        "required": [
+          "target",
+          "expected_identity"
+        ],
+        "type": "object"
       },
       "ReducedReminder": {
         "additionalProperties": false,
@@ -45936,6 +45973,55 @@
           }
         ],
         "summary": "Read bounded UTF-8 text from an included file"
+      }
+    },
+    "/v1/directory-roots/recycle-entry": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_recycle_entry",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecycleDirectoryEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryRecycleResult"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read",
+              "directory_roots.write"
+            ]
+          }
+        ],
+        "summary": "Move the reviewed native item to the operating system's Recycle Bin, never deleting it outright; requires directory read and write access"
       }
     },
     "/v1/directory-roots/refresh": {

@@ -160,6 +160,8 @@ fn line_budget_accounts_for_crlf_splice_boundaries() {
 }
 
 #[test]
+// The backwards range is one of the cases under test.
+#[allow(clippy::reversed_empty_ranges)]
 fn ranges_must_be_ordered_in_bounds_and_at_utf8_boundaries() {
     let file = FileText::decode("a😀b".as_bytes()).unwrap();
     for range in [2..2, 1..3, 5..4, 0..7] {

@@ -362,8 +362,12 @@ fn a_folder_gone_from_disk_leaves_quietly() {
         docs.clone(),
         listing(vec![entry("docs/inner", DirectoryEntryKind::Directory, 0)]),
     ));
-    view.directory_ui.listings.push((inner.clone(), listing(vec![])));
-    view.directory_ui.expanded.extend([top.clone(), docs.clone()]);
+    view.directory_ui
+        .listings
+        .push((inner.clone(), listing(vec![])));
+    view.directory_ui
+        .expanded
+        .extend([top.clone(), docs.clone()]);
     view.directory_action(Action::OpenFolder(inner.clone()));
     assert_eq!(page(&view).disk.as_ref(), Some(&inner));
     let tabs = view.tabs().len();
@@ -371,7 +375,7 @@ fn a_folder_gone_from_disk_leaves_quietly() {
     view.disk_entry_gone(&docs);
 
     assert!(view.error.is_none(), "not a failure to report");
-    assert_eq!(view.directory_ui.expanded, [top.clone()]);
+    assert_eq!(view.directory_ui.expanded, std::slice::from_ref(&top));
     assert!(
         view.directory_ui
             .listings
@@ -414,4 +418,84 @@ fn an_unreadable_folder_is_reported_once() {
     assert!(view.directory_ui.unavailable.contains(&docs));
     fail(&mut view);
     assert!(view.error.is_none(), "and not again");
+}
+
+/// **An entry of an external folder can be moved to the Recycle Bin from its
+/// menu** (the user, 2026-12-20): the last row, below a hairline, where the
+/// regular folder menu has *Move to trash*. The attached folder itself is
+/// not deleted from here — it is taken off the workspace instead.
+#[test]
+fn an_entrys_menu_ends_with_move_to_recycle_bin() {
+    use crate::mainview::context_menu::MenuAction;
+    let (mut view, _workspace, top) = attached();
+    view.directory_mutations.supported = Some(true);
+    for name in ["README.md", "docs"] {
+        view.open_directory_entry_menu(target(top.root, Path::new(name)), (1.0, 1.0));
+        let menu = view.menu.take().expect("the entry's menu");
+        assert_eq!(
+            menu.items()[menu.items().len() - 2..],
+            [MenuAction::Divider, MenuAction::DirectoryRecycle],
+            "{name}"
+        );
+    }
+    view.open_directory_entry_menu(top.clone(), (1.0, 1.0));
+    let menu = view.menu.take().expect("the attached folder's menu");
+    assert!(!menu.items().contains(&MenuAction::DirectoryRecycle));
+
+    // Without the means to change files on disk, it is not offered.
+    view.directory_mutations.supported = Some(false);
+    view.open_directory_entry_menu(target(top.root, Path::new("README.md")), (1.0, 1.0));
+    let menu = view.menu.take().expect("the entry's menu");
+    assert!(!menu.items().contains(&MenuAction::DirectoryRecycle));
+}
+
+/// **What went to the Recycle Bin is gone from everything that showed it**:
+/// its row, the rows inside it, and the page over it — which moves up to the
+/// folder that held it — exactly as when it is removed outside Koru.
+#[test]
+fn a_recycled_folder_leaves_the_tree_and_its_page_moves_up() {
+    use koru_workspace_host::directory_roots::rename::{Mutation, MutationRequest, MutationResult};
+    let (mut view, _workspace, top) = attached();
+    let docs = target(top.root, Path::new("docs"));
+    view.directory_ui
+        .listings
+        .push((docs.clone(), listing(vec![])));
+    view.directory_ui
+        .expanded
+        .extend([top.clone(), docs.clone()]);
+    view.directory_action(Action::OpenFolder(docs.clone()));
+    assert_eq!(page(&view).disk.as_ref(), Some(&docs));
+    let request = MutationRequest {
+        origin: uuid::Uuid::new_v4(),
+        request: 1,
+        workspace: view.current_workspace().unwrap(),
+        mutation: Mutation::Recycle {
+            entry: koru_api_client::directory_roots::RecycleDirectoryEntry {
+                target: docs.clone(),
+                expected_identity: "identity".into(),
+            },
+            subtree: true,
+        },
+    };
+    view.finish_entry_mutation(
+        1,
+        &request,
+        &Ok(MutationResult::Recycled(
+            koru_api_client::directory_roots::DirectoryRecycleResult {
+                target: docs.clone(),
+                kind: DirectoryEntryKind::Directory,
+            },
+        )),
+    );
+    assert_eq!(view.directory_ui.expanded, std::slice::from_ref(&top));
+    assert_eq!(page(&view).disk.as_ref(), Some(&top));
+    assert!(
+        view.explore
+            .directory_tree
+            .rows
+            .iter()
+            .all(|row| row.target != docs),
+        "its row is gone"
+    );
+    assert!(view.error.is_none());
 }

@@ -20,6 +20,12 @@ Rename the reviewed native object in its current folder without replacing anothe
 
 Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
 
+## POST `/v1/directory-roots/recycle-entry`
+
+Move the reviewed native item to the operating system's Recycle Bin, never deleting it outright; requires directory read and write access
+
+Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
 ## POST `/v1/directory-roots/search`
 
 Search included local file names and supported text without exposing them to native AI or MCP search

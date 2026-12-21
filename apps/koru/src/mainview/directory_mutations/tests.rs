@@ -262,6 +262,7 @@ fn delayed_inspect_does_not_replace_a_newer_modal() {
         workspace,
         request: 2,
         target: source.clone(),
+        action: EntryAction::Rename,
         receive,
         retry_name: None,
     });
@@ -443,4 +444,165 @@ fn new_folder_is_made_at_once_then_named_in_its_row() {
         Some(super::super::RenameTarget::External(node)) if node == external_node(&made)
     ));
     assert!(view.directory_mutations.rename_when_shown.is_none());
+}
+
+/// The menu's *Move to Recycle Bin* was chosen over `source` and its
+/// inspection has come back: the entry is there, and is a `kind`.
+fn inspected_for_recycling(
+    view: &mut MainView,
+    source: &DirectoryTarget,
+    kind: DirectoryEntryKind,
+) {
+    let workspace = view.current_workspace().unwrap();
+    let (send, receive) = mpsc::channel();
+    view.directory_mutations.next += 1;
+    view.directory_mutations.inspect = Some(Inspect {
+        workspace,
+        request: view.directory_mutations.next,
+        target: source.clone(),
+        action: EntryAction::Recycle,
+        receive,
+        retry_name: None,
+    });
+    send.send(Ok(DirectoryEntryInfo {
+        entry: DirectoryEntry {
+            relative: source.relative.clone(),
+            name: "docs".into(),
+            kind,
+            bytes: 0,
+            locally_available: true,
+        },
+        identity: "identity".into(),
+    }))
+    .unwrap();
+    assert!(view.maintain_directory_mutations());
+}
+fn recycle_sent(view: &mut MainView) -> Option<MutationRequest> {
+    match view.pane_requests.pop_back() {
+        Some(PaneRequest::MutateDirectoryEntry(request)) => Some(request),
+        Some(other) => {
+            view.pane_requests.push_back(other);
+            None
+        }
+        None => None,
+    }
+}
+fn recycled(
+    target: &DirectoryTarget,
+    kind: DirectoryEntryKind,
+) -> Result<MutationResult, MutationFailure> {
+    Ok(MutationResult::Recycled(DirectoryRecycleResult {
+        target: target.clone(),
+        kind,
+    }))
+}
+
+/// **A file goes to the Recycle Bin at once** (the user, 2026-12-20: "I
+/// should be able to delete files too"): no question, since it can be
+/// restored; the object asked for is the one that was inspected; and the tab
+/// showing it closes, while another file's stays.
+#[test]
+fn a_file_goes_to_the_recycle_bin_at_once_and_its_tab_closes() {
+    let (mut view, _) = super::super::harness::container();
+    let root = DirectoryRootId::new();
+    let source = target(root, "note.txt");
+    let shown = file(&mut view, source.clone());
+    let other = file(&mut view, target(root, "other.txt"));
+    inspected_for_recycling(&mut view, &source, DirectoryEntryKind::File);
+    assert!(!view.directory_modal_open(), "a file does not ask");
+    let request = recycle_sent(&mut view).expect("sent at once");
+    assert!(matches!(
+        &request.mutation,
+        Mutation::Recycle { entry, subtree: false }
+            if entry.target == source && entry.expected_identity == "identity"
+    ));
+    view.finish_entry_mutation(1, &request, &recycled(&source, DirectoryEntryKind::File));
+    assert!(view.file_view_mut(shown).is_none(), "its tab closes");
+    assert!(view.file_view_mut(other).is_some(), "another file's stays");
+    assert!(view.directory_mutations.draft.is_none());
+    assert!(view.directory_mutations.pending_error.is_none());
+}
+
+/// **A folder asks first**, and says what goes with it. Enter is Cancel, so
+/// a stray key deletes nothing; the other answer sends it, and the files
+/// inside it close with it.
+#[test]
+fn a_folder_asks_before_it_goes_to_the_recycle_bin() {
+    use winit::keyboard::NamedKey;
+    let (mut view, _) = super::super::harness::container();
+    let root = DirectoryRootId::new();
+    let docs = target(root, "docs");
+    let inside = file(&mut view, target(root, "docs/note.txt"));
+    let beside = file(&mut view, target(root, "docs.txt"));
+
+    inspected_for_recycling(&mut view, &docs, DirectoryEntryKind::Directory);
+    assert!(view.directory_modal_open(), "the folder's question");
+    assert!(
+        recycle_sent(&mut view).is_none(),
+        "nothing before an answer"
+    );
+    view.file_close_key(&Key::Named(NamedKey::Enter));
+    assert!(!view.directory_modal_open());
+    assert!(recycle_sent(&mut view).is_none(), "Cancel is the default");
+    assert!(view.directory_mutations.draft.is_none());
+
+    inspected_for_recycling(&mut view, &docs, DirectoryEntryKind::Directory);
+    view.file_close_key(&Key::Named(NamedKey::ArrowUp));
+    view.file_close_key(&Key::Named(NamedKey::Enter));
+    assert!(!view.directory_modal_open());
+    let request = recycle_sent(&mut view).expect("sent on yes");
+    assert!(matches!(
+        &request.mutation,
+        Mutation::Recycle { entry, subtree: true } if entry.target == docs
+    ));
+    view.finish_entry_mutation(1, &request, &recycled(&docs, DirectoryEntryKind::Directory));
+    assert!(view.file_view_mut(inside).is_none(), "a file inside closes");
+    assert!(
+        view.file_view_mut(beside).is_some(),
+        "a name that only starts the same is another entry"
+    );
+}
+
+/// **Edits a file never got are not thrown away with it**: the tab stays, as
+/// it does when its file is removed outside Koru, and what it holds can
+/// still be saved as a copy.
+#[test]
+fn a_tab_with_unsaved_edits_outlives_its_recycled_file() {
+    let (mut view, _) = super::super::harness::container();
+    let root = DirectoryRootId::new();
+    let source = target(root, "note.txt");
+    let tab = file(&mut view, source.clone());
+    view.file_view_mut(tab).unwrap().paste_text("not saved yet");
+    inspected_for_recycling(&mut view, &source, DirectoryEntryKind::File);
+    let request = recycle_sent(&mut view).expect("sent");
+    view.finish_entry_mutation(1, &request, &recycled(&source, DirectoryEntryKind::File));
+    let pane = view.file_view_mut(tab).expect("the tab is kept");
+    assert!(pane.is_dirty());
+    assert!(pane.raw_text().unwrap().contains("not saved yet"));
+}
+
+/// **A refusal says why and changes nothing**: an item that cannot be
+/// recycled is not deleted, so its tab and its row stay.
+#[test]
+fn a_refused_recycle_says_why_and_closes_nothing() {
+    let (mut view, _) = super::super::harness::container();
+    let root = DirectoryRootId::new();
+    let source = target(root, "note.txt");
+    let tab = file(&mut view, source.clone());
+    inspected_for_recycling(&mut view, &source, DirectoryEntryKind::File);
+    let request = recycle_sent(&mut view).expect("sent");
+    view.finish_entry_mutation(
+        1,
+        &request,
+        &Err(MutationFailure {
+            message: "recycle_unavailable: It was not deleted.".into(),
+            unconfirmed: false,
+        }),
+    );
+    assert!(view.file_view_mut(tab).is_some());
+    assert_eq!(
+        view.directory_mutations.pending_error.as_deref(),
+        Some("recycle_unavailable: It was not deleted.")
+    );
+    assert!(!view.directory_ui.refresh_requested.get());
 }

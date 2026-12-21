@@ -136,6 +136,22 @@ pub struct DirectoryRenameResult {
     pub entry: DirectoryEntryInfo,
 }
 
+/// Move one reviewed item to the operating system's Recycle Bin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RecycleDirectoryEntry {
+    pub target: DirectoryTarget,
+    /// The native identity read when the item was chosen; an item replaced
+    /// since then is refused.
+    pub expected_identity: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DirectoryRecycleResult {
+    /// Canonical spelling of what was moved, observed from the native object.
+    pub target: DirectoryTarget,
+    pub kind: DirectoryEntryKind,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct DirectorySearchQuery {
     pub workspace: WorkspaceId,

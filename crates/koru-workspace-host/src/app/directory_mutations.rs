@@ -80,6 +80,8 @@ fn unchanged_failure(code: &str) -> bool {
             | "not_found"
             | "unsupported_file"
             | "read_only"
+            // Refused before the item was touched: it is where it was.
+            | "recycle_unavailable"
     )
 }
 impl<H: Host> App<H> {
@@ -165,6 +167,10 @@ impl<H: Host> App<H> {
                             .directory_roots()
                             .rename_entry(&entry)
                             .map(MutationResult::Renamed),
+                        Mutation::Recycle { entry, .. } => client
+                            .directory_roots()
+                            .recycle_entry(&entry)
+                            .map(MutationResult::Recycled),
                     }
                     .map_err(|error| MutationFailure {
                         unconfirmed: match &error {
@@ -219,6 +225,21 @@ impl<H: Host> App<H> {
             self.runtime
                 .settings
                 .remap_directory_entry(&renamed.source, &destination, *subtree);
+        }
+        // What went to the Recycle Bin is no longer a recent file. An answer
+        // that could not be confirmed forgets it too: it may well be gone.
+        if let Mutation::Recycle { entry, subtree } = &request.mutation {
+            match &result {
+                Ok(MutationResult::Recycled(recycled)) => self
+                    .runtime
+                    .settings
+                    .forget_directory_entry(&recycled.target, *subtree),
+                Err(failure) if failure.unconfirmed => self
+                    .runtime
+                    .settings
+                    .forget_directory_entry(&entry.target, *subtree),
+                _ => {}
+            }
         }
         for pane in self.panes.values_mut() {
             pane.view

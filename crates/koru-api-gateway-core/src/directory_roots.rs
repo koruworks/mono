@@ -84,6 +84,18 @@ pub trait DirectoryFs: Send + Sync {
             "Native item rename is unavailable on this host",
         ))
     }
+    /// Move the reviewed item to the operating system's Recycle Bin. Never a
+    /// permanent deletion: an item that cannot be recycled is refused.
+    fn recycle_entry(
+        &self,
+        _root: &DirectoryRoot,
+        _request: &RecycleDirectoryEntry,
+    ) -> DirectoryResult<DirectoryRecycleResult> {
+        Err(DirectoryError::new(
+            "capability_unavailable",
+            "Moving items to the Recycle Bin is unavailable on this host",
+        ))
+    }
     /// Background indexing uses its own byte budget, with no editor layout or
     /// line limit. None means name-only indexing (binary/unsupported/too large).
     fn read_index_text(
@@ -192,6 +204,10 @@ pub(crate) fn router() -> Router<Arc<GatewayState>> {
         )
         .route("/v1/directory-roots/create-entry", post(mutations::create))
         .route("/v1/directory-roots/rename-entry", post(mutations::rename))
+        .route(
+            "/v1/directory-roots/recycle-entry",
+            post(mutations::recycle),
+        )
 }
 
 fn gate(
@@ -228,7 +244,7 @@ fn failed(error: DirectoryError) -> Response {
         "not_found" => StatusCode::NOT_FOUND,
         "changed_on_disk" | "directory_root_unavailable" | "already_exists" => StatusCode::CONFLICT,
         "read_only" => StatusCode::FORBIDDEN,
-        "invalid_request" | "unsupported_file" => StatusCode::BAD_REQUEST,
+        "invalid_request" | "unsupported_file" | "recycle_unavailable" => StatusCode::BAD_REQUEST,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     };
     (

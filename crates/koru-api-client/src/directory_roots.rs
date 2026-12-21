@@ -45,6 +45,18 @@ impl DirectoryRootsClient<'_> {
             RetryPolicy::AuthenticationOnly,
         )
     }
+    /// Move the reviewed item to the operating system's Recycle Bin. Never
+    /// repeated on its own: a second call could move a different item.
+    pub fn recycle_entry(
+        &self,
+        request: &RecycleDirectoryEntry,
+    ) -> Result<DirectoryRecycleResult, PublicError> {
+        self.client.store().post_public_json(
+            "/v1/directory-roots/recycle-entry",
+            request,
+            RetryPolicy::AuthenticationOnly,
+        )
+    }
     pub fn search(&self, query: &DirectorySearchQuery) -> Result<DirectorySearchPage, PublicError> {
         self.client
             .store()

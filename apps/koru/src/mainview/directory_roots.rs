@@ -1352,6 +1352,9 @@ impl MainView {
             MenuAction::DirectoryRename => {
                 self.start_directory_entry_prompt(target, EntryAction::Rename)
             }
+            MenuAction::DirectoryRecycle => {
+                self.start_directory_entry_prompt(target, EntryAction::Recycle)
+            }
             MenuAction::DirectoryRemove => {
                 let Some(workspace) = self.current_workspace() else {
                     return false;

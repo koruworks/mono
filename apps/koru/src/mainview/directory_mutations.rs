@@ -17,6 +17,9 @@ pub(super) enum EntryAction {
     NewFile,
     NewFolder,
     Rename,
+    /// To the system's Recycle Bin. No name is asked for: the entry is
+    /// inspected, a folder asks its one question, and it goes.
+    Recycle,
 }
 struct Draft {
     workspace: WorkspaceId,
@@ -36,6 +39,8 @@ struct Inspect {
     workspace: WorkspaceId,
     request: u64,
     target: DirectoryTarget,
+    /// What the inspection is for: a rename, or the Recycle Bin.
+    action: EntryAction,
     receive: Receiver<Result<DirectoryEntryInfo, String>>,
     retry_name: Option<String>,
 }
@@ -160,7 +165,9 @@ impl MainView {
             .checked_add(1)
             .expect("directory prompt IDs exhausted");
         let request = self.directory_mutations.next;
-        if matches!(action, EntryAction::Rename) {
+        // Both act on the object that is there now, so both read its identity
+        // first: an entry replaced since the menu opened is refused.
+        if matches!(action, EntryAction::Rename | EntryAction::Recycle) {
             let (send, receive) = mpsc::channel();
             let path = target.clone();
             if !cfg!(test) {
@@ -180,6 +187,7 @@ impl MainView {
                 workspace,
                 request,
                 target,
+                action,
                 receive,
                 retry_name,
             });
@@ -254,6 +262,7 @@ impl MainView {
             EntryAction::NewFile => new_document::Purpose::DirectoryFile,
             EntryAction::NewFolder => new_document::Purpose::DirectoryFolder,
             EntryAction::Rename => new_document::Purpose::DirectoryRename,
+            EntryAction::Recycle => return,
         };
         self.new_document = Some(new_document::NewDocument::directory(
             &mut self.engine,
@@ -291,6 +300,8 @@ impl MainView {
                 },
                 subtree: draft.subtree,
             },
+            // Nothing is named on the way to the Recycle Bin.
+            EntryAction::Recycle => return,
             EntryAction::NewFile | EntryAction::NewFolder => {
                 Mutation::Create(CreateDirectoryEntry {
                     target,
@@ -314,6 +325,89 @@ impl MainView {
         }
         self.new_document = None;
         self.ask_pane(PaneRequest::MutateDirectoryEntry(request));
+    }
+    /// **Send the inspected entry to the Recycle Bin**: the one the menu was
+    /// opened over, by the identity read when it was chosen.
+    pub(super) fn submit_directory_recycle(&mut self) {
+        let Some(draft) = &self.directory_mutations.draft else {
+            return;
+        };
+        if draft.action != EntryAction::Recycle {
+            return;
+        }
+        let Some(identity) = draft.identity.clone() else {
+            return;
+        };
+        if self.current_workspace() != Some(draft.workspace) {
+            self.directory_mutations.draft = None;
+            return;
+        }
+        let request = MutationRequest {
+            origin: *self
+                .directory_mutations
+                .origin
+                .get_or_insert_with(uuid::Uuid::new_v4),
+            request: draft.request,
+            workspace: draft.workspace,
+            mutation: Mutation::Recycle {
+                entry: RecycleDirectoryEntry {
+                    target: draft.target.clone(),
+                    expected_identity: identity,
+                },
+                subtree: draft.subtree,
+            },
+        };
+        self.ask_pane(PaneRequest::MutateDirectoryEntry(request));
+    }
+    /// The folder's question was answered no, or put away: nothing happens.
+    pub(super) fn cancel_directory_recycle(&mut self) {
+        if self
+            .directory_mutations
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.action == EntryAction::Recycle)
+        {
+            self.directory_mutations.draft = None;
+        }
+    }
+    /// **A file that went to the Recycle Bin closes its tab**, and so does
+    /// each file inside a folder that went. A tab holding edits its file never
+    /// got stays open: it has the only copy of them, and it says its file is
+    /// gone the way it does when one is removed outside Koru.
+    fn close_recycled_tabs(&mut self, source: &DirectoryTarget, subtree: bool) {
+        let mut closed = Vec::new();
+        for (_, group) in self.panes.iter_groups_mut() {
+            let mut close = Vec::new();
+            for (index, tab) in group.tabs_mut().iter_mut().enumerate() {
+                let id = tab.id;
+                let Some(file) = tab.notepad_view_mut() else {
+                    continue;
+                };
+                if remap(file.target(), source, source, subtree).is_none() {
+                    continue;
+                }
+                if file.requires_close_guard() {
+                    file.request_check();
+                } else {
+                    close.push(index);
+                    closed.push(id);
+                }
+            }
+            let changed = !close.is_empty();
+            for index in close.into_iter().rev() {
+                group.take_tab(index);
+            }
+            if group.is_empty() {
+                *group = panes::TabGroup::new(tab::Tab::welcome());
+            }
+            if changed {
+                group.slides.clear();
+            }
+        }
+        for id in closed {
+            self.forget_file_tab(id);
+        }
+        self.ensure_tab_visible(self.tabs().active());
     }
     pub(super) fn maintain_directory_mutations(&mut self) -> bool {
         let mut changed = false;
@@ -376,6 +470,7 @@ impl MainView {
                     match result {
                         Ok(info) => {
                             let seed = info.entry.name.clone();
+                            let folder = info.entry.kind == DirectoryEntryKind::Directory;
                             self.directory_mutations.draft = Some(Draft {
                                 workspace: pending.workspace,
                                 request: pending.request,
@@ -383,17 +478,26 @@ impl MainView {
                                     root: pending.target.root,
                                     relative: info.entry.relative,
                                 },
-                                action: EntryAction::Rename,
+                                action: pending.action,
                                 identity: Some(info.identity),
-                                subtree: info.entry.kind == DirectoryEntryKind::Directory,
+                                subtree: folder,
                                 original_name: seed.clone(),
                                 submitted_name: None,
                                 failed: false,
                                 then_rename: false,
                             });
-                            self.show_directory_name_prompt(
-                                pending.retry_name.as_deref().unwrap_or(&seed),
-                            );
+                            match pending.action {
+                                // A folder asks first: all it holds goes with
+                                // it. A file goes at once; either comes back
+                                // from the Recycle Bin.
+                                EntryAction::Recycle if folder => {
+                                    self.confirm_directory_recycle(&seed)
+                                }
+                                EntryAction::Recycle => self.submit_directory_recycle(),
+                                _ => self.show_directory_name_prompt(
+                                    pending.retry_name.as_deref().unwrap_or(&seed),
+                                ),
+                            }
                         }
                         Err(message) => {
                             self.report_error(koru_workspace_host::ErrorReport::new(
@@ -528,6 +632,29 @@ impl MainView {
                 self.directory_entry_changed(&entry.target, None, false);
             }
         }
+        match (&request.mutation, result) {
+            (Mutation::Recycle { .. }, Ok(MutationResult::Recycled(recycled))) => {
+                let subtree = recycled.kind == DirectoryEntryKind::Directory;
+                self.directory_files
+                    .recents
+                    .forget_entry(&recycled.target, subtree);
+                self.recents_stale = true;
+                self.close_recycled_tabs(&recycled.target, subtree);
+                // Its row, the rows inside it and any page over it: gone as
+                // they are when it is removed outside Koru.
+                self.disk_entry_gone(&recycled.target);
+                self.refresh_directory_tree();
+            }
+            // It may be gone all the same: what is there is read again.
+            (Mutation::Recycle { entry, subtree }, Err(failure)) if failure.unconfirmed => {
+                self.directory_files
+                    .recents
+                    .forget_entry(&entry.target, *subtree);
+                self.recents_stale = true;
+                self.directory_ui.refresh_requested.set(true);
+            }
+            _ => {}
+        }
         if self.directory_mutations.origin == Some(request.origin)
             && self
                 .directory_mutations
@@ -566,7 +693,7 @@ impl MainView {
                                     self.start_directory_entry_prompt(made, EntryAction::Rename);
                                 }
                             }
-                            MutationResult::Renamed(_) => {}
+                            MutationResult::Renamed(_) | MutationResult::Recycled(_) => {}
                         }
                     }
                 }

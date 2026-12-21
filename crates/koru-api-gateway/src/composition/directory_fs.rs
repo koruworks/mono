@@ -472,6 +472,14 @@ impl DirectoryFs for NativeDirectoryFs {
         mutations::rename(root, request)
     }
 
+    fn recycle_entry(
+        &self,
+        root: &DirectoryRoot,
+        request: &RecycleDirectoryEntry,
+    ) -> DirectoryResult<DirectoryRecycleResult> {
+        mutations::recycle(root, request)
+    }
+
     fn read_index_text(
         &self,
         root: &DirectoryRoot,

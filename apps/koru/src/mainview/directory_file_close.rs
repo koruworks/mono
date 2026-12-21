@@ -12,9 +12,18 @@ use state::{Guard, Next, Snapshot};
 
 #[derive(Clone, PartialEq, Eq)]
 enum Intent {
-    Tabs { ids: Vec<u64>, requested: bool },
+    Tabs {
+        ids: Vec<u64>,
+        requested: bool,
+    },
     Window,
-    Reload { tab: u64, revision: u64 },
+    Reload {
+        tab: u64,
+        revision: u64,
+    },
+    /// A folder is about to go to the Recycle Bin: the one question it asks,
+    /// in the dialog the other questions about files on disk use.
+    Recycle,
     Replacement(RuntimeTransition),
 }
 
@@ -223,11 +232,34 @@ impl MainView {
         self.focus_file_tab(tab);
     }
 
+    /// **A folder asks before it goes to the Recycle Bin** (directory
+    /// workspaces EXPERIENCE §4): everything in it goes too, including what
+    /// Koru does not show. A file does not ask. Cancel is the answer Enter
+    /// gives.
+    pub(super) fn confirm_directory_recycle(&mut self, name: &str) {
+        let choice = koru_ui::Choice::new(
+            koru_i18n::fill(label(koru_i18n::Key::DirectoryRecycleFolderTitle), &[name]),
+            label(koru_i18n::Key::DirectoryRecycleFolderBody),
+        )
+        .answer(label(koru_i18n::Key::DirectoryMoveToRecycleBin))
+        .answer(label(koru_i18n::Key::DirectoryCancel))
+        .defaulting_to(1);
+        self.directory_file_close.next_instance += 1;
+        self.directory_file_close.flow = Some(Flow {
+            instance: self.directory_file_close.next_instance,
+            intent: Intent::Recycle,
+            guard: Guard::new(Vec::new()),
+            choice: Some(choice),
+            shown: None,
+            geometry: None,
+        });
+    }
+
     pub(super) fn maintain_directory_file_close(&mut self) -> bool {
         let Some(mut flow) = self.directory_file_close.flow.take() else {
             return false;
         };
-        if matches!(flow.intent, Intent::Reload { .. }) {
+        if matches!(flow.intent, Intent::Reload { .. } | Intent::Recycle) {
             self.directory_file_close.flow = Some(flow);
             return false;
         }
@@ -318,7 +350,7 @@ impl MainView {
                 }
                 self.directory_file_close.replaying = false;
             }
-            Intent::Reload { .. } => {}
+            Intent::Reload { .. } | Intent::Recycle => {}
         }
     }
 
@@ -329,6 +361,14 @@ impl MainView {
         };
         if outcome == ChoiceOutcome::Keep {
             self.directory_file_close.flow = Some(flow);
+            return;
+        }
+        if flow.intent == Intent::Recycle {
+            if outcome == ChoiceOutcome::Chosen(0) {
+                self.submit_directory_recycle();
+            } else {
+                self.cancel_directory_recycle();
+            }
             return;
         }
         if let Intent::Reload { tab, revision } = flow.intent {

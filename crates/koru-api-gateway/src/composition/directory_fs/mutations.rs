@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Collision-refusing creation and handle-bound rename. Deliberately separate
-//! from recycling: Shell's pathname-based deletion does not preserve the held
-//! source-object identity (see directory-workspaces VERIFICATION, I4).
+//! Collision-refusing creation and handle-bound rename. Recycling is kept
+//! apart in [`recycle`]: Shell's pathname-based deletion does not preserve the
+//! held source-object identity (see directory-workspaces VERIFICATION, I4),
+//! and that file says what is done about it.
 //!
 //! All native calls run on the existing blocking worker. A rename keeps every
 //! validated ancestor and a DELETE-capable source handle alive through the
@@ -10,9 +11,12 @@
 
 use super::*;
 
+#[path = "mutations/recycle.rs"]
+mod recycle;
 #[cfg(test)]
 #[path = "mutations/tests.rs"]
 mod tests;
+pub(super) use recycle::recycle;
 
 fn beneath(root: &Path, item: &Path, allow_root: bool) -> DirectoryResult<DirectoryPath> {
     let relative = item.strip_prefix(root).map_err(|_| changed())?;

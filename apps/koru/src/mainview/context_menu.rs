@@ -286,6 +286,10 @@ pub enum MenuAction {
     DirectoryNewFile,
     DirectoryNewFolder,
     DirectoryRename,
+    /// Move the entry to the system's Recycle Bin, from where it can be
+    /// restored (the user, 2026-12-20: "I should be able to delete files
+    /// too"). Never offered for the attached folder itself.
+    DirectoryRecycle,
     DirectoryReveal,
     DirectoryRemoveHint,
     DirectoryRemove,
@@ -1250,6 +1254,10 @@ impl MenuAction {
             MenuAction::DirectoryRename => {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryRenameEntry)
             }
+            MenuAction::DirectoryRecycle => koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::DirectoryMoveToRecycleBin,
+            ),
             MenuAction::DirectoryReveal => super::directory_roots::reveal_label(),
             MenuAction::DirectoryRemoveHint => {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryRemoveHint)
@@ -1841,6 +1849,7 @@ impl MenuAction {
             MenuAction::LibraryAddExternalFolder => Some(koru_draw::icons::FOLDER),
             MenuAction::DirectoryReveal => Some(koru_draw::icons::FOLDER),
             MenuAction::DirectoryRemove => Some(koru_draw::icons::LINK_SIMPLE_BREAK),
+            MenuAction::DirectoryRecycle => Some(koru_draw::icons::TRASH),
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
             MenuAction::BotSettings => Some(koru_draw::icons::GEAR),
@@ -2833,8 +2842,9 @@ pub fn session_items() -> Vec<MenuAction> {
 
 /// **An external folder's menu, or an entry's inside one**, in the regular
 /// folder menu's order: where it is, its name, what can be made in it, then
-/// — below a hairline, an attached folder only — taking it off the workspace
-/// with the line that says its files stay.
+/// — below a hairline — what takes it away: an entry goes to the Recycle Bin,
+/// an attached folder comes off the workspace, with the line that says its
+/// files stay.
 ///
 /// `mutations` is whether this connection can create and rename on disk:
 /// `Some(false)` says so in a line of its own, `None` (not yet known) offers
@@ -2856,6 +2866,12 @@ pub fn directory_entry_items(
         }
         if directory {
             items.extend([MenuAction::DirectoryNewFile, MenuAction::DirectoryNewFolder]);
+        }
+        // Below a hairline, where the regular folder menu has *Move to
+        // trash*. The attached folder itself is never deleted from here: it
+        // is taken off the workspace, which leaves its files.
+        if !root {
+            items.extend([MenuAction::Divider, MenuAction::DirectoryRecycle]);
         }
     } else if mutations == Some(false) {
         items.push(MenuAction::DirectoryMutationUnavailable);

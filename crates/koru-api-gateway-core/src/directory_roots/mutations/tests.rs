@@ -79,6 +79,7 @@ fn creation_and_rename_require_both_grants_in_discovery() {
     for path in [
         "/v1/directory-roots/create-entry",
         "/v1/directory-roots/rename-entry",
+        "/v1/directory-roots/recycle-entry",
     ] {
         assert_eq!(
             document["paths"][path]["post"]["security"],

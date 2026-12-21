@@ -37,6 +37,14 @@ pub(crate) const ROUTES: &[Route] = &[
         scope: WRITE_SCOPE,
     },
     Route {
+        id: "directory_roots_recycle_entry",
+        method: "POST",
+        path: "/v1/directory-roots/recycle-entry",
+        client: "directory_roots().recycle_entry",
+        summary: "Move the reviewed native item to the operating system's Recycle Bin, never deleting it outright; requires directory read and write access",
+        scope: WRITE_SCOPE,
+    },
+    Route {
         id: "directory_roots_search",
         method: "POST",
         path: "/v1/directory-roots/search",
@@ -158,6 +166,10 @@ pub(crate) fn extend_openapi(document: &mut serde_json::Value) {
                 Some(schemas.subschema_for::<RenameDirectoryEntry>()),
                 schemas.subschema_for::<DirectoryRenameResult>(),
             ),
+            "directory_roots_recycle_entry" => (
+                Some(schemas.subschema_for::<RecycleDirectoryEntry>()),
+                schemas.subschema_for::<DirectoryRecycleResult>(),
+            ),
             "directory_roots_search" => (
                 Some(schemas.subschema_for::<DirectorySearchQuery>()),
                 schemas.subschema_for::<DirectorySearchPage>(),
@@ -224,6 +236,7 @@ pub(crate) fn extend_openapi(document: &mut serde_json::Value) {
                 | "directory_roots_refresh"
                 | "directory_roots_create_entry"
                 | "directory_roots_rename_entry"
+                | "directory_roots_recycle_entry"
         ) {
             operation["security"] = serde_json::json!([{"bearerAuth": [READ_SCOPE, WRITE_SCOPE]}]);
         }

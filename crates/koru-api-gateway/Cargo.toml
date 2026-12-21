@@ -54,6 +54,17 @@ tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+# **The Shell's Recycle Bin is COM**, which `windows-sys` does not bind: moving
+# an external folder's item there (`directory_fs/mutations/recycle.rs`) goes
+# through `IFileOperation` and a progress sink of this crate's own. Both are
+# already in the tree at this version (`koru-workspace-host`); `windows-core`
+# is named because `#[implement]` expands to `windows_core::` paths.
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+] }
+windows-core = "0.62.2"
 
 [dev-dependencies]
 koru-sqlite = { path = "../koru-sqlite" }
