@@ -76,6 +76,12 @@ struct Composition {
 pub struct BlockTextArea {
     blocks: Blocks,
     style: TextStyle,
+    /// The font stack and raw weight the text is set in, when it is not the
+    /// app's own. See [`set_face`](Self::set_face).
+    face: Option<(&'static str, f32)>,
+    /// Where the text runs inside the rect it is drawn in. See
+    /// [`set_text_column`](Self::set_text_column).
+    column: Option<(f32, f32)>,
     anchor: usize,
     focus: usize,
     affinity: Affinity,
@@ -100,6 +106,8 @@ impl BlockTextArea {
         Self {
             blocks: Blocks::new("", style.metrics.line_height),
             style,
+            face: None,
+            column: None,
             anchor: 0,
             focus: 0,
             affinity: Affinity::Downstream,
@@ -156,6 +164,42 @@ impl BlockTextArea {
     pub fn set_style(&mut self, style: TextStyle) {
         self.style = style;
         self.blocks.restyle(style.metrics.line_height);
+    }
+
+    /// **Set the text in a font of the host's choosing** — a stack and a raw
+    /// weight — rather than the app's own; `None` goes back to it. For an
+    /// editor that shows what a document would: the host passes the
+    /// document's font, and this component asks no setting for it. Nothing
+    /// is laid out again unless the answer changed.
+    pub fn set_face(&mut self, face: Option<(&'static str, f32)>) {
+        if self.face != face {
+            self.face = face;
+            self.blocks.invalidate();
+        }
+    }
+
+    /// **Keep the text in a column of the rect** it is drawn in: `start` in
+    /// from the rect's left edge and `width` wide. The rect stays what
+    /// scrolls, clips and carries the scrollbar, so a page-width column of
+    /// text can sit in a pane with the bar at the pane's edge. `None` fills
+    /// the rect, as before.
+    pub fn set_text_column(&mut self, column: Option<(f32, f32)>) {
+        let column = column.map(|(start, width)| (start.max(0.0), width.max(1.0)));
+        if self.column != column {
+            self.column = column;
+            self.blocks.invalidate();
+            self.width = None;
+        }
+    }
+
+    /// The width the text was last wrapped at; `None` before it is drawn.
+    pub fn wrap_width(&self) -> Option<f32> {
+        self.width
+    }
+
+    /// The text's left edge in from the rect's, and how wide it runs.
+    fn column_in(&self, rect: koru_draw::geometry::Rect) -> (f32, f32) {
+        self.column.unwrap_or((PAD, (rect.w - PAD * 2.0).max(1.0)))
     }
 
     /// The separator Enter inserts. Existing ones are kept as they are.
@@ -247,7 +291,7 @@ impl BlockTextArea {
 
     fn lay(&mut self, engine: &mut TextEngine, i: usize) -> f32 {
         let width = self.width.unwrap_or(UNDRAWN_WIDTH);
-        self.blocks.lay_out(i, engine, self.style, width)
+        self.blocks.lay_out(i, engine, self.style, self.face, width)
     }
 
     fn layout(&self, i: usize) -> &Layout<Brush> {
@@ -759,7 +803,10 @@ impl BlockTextArea {
 
     /// The text-local point under a window point in `rect`.
     fn local(&self, rect: koru_draw::geometry::Rect, x: f32, y: f32) -> (f32, f32) {
-        (x - rect.x - PAD, y - rect.y - PAD + self.scroll_y)
+        (
+            x - rect.x - self.column_in(rect).0,
+            y - rect.y - PAD + self.scroll_y,
+        )
     }
 
     /// The caret position under a text-local point.
@@ -1160,11 +1207,14 @@ impl BlockTextArea {
 
     /// Where the text's own coordinates start in `rect`, scroll included.
     pub fn layout_origin(&self, rect: koru_draw::geometry::Rect) -> (f32, f32) {
-        (rect.x + PAD, rect.y + PAD - self.scroll_y)
+        (
+            rect.x + self.column_in(rect).0,
+            rect.y + PAD - self.scroll_y,
+        )
     }
 
     fn ensure_width(&mut self, rect: koru_draw::geometry::Rect) {
-        let width = (rect.w - PAD * 2.0).max(1.0);
+        let width = self.column_in(rect).1;
         if self.width != Some(width) {
             self.width = Some(width);
             self.blocks.invalidate();
@@ -1330,7 +1380,7 @@ impl BlockTextArea {
             && self.composition.is_none()
             && let Some(placeholder) = placeholder
         {
-            let width = (rect.w - PAD * 2.0).max(1.0);
+            let width = self.column_in(rect).1;
             let ghost = engine.simple_layout_wrapped(placeholder, self.style, width);
             koru_draw::scene::draw_layout(scene, root, &ghost, x, y, Some(theme::p().placeholder));
         }

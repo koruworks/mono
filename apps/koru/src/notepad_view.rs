@@ -133,6 +133,8 @@ pub struct NotepadView {
     focused: bool,
     layout_revision: u64,
     painted_revision: Option<u64>,
+    /// The font and size the plain text was last set in ([`plain_look`]).
+    plain_look: Option<PlainLook>,
     text_access: std::cell::RefCell<text_access::TextAccess>,
     /// A Markdown file shown as a page; `None` shows the text.
     formatted: Option<formatted::Formatted>,
@@ -236,6 +238,7 @@ impl NotepadView {
             focused: true,
             layout_revision: 0,
             painted_revision: None,
+            plain_look: None,
             text_access: std::cell::RefCell::default(),
             formatted,
             preview: None,
@@ -371,11 +374,41 @@ impl NotepadView {
     /// ends where the content does rather than at the pane's far edge;
     /// over the text otherwise.
     fn chrome_column(&self) -> (f32, f32) {
-        if self.formatted.is_some() {
-            crate::result_document::ResultDocument::text_column(self.viewport.w)
+        if self.formatted.is_some() || self.buffer.is_some() {
+            self.text_column()
         } else {
             (12.0, (self.viewport.w - 24.0).max(1.0))
         }
+    }
+
+    /// **The column a file's text is read in**: the one its formatted page
+    /// uses, so the same file shown as plain text starts and ends where the
+    /// page does (the user, 2026-12-20: plain text "should still follow the
+    /// content page width").
+    fn text_column(&self) -> (f32, f32) {
+        crate::result_document::ResultDocument::text_column(self.viewport.w)
+    }
+
+    /// Set the plain text as the page sets prose, and in the page's column,
+    /// if either has changed since it was last drawn — a font or a text size
+    /// chosen in Settings, or a pane made wider.
+    fn fit_plain_text(&mut self) {
+        let rect = self.text_rect();
+        let (x, width) = self.text_column();
+        let look = plain_look();
+        let Some(buffer) = &mut self.buffer else {
+            return;
+        };
+        if self.plain_look != Some(look) {
+            buffer.editor.set_style(look.0);
+            buffer.editor.set_face(Some(look.1));
+            self.plain_look = Some(look);
+            self.layout_revision = self.layout_revision.wrapping_add(1);
+        }
+        let start = (x - rect.x).max(0.0);
+        buffer
+            .editor
+            .set_text_column(Some((start, width.min(rect.w - start))));
     }
 
     /// Whether the menu's `action` row can run now.
@@ -841,7 +874,10 @@ impl NotepadView {
             b.saved.reloaded(source.text(), fingerprint);
             b.source = source;
         } else {
-            let mut editor = BlockTextArea::new(&mut self.engine, theme::role::body());
+            let (style, face) = plain_look();
+            let mut editor = BlockTextArea::new(&mut self.engine, style);
+            editor.set_face(Some(face));
+            self.plain_look = Some((style, face));
             editor.set_text(&mut self.engine, source.text());
             configure(&mut editor, &source);
             editor.select_byte_range(&mut self.engine, 0, 0);
@@ -1032,6 +1068,25 @@ impl NotepadView {
     }
 }
 
+/// A font stack and raw weight, with the size and leading it is set at.
+type PlainLook = (theme::TextStyle, (&'static str, f32));
+
+/// **How a file's plain text is set: as a page sets prose.** The document
+/// body font, at the document text size and its leading — the person's own
+/// settings — so the plain view of a file and its formatted one differ only
+/// in what they show (the user, 2026-12-20: plain text "should still follow
+/// the content page width, font size and font family").
+fn plain_look() -> PlainLook {
+    let metrics = theme::DocMetrics::at(theme::doc_scale());
+    (
+        theme::TextStyle::new(
+            theme::TextMetrics::new(metrics.glyph, metrics.line),
+            theme::FontWeight::Regular,
+        ),
+        (theme::body_stack(), theme::body_font().weight()),
+    )
+}
+
 fn configure(editor: &mut BlockTextArea, source: &FileText) {
     editor.set_newline(source.preferred_newline());
     let source = source.clone();
@@ -1149,7 +1204,7 @@ impl View for NotepadView {
             return;
         }
         let dy = match delta {
-            MouseScrollDelta::LineDelta(_, y) => y * theme::role::body().metrics.line_height * 3.0,
+            MouseScrollDelta::LineDelta(_, y) => y * plain_look().0.metrics.line_height * 3.0,
             MouseScrollDelta::PixelDelta(p) => p.y as f32,
         };
         if let Some(b) = &mut self.buffer {
@@ -1208,7 +1263,10 @@ impl View for NotepadView {
             page.invalidate();
         }
         if let Some(buffer) = &mut self.buffer {
-            buffer.editor.set_style(theme::role::body());
+            let (style, face) = plain_look();
+            buffer.editor.set_style(style);
+            buffer.editor.set_face(Some(face));
+            self.plain_look = Some((style, face));
         }
     }
     fn draw(
@@ -1253,6 +1311,7 @@ impl View for NotepadView {
             self.draw_page(canvas, images, root, caret_on, pointer);
             return;
         }
+        self.fit_plain_text();
         let rect = self.text_rect();
         if let Some(b) = &mut self.buffer {
             b.editor

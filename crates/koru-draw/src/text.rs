@@ -988,6 +988,31 @@ impl TextEngine {
         )
     }
 
+    /// Wrapped text in an explicit font stack at a **raw** wght position: a
+    /// document's body weight is its family's own, and no chrome role's (see
+    /// [`simple_layout_at_weight`](Self::simple_layout_at_weight)). What a
+    /// plain editor needs to set a file's text the way a page sets prose.
+    pub fn wrapped_layout_at_weight(
+        &mut self,
+        text: &str,
+        metrics: theme::TextMetrics,
+        stack: &str,
+        weight: f32,
+        max_w: f32,
+    ) -> Layout<Brush> {
+        self.shaped(
+            text,
+            stack,
+            Setting {
+                size: metrics.size,
+                line_height: LineHeight::Absolute(metrics.line_height),
+                weight,
+                wrap: Some((max_w, OverflowWrap::Anywhere)),
+                brush: theme::p().text,
+            },
+        )
+    }
+
     /// Like [`simple_layout_wrapped`](Self::simple_layout_wrapped) with
     /// per-range ink and strikethrough on top — what a surface needs to mark
     /// words inside a wrapped paragraph (a diff's insertions and deletions, a

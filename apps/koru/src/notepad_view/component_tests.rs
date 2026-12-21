@@ -553,3 +553,45 @@ fn a_search_hit_lands_on_its_words_once_the_text_is_read() {
     assert!(view.apply_read(ticket, file(b"nothing here", "f")));
     assert_eq!(view.buffer.as_ref().unwrap().editor.selection_range(), 0..0);
 }
+
+/// **Plain text is read where the page is, and set as the page is** (the
+/// user, 2026-12-20: *Open as plain text* "should still follow the content
+/// page width, font size and font family"). The text starts at the page
+/// column's left edge and wraps inside it, at the document text size, in the
+/// document body font — and the status line above it starts there too.
+#[test]
+fn plain_text_is_set_in_the_page_column_at_the_document_size() {
+    let mut view = loaded();
+    type_text(&mut view, &"a long line of plain text ".repeat(40));
+    let workspace =
+        Workspace::new(WorkspaceDoc::create(koru_core::WorkspaceId::new(), "test").unwrap());
+    let images = ImageCache::new();
+    let mut draw = |view: &mut NotepadView, width: f32| {
+        View::set_viewport(view, width, 600.0);
+        View::draw(
+            view,
+            &mut Scene::new(),
+            &workspace,
+            &images,
+            Affine::IDENTITY,
+            true,
+            (0.0, 0.0),
+        );
+    };
+    for width in [1600.0, 900.0] {
+        draw(&mut view, width);
+        let (x, column) = crate::result_document::ResultDocument::text_column(width);
+        assert!(x > 12.0, "a wide pane leaves the page its margins");
+        let rect = view.text_rect();
+        let editor = &view.buffer.as_ref().unwrap().editor;
+        assert_eq!(editor.layout_origin(rect).0, x, "at {width}");
+        assert_eq!(editor.wrap_width(), Some(column), "wrapped at {width}");
+        assert_eq!(view.chrome_column().0, x, "the status line starts there");
+    }
+
+    // The document's own size and font, not the app's.
+    let (style, face) = view.plain_look.expect("set when drawn");
+    assert_eq!(style.metrics.size, theme::doc_text_size());
+    assert_eq!(face.0, theme::body_stack());
+    assert_eq!(face.1, theme::body_font().weight());
+}

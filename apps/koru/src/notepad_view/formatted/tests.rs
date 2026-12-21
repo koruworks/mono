@@ -257,10 +257,9 @@ fn the_menu_sits_at_the_right_of_the_pages_column() {
         menu.x + menu.w < 1200.0,
         "inside the column, not at the edge"
     );
+    // The same file as plain text is read in the same column (the user,
+    // 2026-12-20), so the `…` does not move when the view is switched.
     serve_page(&mut view);
     view.action(Action::ShowPlain);
-    assert!(
-        view.menu_rect().x + view.menu_rect().w > 1500.0,
-        "plain text is full width"
-    );
+    assert_eq!(view.menu_rect(), menu, "plain text keeps the page's column");
 }

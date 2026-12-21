@@ -169,6 +169,7 @@ impl Blocks {
         i: usize,
         engine: &mut TextEngine,
         style: TextStyle,
+        face: Option<(&'static str, f32)>,
         width: f32,
     ) -> f32 {
         let Self {
@@ -182,8 +183,13 @@ impl Blocks {
         if block.fresh && block.layout.is_some() {
             return 0.0;
         }
-        let layout =
-            engine.simple_layout_wrapped(&text[block.start..block.text_end()], style, width);
+        let shown = &text[block.start..block.text_end()];
+        let layout = match face {
+            Some((stack, weight)) => {
+                engine.wrapped_layout_at_weight(shown, style.metrics, stack, weight, width)
+            }
+            None => engine.simple_layout_wrapped(shown, style, width),
+        };
         let height = layout.height().max(*line_height);
         let grown = height - block.height;
         *next_id += 1;
