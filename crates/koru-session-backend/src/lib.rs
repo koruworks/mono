@@ -1667,9 +1667,7 @@ fn attach<S: BackendSink>(
             events,
         );
     }
-    let current = active
-        .as_ref()
-        .expect("active session was installed");
+    let current = active.as_ref().expect("active session was installed");
     if !context.attachment_worker.load(attachments::Target {
         session_id,
         lease: current.lease.token,

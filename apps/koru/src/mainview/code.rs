@@ -1701,12 +1701,14 @@ impl MainView {
             if !seen_chat_entries.insert(*cid) {
                 continue;
             }
-            let Some(norm) = bucket_for_chat(*cid, open_info.folder.as_deref(), None).or_else(|| {
-                open_info
-                    .folder
-                    .as_deref()
-                    .map(|f| normalize_path_for_compare(f, ci))
-            }) else {
+            let Some(norm) =
+                bucket_for_chat(*cid, open_info.folder.as_deref(), None).or_else(|| {
+                    open_info
+                        .folder
+                        .as_deref()
+                        .map(|f| normalize_path_for_compare(f, ci))
+                })
+            else {
                 continue;
             };
             let cid_str = cid.to_string();
@@ -1747,7 +1749,10 @@ impl MainView {
                 .into_iter()
                 .map(|(norm, mut entries)| {
                     entries.sort_by_key(|(created_at, cid, _)| (*created_at, *cid));
-                    (norm, entries.into_iter().map(|(_, _, entry)| entry).collect())
+                    (
+                        norm,
+                        entries.into_iter().map(|(_, _, entry)| entry).collect(),
+                    )
                 })
                 .collect();
 

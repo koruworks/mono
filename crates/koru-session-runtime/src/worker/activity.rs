@@ -189,11 +189,7 @@ impl RawActivityTracker {
 
     pub(super) fn on_timeout(&mut self, now: Instant) -> ActivityTransition {
         let was = self.is_working();
-        if self.output_active
-            && self
-                .output_deadline
-                .is_some_and(|deadline| now >= deadline)
-        {
+        if self.output_active && self.output_deadline.is_some_and(|deadline| now >= deadline) {
             self.output_active = false;
             self.output_deadline = None;
             self.burst_started_at = None;
@@ -219,19 +215,20 @@ pub(super) fn title_has_spinner(title: &str) -> bool {
     };
     matches!(
         first,
-        '\u{2801}'..='\u{28FF}'
-            | '◐'
-            | '◓'
-            | '◑'
-            | '◒'
-            | '◰'
-            | '◱'
-            | '◲'
-            | '◳'
-            | '◴'
-            | '◵'
-            | '◶'
-            | '◷'
+        '\u{2801}'
+            ..='\u{28FF}'
+                | '◐'
+                | '◓'
+                | '◑'
+                | '◒'
+                | '◰'
+                | '◱'
+                | '◲'
+                | '◳'
+                | '◴'
+                | '◵'
+                | '◶'
+                | '◷'
     )
 }
 

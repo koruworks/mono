@@ -58,7 +58,7 @@ fn settings_drains_both_sources_before_opening_the_tab() {
 fn local_file_reference_opens_code_file_tab_and_stored_attachment_uses_preview() {
     let mut host = MainView::new();
     let local_path = std::path::PathBuf::from(if cfg!(windows) {
-        r"D:\projects\koru-mono\docs\TECHNICAL.rev1.md"
+        r"C:\work\koru-mono\docs\TECHNICAL.rev1.md"
     } else {
         "/work/koru-mono/docs/TECHNICAL.rev1.md"
     });

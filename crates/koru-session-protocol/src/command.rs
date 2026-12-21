@@ -91,18 +91,34 @@ impl TerminalMouseEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RawCommand {
-    WriteBytes { bytes: Vec<u8> },
-    WriteText { text: String },
-    SendKey { key: KeyStroke },
-    SendMouse { event: TerminalMouseEvent },
-    SetFocus { focused: bool },
-    PasteText { text: String },
+    WriteBytes {
+        bytes: Vec<u8>,
+    },
+    WriteText {
+        text: String,
+    },
+    SendKey {
+        key: KeyStroke,
+    },
+    SendMouse {
+        event: TerminalMouseEvent,
+    },
+    SetFocus {
+        focused: bool,
+    },
+    PasteText {
+        text: String,
+    },
     /// Protocol v28. Paste an already-ingested attachment's local path into a
     /// raw PTY via bracketed paste (without submitting a newline), keeping
     /// storage paths off the wire.
-    PasteAttachment { attachment_id: AttachmentId },
+    PasteAttachment {
+        attachment_id: AttachmentId,
+    },
     Interrupt,
-    Resize { size: GridSize },
+    Resize {
+        size: GridSize,
+    },
     Terminate,
 }
 

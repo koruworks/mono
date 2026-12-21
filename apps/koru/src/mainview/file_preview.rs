@@ -582,11 +582,9 @@ fn connect_preview_client(
         }
     } else {
         match root {
-            Some(root) => koru_api_client::Client::open_at_with_scopes(
-                koru_channel::segment(),
-                root,
-                scopes,
-            ),
+            Some(root) => {
+                koru_api_client::Client::open_at_with_scopes(koru_channel::segment(), root, scopes)
+            }
             None => koru_api_client::Client::ensure_with_scopes(koru_channel::segment(), scopes),
         }
     }

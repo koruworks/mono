@@ -1070,12 +1070,16 @@ fn raw_title_and_osc_progress_drive_working_then_completed_until_attach() {
     handle.detach(attached.lease.token).unwrap();
 
     // Claude-style Braille spinner title marks the raw session working.
-    harness.feeder.send(b"\x1b]0;\xE2\xA0\x82 Claude Code\x07".to_vec());
+    harness
+        .feeder
+        .send(b"\x1b]0;\xE2\xA0\x82 Claude Code\x07".to_vec());
     eventually(|| handle.summary().raw_working);
 
     // Switching to an idle asterisk title completes immediately and marks Done
     // (AttentionReason::Completed) while detached.
-    harness.feeder.send(b"\x1b]0;\xE2\x9C\xB3 Claude Code\x07".to_vec());
+    harness
+        .feeder
+        .send(b"\x1b]0;\xE2\x9C\xB3 Claude Code\x07".to_vec());
     eventually(|| {
         let s = handle.summary();
         !s.raw_working && s.attention.reason == Some(AttentionReason::Completed)
@@ -1128,7 +1132,20 @@ fn paste_attachment_writes_bracketed_path_without_newline_and_clears_pending() {
     let attached = handle.attach(viewport(1, 0, 6), 10).unwrap();
     // Enable bracketed paste mode as Claude Code / Codex / modern shells do.
     harness.feeder.send(b"\x1b[?2004h".to_vec());
-    eventually(|| handle.snapshot(ViewportGeneration::new(2).unwrap(), RowRange { first: koru_session_protocol::RowIndex(0), count: 1 }, 20).unwrap().modes.bracketed_paste);
+    eventually(|| {
+        handle
+            .snapshot(
+                ViewportGeneration::new(2).unwrap(),
+                RowRange {
+                    first: koru_session_protocol::RowIndex(0),
+                    count: 1,
+                },
+                20,
+            )
+            .unwrap()
+            .modes
+            .bracketed_paste
+    });
 
     let attachment_id = AttachmentId::mint();
     let attachment = Attachment {
