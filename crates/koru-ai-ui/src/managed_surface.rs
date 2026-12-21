@@ -59,6 +59,7 @@ impl ChatSurface {
             role: koru_core::attributes::ROLE_BOT.into(),
             icon: Some(koru_draw::icons::ROBOT),
             choices,
+            ..Default::default()
         });
     }
 

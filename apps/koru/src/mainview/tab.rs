@@ -1611,6 +1611,18 @@ impl Tab {
         Self::ai_chat_view(AiChatView::on_document(document, title))
     }
 
+    /// A Koru AI chat tab on a fresh chat about one paragraph of `document`
+    /// (`/chat`): the page a chip in its composer, the paragraph quoted
+    /// under it, and the paragraph remembered for the link it is owed.
+    pub fn ai_chat_about_passage(
+        document: koru_store_core::DocumentId,
+        title: String,
+        passage: &str,
+        origin: crate::ai_chat_view::PassageOrigin,
+    ) -> Self {
+        Self::ai_chat_view(AiChatView::about_passage(document, title, passage, origin))
+    }
+
     /// A Koru AI chat tab seated on an existing conversation. Test only:
     /// every door of the window goes through `MainView::chat_tab`, which
     /// places a Bot's conversation in its Bot's tab.

@@ -2017,6 +2017,15 @@ pub trait View {
         Vec::new()
     }
 
+    /// **A chat started from a paragraph had its first message accepted**:
+    /// the links to write, each to the paragraph its command was typed in.
+    /// Raised once per chat. The page may not be the one on screen, or open
+    /// at all, by then — which is why this is the shell's write and not the
+    /// view's. Nothing is reported back.
+    fn take_wants_chat_origin_pills(&mut self) -> Vec<runpill::ChatOriginPill> {
+        Vec::new()
+    }
+
     /// Schedule references accepted from a document-origin Repeat gesture.
     /// They travel separately from Run pills because the two targets have
     /// different identities and open different product surfaces.

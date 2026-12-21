@@ -6574,13 +6574,29 @@ pub enum Key {
     BotsTimelineShowOneMoreMessage,
     /// Footer action revealing more entries in a mixed or assigned expanded timeline group: `{}` is the count.
     BotsTimelineShowMoreItems,
+    /// What a link to a Koru AI chat is, said in one word: the stored label of a chat object with no name, and the kind a screen reader hears.
+    ObjectKindChat,
+    /// What a link to a Bot is, said in one word: the stored label of a Bot object with no name, and the kind a screen reader hears.
+    ObjectKindBot,
+    /// What a link to a project is, said in one word: the stored label of a project object with no name, and the kind a screen reader hears.
+    ObjectKindProject,
+    /// What a link to a terminal session is, said in one word: the stored label of a terminal object with no name, and the kind a screen reader hears.
+    ObjectKindTerminal,
+    /// How an inline object is named to a screen reader: the first `{}` is its kind word (Chat, Bot, Project, Terminal), the second its name.
+    ObjectNamePattern,
+    /// The slash menu's command that starts a new Koru AI chat about the paragraph it was typed in.
+    SlashChat,
+    /// Said in one line when a chat object is opened while Koru AI is turned off.
+    ObjectChatNeedsAi,
+    /// Said in one line when a chat object names a chat this device does not have.
+    ObjectChatElsewhere,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4887] = [
+    pub const ALL: [Key; 4895] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -11468,6 +11484,14 @@ impl Key {
         Key::BotsTimelineShowMoreMessages,
         Key::BotsTimelineShowOneMoreMessage,
         Key::BotsTimelineShowMoreItems,
+        Key::ObjectKindChat,
+        Key::ObjectKindBot,
+        Key::ObjectKindProject,
+        Key::ObjectKindTerminal,
+        Key::ObjectNamePattern,
+        Key::SlashChat,
+        Key::ObjectChatNeedsAi,
+        Key::ObjectChatElsewhere,
     ];
 }
 
@@ -30129,4 +30153,12 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::BotsTimelineShowMoreMessages, en: "Show {} more messages", es: "Mostrar {} mensajes más", pt_br: "Mostrar mais {} mensagens", de: "{} weitere Nachrichten anzeigen", fr: "Afficher {} messages de plus", ar: "عرض {} رسائل إضافية", zh_hans: "显示其余 {} 条消息", ja: "さらに {} 件のメッセージを表示" },
     Row { key: Key::BotsTimelineShowOneMoreMessage, en: "Show 1 more message", es: "Mostrar 1 mensaje más", pt_br: "Mostrar mais 1 mensagem", de: "1 weitere Nachricht anzeigen", fr: "Afficher 1 message de plus", ar: "عرض رسالة إضافية واحدة", zh_hans: "显示其余 1 条消息", ja: "さらに 1 件のメッセージを表示" },
     Row { key: Key::BotsTimelineShowMoreItems, en: "Show {} more", es: "Mostrar {} más", pt_br: "Mostrar mais {}", de: "{} weitere anzeigen", fr: "Afficher {} de plus", ar: "عرض {} إضافية", zh_hans: "显示其余 {} 项", ja: "さらに {} 件を表示" },
+    Row { key: Key::ObjectKindChat, en: "Chat", es: "Chat", pt_br: "Chat", de: "Chat", fr: "Discussion", ar: "محادثة", zh_hans: "聊天", ja: "チャット" },
+    Row { key: Key::ObjectKindBot, en: "Bot", es: "Bot", pt_br: "Bot", de: "Bot", fr: "Bot", ar: "بوت", zh_hans: "Bot", ja: "Bot" },
+    Row { key: Key::ObjectKindProject, en: "Project", es: "Proyecto", pt_br: "Projeto", de: "Projekt", fr: "Projet", ar: "مشروع", zh_hans: "项目", ja: "プロジェクト" },
+    Row { key: Key::ObjectKindTerminal, en: "Terminal", es: "Terminal", pt_br: "Terminal", de: "Terminal", fr: "Terminal", ar: "طرفية", zh_hans: "终端", ja: "ターミナル" },
+    Row { key: Key::ObjectNamePattern, en: "{}, {}", es: "{}, {}", pt_br: "{}, {}", de: "{}, {}", fr: "{}, {}", ar: "{}، {}", zh_hans: "{}：{}", ja: "{}：{}" },
+    Row { key: Key::SlashChat, en: "Chat", es: "Chat", pt_br: "Chat", de: "Chat", fr: "Discussion", ar: "محادثة", zh_hans: "聊天", ja: "チャット" },
+    Row { key: Key::ObjectChatNeedsAi, en: "Turn on Koru AI to open this chat.", es: "Activa Koru AI para abrir este chat.", pt_br: "Ative o Koru AI para abrir este chat.", de: "Aktiviere Koru AI, um diesen Chat zu öffnen.", fr: "Activez Koru AI pour ouvrir cette discussion.", ar: "شغّل Koru AI لفتح هذه المحادثة.", zh_hans: "开启 Koru AI 以打开此聊天。", ja: "このチャットを開くには Koru AI をオンにしてください。" },
+    Row { key: Key::ObjectChatElsewhere, en: "This chat is on another device.", es: "Este chat está en otro dispositivo.", pt_br: "Este chat está em outro dispositivo.", de: "Dieser Chat befindet sich auf einem anderen Gerät.", fr: "Cette discussion se trouve sur un autre appareil.", ar: "هذه المحادثة موجودة على جهاز آخر.", zh_hans: "此聊天在另一台设备上。", ja: "このチャットは別のデバイスにあります。" },
 ];

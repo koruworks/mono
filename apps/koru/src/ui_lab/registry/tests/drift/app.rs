@@ -2555,6 +2555,12 @@ pub(super) const ROOTS: &[Root] = &[
             ("new_document", Module::Records(&["C-NAME-PROMPTS"])),
             ("new_list", Module::Records(&["C-NAME-PROMPTS"])),
             (
+                "object_links",
+                Module::Excluded(
+                    "orchestration: starts a chat from a paragraph, tells the pages on screen what their chat links are called, and opens one or says why not. P-PILL paints the object in Documents",
+                ),
+            ),
+            (
                 "open",
                 Module::Excluded(
                     "orchestration: how a document arrives in a tab; the drop preview it computes is painted by draw",

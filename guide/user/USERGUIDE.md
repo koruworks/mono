@@ -2954,6 +2954,40 @@ and `Ctrl+Z` are a round trip. A run of deletes is one `Ctrl+Z` and the caret
 returns to where the run started; undoing a deleted *selection* puts it where
 the selection began.
 
+### A chat about a paragraph
+
+Type `/chat` in a paragraph or a list item and choose **Chat**: a new Koru AI
+chat opens in a tab in front, with the page attached and the paragraph quoted
+in the message box, ready for your question. The typed command is removed and
+nothing else on the page changes yet. `Alt+←` (`⌘[` on a Mac) takes you back
+to the page.
+
+**When you send the first message, the paragraph gets a link to the chat**: a
+sparkle and the first words of what you asked. Those words are stored in the
+page, so anyone who can read the page can read them; the rest of the
+conversation stays in the chat. If you send only the page and the passage,
+the link says *Chat*. Close the tab without sending, or switch it to another
+chat, and the page is left exactly as it was.
+
+`@` does the same from the picker. **New chat** is its first row — with
+nothing typed, `Enter` still picks the first Bot or page under it, and typing
+`@chat` lands on it. Type a chat's name and your chats are listed too, so you
+can link one that already exists. Private chats are not offered.
+
+On a device that has the chat, the link shows the chat's current title and
+follows a rename. Click it to open the chat in this tab, `Ctrl+click` for a
+tab in the background, `Alt+click` to choose where — the same as a document
+pill, and `Enter` opens it when it is ringed. With Koru AI off it says *Turn
+on Koru AI to open this chat.* A chat stays on the device it was made on: on
+another device the link keeps the words it was written with, is dimmed once
+Koru has checked, and says *This chat is on another device.* when you click
+it.
+
+Exported to Markdown, the link becomes an ordinary link to the chat.
+
+`/chat` is offered while Koru AI is on, in a paragraph or list item that
+already exists — not in a page's title, and not from the `+` in the margin.
+
 ### The picker boxes
 
 The `Ctrl+Shift+L` link boxes are proper text inputs, and

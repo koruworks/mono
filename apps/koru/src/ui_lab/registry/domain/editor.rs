@@ -531,6 +531,7 @@ pub(super) const RECORDS: &[Entry] = &[
                     Declared::Enum,
                     &[
                         literal("Assign"),
+                        literal("Chat"),
                         literal("Attachment"),
                         literal("Document"),
                         literal("Emoji"),

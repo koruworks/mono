@@ -682,6 +682,54 @@ fn multi_export_names_unique_files_in_folder() {
 
 // ------------------------------------------------------------------ P1.0: the run pill
 
+/// **A chat object exports as a Markdown link to the chat**
+/// (ADR-000-objectlinks): its stored label, escaped like any link caption,
+/// over `koru://chat/{id}` — the form the importer reads back as a chat
+/// link. A `koru.chat` record whose id is not an id names no chat and
+/// exports as its label, the way any text attribute does.
+#[test]
+fn a_chat_object_exports_as_a_link_to_the_chat() {
+    let (mut ws, root) = with_doc("Plan");
+    let line = ws
+        .insert(Parent::Node(root), Node::paragraph("Asked in ").unwrap())
+        .unwrap();
+    let chat = koru_core::DocumentId::new().as_uuid();
+    ws.insert_pill(
+        line,
+        "Asked in ".len(),
+        &koru_core::attributes::chat_object(chat, "Is [this] priced right?", "Chat"),
+    )
+    .unwrap();
+
+    let markdown = render_document(&ws, &NoBlobs, "x.assets").unwrap().markdown;
+    let expected = format!("Asked in [Is \\[this\\] priced right?](koru://chat/{chat})");
+    assert!(markdown.contains(&expected), "{markdown}");
+    assert_eq!(
+        koru_link::parse(&format!("koru://chat/{chat}")).ok(),
+        Some(koru_link::KoruLink::Chat { chat, block: None }),
+        "what is written is what the importer reads"
+    );
+
+    let (mut ws, root) = with_doc("Plan");
+    let line = ws
+        .insert(Parent::Node(root), Node::paragraph("").unwrap())
+        .unwrap();
+    ws.insert_pill(
+        line,
+        0,
+        &koru_core::attributes::object(
+            koru_core::attributes::ObjectKind::Chat,
+            "not-an-id",
+            "Pricing",
+            "Chat",
+        ),
+    )
+    .unwrap();
+    let markdown = render_document(&ws, &NoBlobs, "x.assets").unwrap().markdown;
+    assert!(markdown.contains("Pricing"), "{markdown}");
+    assert!(!markdown.contains("koru://"), "{markdown}");
+}
+
 /// **A delegation pill exports as a document link naming the run — fresh and
 /// reopened alike.**
 ///

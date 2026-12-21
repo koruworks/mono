@@ -107,7 +107,7 @@ pub struct Allows {
     /// paragraph the instant a command is chosen.
     ///
     /// The commands that hand the row to somebody else read it
-    /// ([`Command::Assign`]): chosen from `+` they would act on an empty
+    /// ([`Command::Assign`], [`Command::Chat`]): chosen from `+` they would act on an empty
     /// paragraph and leave it behind when the hand-off is cancelled, so the
     /// `+` menu does not list them.
     pub existing_block: bool,
@@ -127,6 +127,17 @@ pub enum Command {
     /// ([`Allows::existing_block`]); absent, not dimmed, in a build that
     /// hides Bots.
     Assign,
+    /// **Start a Koru AI chat about this row**: a new chat in a tab in
+    /// front, with the page and this row's words attached. Like
+    /// [`Assign`](Self::Assign) it hands off and has no panel: the typed
+    /// `/chat` is taken back out and the row goes to the window on
+    /// `ViewState::wants_chat`. Nothing is written to the page here — the
+    /// link to the chat appears when its first message is accepted
+    /// (ADR-000-objectlinks).
+    ///
+    /// Offered where [`Assign`](Self::Assign) is, and absent in a build that
+    /// hides Koru AI.
+    Chat,
     /// Import a file and replace this command row with an attachment pill.
     Attachment,
     Document,
@@ -230,11 +241,12 @@ impl Command {
     ///
     /// Image, Code, Divider, the lists and the headings are filtered out by
     /// [`matching`] for views that do not offer them.
-    pub const ALL: [Command; 30] = [
+    pub const ALL: [Command; 31] = [
         Command::Assign,
         Command::Attachment,
         Command::Attr,
         Command::Callout,
+        Command::Chat,
         Command::Code,
         Command::Color,
         Command::Complete,
@@ -274,6 +286,7 @@ impl Command {
             // The words the right-click row and its dialog already say, in
             // the person's language: one name for one action.
             Self::Assign => koru_i18n::t(koru_i18n::current(), koru_i18n::Key::AssignToBot),
+            Self::Chat => koru_i18n::t(koru_i18n::current(), koru_i18n::Key::SlashChat),
             Self::Attachment => "Attachment",
             Self::Document => "Document",
             Self::Emoji => "Emoji",
@@ -314,6 +327,8 @@ impl Command {
         use koru_draw::icons;
         match self {
             Self::Assign => icons::ROBOT,
+            // The glyph a link to a chat wears, here and on the page.
+            Self::Chat => icons::SPARKLE,
             Self::Attachment => icons::FILE,
             Self::Document => icons::DOCUMENT,
             Self::Emoji => icons::HIGHLIGHT,
@@ -362,6 +377,7 @@ impl Command {
     pub fn name(self) -> &'static str {
         match self {
             Self::Assign => "assign",
+            Self::Chat => "chat",
             Self::Attachment => "attachment",
             Self::Document => "document",
             Self::Emoji => "emoji",
@@ -436,6 +452,7 @@ impl Command {
                 .map_or(Cow::Borrowed(""), Cow::Owned);
         }
         Cow::Borrowed(match self {
+            Self::Chat => "",
             Self::Attachment => "",
             Self::Document => "",
             Self::Emoji => ":",
@@ -506,6 +523,10 @@ pub fn matching(q: &str, allows: &Allows) -> Vec<Command> {
             // title is not: the chord on a title assigns the whole page
             // through another door, and this row does not grow that meaning.
             Command::Assign => allows.pills && allows.existing_block,
+            // The same two gates, for the same reasons: the link the chat
+            // leaves behind is a reference, and a chat started from a row's
+            // `+` would be about an empty paragraph it then leaves behind.
+            Command::Chat => allows.pills && allows.existing_block,
             // An attribute is node state, not a block and not a reference —
             // its own gate, so a list item still takes a tag.
             //
@@ -576,6 +597,7 @@ pub fn product_shows(command: Command) -> bool {
         }
         Command::Remind => koru_features::reminders(),
         Command::Assign => koru_features::bots(),
+        Command::Chat => koru_features::ai(),
         _ => true,
     }
 }
@@ -1196,12 +1218,13 @@ mod tests {
             ),
             // Alphabetical by label. Attachment is an inline reference, and
             // the attribute commands are node state, so all remain
-            // available when block commands are gated off. Assign needs
-            // only a block that exists and takes a reference.
+            // available when block commands are gated off. Assign and Chat
+            // need only a block that exists and takes a reference.
             vec![
                 Command::Assign,
                 Command::Attachment,
                 Command::Attr,
+                Command::Chat,
                 Command::Color,
                 Command::Complete,
                 Command::Dictate,
@@ -1244,14 +1267,15 @@ mod tests {
         // Inside a ListBlock: the two references survive, so does Emoji —
         // it is a character, not a block — and so do the attribute commands,
         // because a list item takes a tag. Dictation is text as well: it types
-        // where a keystroke would. Assign stays too: a list item is a block
-        // that exists and takes a reference.
+        // where a keystroke would. Assign and Chat stay too: a list item is
+        // a block that exists and takes a reference.
         assert_eq!(
             matching("", &without(|a| a.blocks = false)),
             vec![
                 Command::Assign,
                 Command::Attachment,
                 Command::Attr,
+                Command::Chat,
                 Command::Color,
                 Command::Complete,
                 Command::Dictate,
@@ -1398,6 +1422,53 @@ mod tests {
             },
             || assert!(!matching("", &ALL_ALLOWED).contains(&Command::Assign)),
         );
+    }
+
+    /// **`/chat` is offered where `/assign` is**: in a paragraph and in a list
+    /// item, by its typed name whatever the language of its label, never on a
+    /// title, never from a row's `+`, and not at all in a build that hides
+    /// Koru AI. It sits in the menu's alphabetical order like any other row.
+    #[test]
+    fn chat_is_offered_in_a_block_that_exists_and_takes_a_reference() {
+        assert_eq!(matching("chat", &ALL_ALLOWED), vec![Command::Chat]);
+        assert!(matching("cha", &ALL_ALLOWED).contains(&Command::Chat));
+        let all = matching("", &ALL_ALLOWED);
+        let at = |c: Command| all.iter().position(|x| *x == c).expect("listed");
+        assert!(at(Command::Callout) < at(Command::Chat));
+        assert!(at(Command::Chat) < at(Command::Code));
+        // `/c` and Enter still choose what they always chose.
+        assert_eq!(matching("c", &ALL_ALLOWED).first(), Some(&Command::Callout));
+        // A list item: no blocks, references still go.
+        let list_item = without(|a| a.blocks = false);
+        assert_eq!(matching("chat", &list_item), vec![Command::Chat]);
+        // A document's name takes no reference.
+        let title = without(|a| {
+            a.blocks = false;
+            a.pills = false;
+        });
+        assert!(!matching("", &title).contains(&Command::Chat));
+        // A row's `+` has no block behind it until a command is chosen.
+        let plus = without(|a| a.existing_block = false);
+        assert!(!matching("", &plus).contains(&Command::Chat));
+        assert!(matching("chat", &plus).is_empty());
+        koru_features::testing::with(
+            koru_features::Features {
+                ai: false,
+                ..koru_features::Features::ALL_ON
+            },
+            || {
+                assert!(!matching("", &ALL_ALLOWED).contains(&Command::Chat));
+                assert!(matching("chat", &ALL_ALLOWED).is_empty());
+            },
+        );
+        // The typed name is not translated: it finds the row under a label
+        // that does not start with it.
+        koru_i18n::with_current(koru_i18n::Lang::Fr, || {
+            assert_eq!(matching("chat", &ALL_ALLOWED), vec![Command::Chat]);
+        });
+        assert_eq!(Command::Chat.name(), "chat");
+        assert_eq!(Command::Chat.icon(), koru_draw::icons::SPARKLE);
+        assert_eq!(Command::Chat.hint(), "");
     }
 
     /// **A phrase for a label does not make every word of it a way in.**

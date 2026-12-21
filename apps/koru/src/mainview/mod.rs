@@ -124,6 +124,7 @@ mod nav_debug;
 mod new_bot;
 mod new_document;
 mod new_list;
+mod object_links;
 mod open;
 pub(crate) mod opened;
 pub mod panes;
@@ -1712,6 +1713,12 @@ pub struct MainView {
     /// view is holding — `koru_workspace_host::runpill` says why.
     pending_run_pills: Vec<koru_workspace_host::runpill::RunPill>,
     pending_assignment_pills: Vec<koru_workspace_host::runpill::AssignmentPill>,
+    /// Links chats owe the paragraphs they were started from, on their way
+    /// to the shell ([`object_links`]).
+    pending_chat_origin_pills: Vec<koru_workspace_host::runpill::ChatOriginPill>,
+    /// What the window keeps about inline objects between passes: the chats
+    /// the pages on screen link to, and the clicks it is holding.
+    object_links: object_links::ObjectLinks,
     /// Schedule crumbs owed to their document-origin rows, through the same
     /// workspace edit seam as Run crumbs.
     pending_schedule_pills: Vec<koru_workspace_host::schedulepill::SchedulePill>,
@@ -2463,6 +2470,8 @@ impl MainView {
             delegate_job: None,
             pending_run_pills: Vec::new(),
             pending_assignment_pills: Vec::new(),
+            pending_chat_origin_pills: Vec::new(),
+            object_links: object_links::ObjectLinks::default(),
             pending_schedule_pills: Vec::new(),
             run_pill_states: std::collections::HashMap::new(),
             run_pill_worker: delegate::pills::RunPills::default(),
@@ -7562,7 +7571,9 @@ impl MainView {
             relabeled || status_structural || step_changed || elsewhere || mini_apps_changed;
         let showing_chats = self.explore.showing_chats();
         let showing_code = self.explore.showing_code();
-        if !showing_chats && !showing_code {
+        // A page that links to a chat, or an `@` picker that can, needs the
+        // list as much as the sidebar does (ADR-000-objectlinks).
+        if !showing_chats && !showing_code && !self.object_links_want_chats() {
             return (changed, status_frame_tick);
         }
         self.explore.start_chats(crate::search::gateway_root());
@@ -12757,6 +12768,7 @@ impl MainView {
             inputdebug::write(format_args!("[Koru][input] view press drained=wants-open"));
         }
         let opened = self.drain_wants_chat_open() | opened;
+        let opened = self.drain_wants_object_open() | opened;
         let opened = self.drain_place_chooser() | opened;
         let opened = self.drain_code_surface_actions() | opened;
         let toasted = self.drain_editor_toast();
@@ -17799,6 +17811,12 @@ impl View for MainView {
         std::mem::take(&mut self.pending_assignment_pills)
     }
 
+    fn take_wants_chat_origin_pills(
+        &mut self,
+    ) -> Vec<koru_workspace_host::runpill::ChatOriginPill> {
+        std::mem::take(&mut self.pending_chat_origin_pills)
+    }
+
     fn take_wants_schedule_pills(
         &mut self,
     ) -> Vec<koru_workspace_host::schedulepill::SchedulePill> {
@@ -18704,7 +18722,9 @@ impl View for MainView {
             self.run_pill_deadline().map(|at| (at, "view:run_pill")),
             // **Only while an answer is owed** to a Chats or Projects view
             // that is showing: an idle list is never a reason to wake.
-            ((self.explore.showing_chats() || self.explore.showing_code())
+            ((self.explore.showing_chats()
+                || self.explore.showing_code()
+                || self.object_links_want_chats())
                 && self.explore.chats_awaiting())
             .then(|| {
                 (
@@ -18802,7 +18822,8 @@ impl View for MainView {
         let delegate_folder = self.maintain_delegate_folder();
         let assignment_changed = self.assignment_flyout(ws)
             | self.maintain_assignments()
-            | self.maintain_assignment_actions(ws);
+            | self.maintain_assignment_actions(ws)
+            | self.maintain_object_links();
         let delegation_answered = self.maintain_delegation() | self.maintain_routine_timing();
         self.refresh_device_names();
         let root_sync_changed = self.refresh_root_sync();
@@ -19149,6 +19170,9 @@ impl View for MainView {
         // on a timer.
         let (chats_changed, chat_status_ambient_tick) = self.maintain_chats();
         let bots_changed = self.maintain_bots();
+        // After both lists were read: the names and states of the links the
+        // pages on screen carry.
+        let chats_changed = self.push_object_pills() | chats_changed;
         // The New bot dialog's pass, then every Bot face's pose: after the
         // chat statuses and the roster's activity, which say who works.
         let (faces_structural, bot_faces_ambient_tick) = self.sync_bot_faces_detail(now);
@@ -20136,6 +20160,7 @@ impl MainView {
             // document, and this is the nearest point that does.
             self.drain_wants_open(ws);
             self.drain_wants_chat_open();
+            self.drain_wants_object_open();
             self.drain_manage_profiles_request();
             self.drain_trash_all(ws);
             self.drain_welcome();
