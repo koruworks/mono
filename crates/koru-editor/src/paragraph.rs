@@ -555,6 +555,13 @@ impl Paragraph {
                 ) {
                     next.kind = current.kind;
                 }
+                // A folder stays one through a re-read of its row: the
+                // document does not say it, the host did.
+                if matches!(current.kind, koru_draw::pill::PillKind::Folder(_))
+                    && next.kind == koru_draw::pill::PillKind::Document
+                {
+                    next.kind = current.kind;
+                }
             }
         }
         let text = node.content.as_text().unwrap_or_default();

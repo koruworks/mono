@@ -1569,6 +1569,15 @@ pub struct MainView {
     /// Kind from search hits or Store metadata, for linked chips outside the
     /// active workspace's listing.
     entity_file_kinds: std::collections::HashMap<koru_core::DocumentId, bool>,
+    /// Folders a search or a saved link named that the listing does not —
+    /// one in another workspace. The listing names this workspace's own.
+    entity_folder_ids: std::collections::HashSet<koru_core::DocumentId>,
+    /// **Which referenced documents are folders**, and the color each wears
+    /// in the tree: what every editor is handed so a link to a folder draws
+    /// as one ([`refresh_entity_folders`](Self::refresh_entity_folders)).
+    /// Replaced, never changed in place, so handing it over is a pointer
+    /// test.
+    entity_folders: std::sync::Arc<std::collections::HashMap<String, koru_draw::pill::FolderTint>>,
     entity_faces_requested: std::collections::HashSet<koru_core::DocumentId>,
     /// Documents known to be in Trash. Metadata is retained across workspace
     /// switches so returning to a backlink can immediately show it.
@@ -2437,6 +2446,8 @@ impl MainView {
             entity_workspaces: Vec::new(),
             entity_titles: std::collections::HashMap::new(),
             entity_file_kinds: std::collections::HashMap::new(),
+            entity_folder_ids: std::collections::HashSet::new(),
+            entity_folders: Default::default(),
             entity_faces_requested: std::collections::HashSet::new(),
             entity_trashed: std::collections::HashSet::new(),
             entity_headings: std::collections::HashMap::new(),
@@ -2837,6 +2848,9 @@ impl MainView {
         let hits: Vec<_> = update
             .documents
             .into_iter()
+            // The search lists folders for `@`; this list is the pages a
+            // selection can move into, as it was before they were listed.
+            .filter(|d| !d.is_folder())
             .map(|d| {
                 (
                     WorkspaceId::from_uuid(d.workspace.as_uuid()),
@@ -12058,6 +12072,8 @@ impl MainView {
     }
 
     fn refresh_labels(&mut self, ws: &WorkspaceDoc) {
+        // The listing is what names this workspace's folders.
+        self.refresh_entity_folders();
         let active_document = self.document_of(ws);
         let naming = self.naming;
         // Each listed entry's name and whether it is a file, for the lanes.
@@ -15058,6 +15074,7 @@ impl View for MainView {
         let entity_titles = self.entity_titles.clone();
         let entity_trashed = self.entity_trashed.clone();
         let schedule_pills = self.schedule_pill_presentations();
+        let entity_folders = self.entity_folders.clone();
         for (_, group) in self.panes.iter_groups_mut() {
             let active = group.tabs().active();
             for (i, t) in group.tabs_mut().iter_mut().enumerate() {
@@ -15066,6 +15083,11 @@ impl View for MainView {
                 // over the window's document at all.
                 if t.draft.is_none() {
                     t.view.adopt_cheap(ws);
+                }
+                // Every editor, however it was built, knows which links name
+                // folders: a pointer test for one that already does.
+                if let Some(leaf) = editing_leaf_of(&mut t.view) {
+                    leaf.set_entity_folders(&entity_folders);
                 }
                 // A note built since the last turn is fed what `document_leaf`
                 // gives every new leaf: the captions and pills that otherwise
@@ -16731,6 +16753,8 @@ impl View for MainView {
         self.library_previews.refresh();
         self.adopt_canvas_kinds();
         self.adopt_folder_kinds();
+        // ...and a link to one of those folders draws as a folder.
+        self.refresh_entity_folders();
         self.refresh_library_pages();
         self.recompose_deep_link_captions();
         // Which documents are notes decides a tab's glyph, and the glyph is
@@ -19202,6 +19226,8 @@ impl View for MainView {
         if appearances_changed {
             self.explore
                 .set_document_appearances(self.document_appearances.rows.clone());
+            // A folder's color is one of them, and its links wear it too.
+            self.refresh_entity_folders();
         }
         // The Store said this workspace's tasks changed — a move on another
         // device, a tick in another window. The same door a write from this
@@ -21699,6 +21725,17 @@ fn filter_field_takes(key: &Key, mods: ModifiersState) -> bool {
 #[cfg(test)]
 mod tests;
 
+/// The document editor inside a tab, for the tabs that have one: a page, the
+/// note above a Tasks page, a mini app's page.
+fn editing_leaf_of(view: &mut TabView) -> Option<&mut Leaf> {
+    match view {
+        TabView::Leaf(leaf) => Some(leaf),
+        TabView::Tasks(tasks) => tasks.body_leaf_mut(),
+        TabView::MiniApp(app) => app.leaf_mut(),
+        _ => None,
+    }
+}
+
 /// The real dispatch for the three entry points that can mutate the document.
 ///
 /// Inherent rather than on the trait, and **named the same**, so `impl View`
@@ -21728,7 +21765,46 @@ impl MainView {
         let live = self.entity_live();
         leaf.set_entity_titles(&self.entity_titles, &self.entity_trashed, &live);
         leaf.set_schedule_pills(&self.schedule_pill_presentations());
+        leaf.set_entity_folders(&self.entity_folders);
         leaf
+    }
+
+    /// The color a folder's mark wears in the workspace tree: the one chosen
+    /// for it, or none.
+    fn folder_tint(&self, folder: koru_core::DocumentId) -> koru_draw::pill::FolderTint {
+        koru_draw::pill::FolderTint::of(
+            self.document_appearances
+                .rows
+                .get(&NodeId::from_uuid(folder.as_uuid()))
+                .and_then(|appearance| appearance.color.as_deref()),
+        )
+    }
+
+    /// **Work out again which referenced documents are folders** — the
+    /// listing's own, and any a search or a saved link named from another
+    /// workspace — and hand the answer to every editor if it changed. Called
+    /// where the listing, a folder's color, or what a search found changes.
+    pub(super) fn refresh_entity_folders(&mut self) -> bool {
+        let mut folders: std::collections::HashMap<String, koru_draw::pill::FolderTint> = self
+            .entity_folder_ids
+            .iter()
+            .map(|id| (id.to_storage(), self.folder_tint(*id)))
+            .collect();
+        if let Some(entries) = &self.entries {
+            for entry in entries {
+                if entry.kind == koru_core::explore::KIND_FOLDER {
+                    folders.insert(entry.id.to_storage(), self.folder_tint(entry.id));
+                }
+            }
+        }
+        if *self.entity_folders == folders {
+            return false;
+        }
+        self.entity_folders = std::sync::Arc::new(folders);
+        let folders = self.entity_folders.clone();
+        self.each_tab_mut(|tab| {
+            editing_leaf_of(&mut tab.view).is_some_and(|leaf| leaf.set_entity_folders(&folders))
+        })
     }
 
     /// Show the Library, select the file, and scroll it into view.
@@ -21860,6 +21936,7 @@ impl MainView {
                     .unwrap_or_default(),
                 breadcrumb: String::new(),
                 is_file: false,
+                folder: None,
             }
         });
         // A document tab's leaf or the note above a Tasks page: the `@`
@@ -21949,6 +22026,7 @@ impl MainView {
                     title: title.clone(),
                     breadcrumb: String::new(),
                     is_file: false,
+                    folder: None,
                 },
             )
             .collect()
@@ -22086,6 +22164,9 @@ impl MainView {
             let id = koru_core::DocumentId::from_uuid(face.document.as_uuid());
             self.entity_titles.insert(id.to_storage(), face.title);
             self.entity_file_kinds.insert(id, face.is_file);
+            if face.is_folder {
+                self.entity_folder_ids.insert(id);
+            }
         }
         self.refresh_labels(ws);
         true
@@ -22117,14 +22198,23 @@ impl MainView {
                 document.kind == "file" || document.kind == koru_core::explore::KIND_FILE,
             );
             self.entity_trashed.remove(&key);
+            if document.is_folder() {
+                self.entity_folder_ids
+                    .insert(koru_core::DocumentId::from_uuid(
+                        document.document.as_uuid(),
+                    ));
+            }
         }
+        self.refresh_entity_folders();
         // A Bot tab's *Add a page…* asked: it takes the documents (S5).
         if matches!(&self.tabs().active_tab().view, TabView::Bot(b) if b.page_picker_open()) {
             let hits = update
                 .documents
                 .iter()
                 .filter(|document| {
-                    document.kind != "file" && document.kind != koru_core::explore::KIND_FILE
+                    document.kind != "file"
+                        && document.kind != koru_core::explore::KIND_FILE
+                        && !document.is_folder()
                 })
                 .map(
                     |document| koru_editor::components::entity_picker::DocumentChoice {
@@ -22135,6 +22225,7 @@ impl MainView {
                         title: document.title.clone(),
                         breadcrumb: document.breadcrumb.clone(),
                         is_file: false,
+                        folder: None,
                     },
                 )
                 .collect();
@@ -22150,6 +22241,8 @@ impl MainView {
             let hits: Vec<_> = update
                 .documents
                 .iter()
+                // A task takes a page or a file, not a folder.
+                .filter(|document| !document.is_folder())
                 .map(
                     |document| koru_editor::components::entity_picker::DocumentChoice {
                         target: koru_editor::trigger::DocumentTarget {
@@ -22160,6 +22253,7 @@ impl MainView {
                         breadcrumb: document.breadcrumb.clone(),
                         is_file: document.kind == "file"
                             || document.kind == koru_core::explore::KIND_FILE,
+                        folder: None,
                     },
                 )
                 .collect();
@@ -22192,6 +22286,13 @@ impl MainView {
                         document: koru_core::DocumentId::from_uuid(document.document.as_uuid()),
                         node: document.node.as_deref().and_then(koru_core::NodeId::parse),
                     },
+                    // A folder is offered to `@` with the mark and the color
+                    // it wears in the tree (the user, 2026-12-20).
+                    folder: document.is_folder().then(|| {
+                        self.folder_tint(koru_core::DocumentId::from_uuid(
+                            document.document.as_uuid(),
+                        ))
+                    }),
                     title: document.title,
                     breadcrumb: document.breadcrumb,
                     is_file: document.kind == "file"

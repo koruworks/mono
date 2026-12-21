@@ -649,6 +649,7 @@ impl TextEngine {
             // No inset for the pills that sit inside a sentence: the space
             // around them belongs to the document's own text.
             PillKind::Document
+            | PillKind::Folder(_)
             | PillKind::Link
             | PillKind::Run
             | PillKind::Schedule
@@ -759,6 +760,8 @@ impl TextEngine {
             Some(self.icon_layout(crate::icons::for_scheme(url), icon_slot.max(1.0)))
         } else if kind == PillKind::File {
             Some(self.icon_layout(crate::icons::FILE, icon_slot.max(1.0)))
+        } else if matches!(kind, PillKind::Folder(_)) {
+            Some(self.icon_layout(crate::icons::FOLDER, icon_slot.max(1.0)))
         } else if let PillKind::Assignment(
             _,
             crate::pill::AssignmentMark::Glyph(glyph)
@@ -1765,6 +1768,33 @@ mod tests {
             assert!(v.inline_ascent < v.height);
             assert!(v.icon_slot <= v.height);
         }
+    }
+
+    /// **A folder pill sits in a sentence as a page's does**, with the folder
+    /// mark where the page's is, and its color is the tree's: an accent the
+    /// person chose, or none for the quiet default — never a guess for a
+    /// token this build does not know.
+    #[test]
+    fn a_folder_pill_is_a_document_pill_with_the_folder_mark() {
+        use crate::pill::FolderTint;
+        let mut engine = TextEngine::new();
+        let blue = FolderTint::of(Some("blue"));
+        let kind = PillKind::Folder(blue);
+        let _ = engine.measure_pill(kind, "Files", None);
+        let visual = engine.pills.get(kind, "Files", None).expect("cached");
+        assert_eq!(visual.horizontal_padding, 0.0);
+        assert!(visual.icon.is_some(), "it leads with a mark");
+        assert!(visual.icon_slot > 1.0);
+
+        assert_eq!(blue.color(), theme::accent_tone("blue").map(|t| t.swatch));
+        assert_eq!(FolderTint::of(None), FolderTint::PLAIN);
+        assert_eq!(FolderTint::of(Some("chartreuse")), FolderTint::PLAIN);
+        assert_eq!(FolderTint::PLAIN.color(), None);
+        assert_ne!(
+            PillKind::Folder(blue),
+            PillKind::Folder(FolderTint::of(Some("red"))),
+            "a color change is a new pill to measure and draw"
+        );
     }
 
     #[test]

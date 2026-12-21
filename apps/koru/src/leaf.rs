@@ -676,6 +676,15 @@ impl Leaf {
         Editing::set_schedule_pills(self, schedules)
     }
 
+    /// Which referenced documents are folders, and each one's color
+    /// ([`Editing::set_entity_folders`]). A pointer test when nothing changed.
+    pub fn set_entity_folders(
+        &mut self,
+        folders: &std::sync::Arc<std::collections::HashMap<String, koru_draw::pill::FolderTint>>,
+    ) -> bool {
+        Editing::set_entity_folders(self, folders)
+    }
+
     pub fn take_wants_new_page(&mut self) -> Option<String> {
         Editing::take_wants_new_page(self)
     }

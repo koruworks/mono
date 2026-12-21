@@ -17284,3 +17284,77 @@ fn restart_now_relaunches_and_later_leaves_it_for_the_next_start() {
         "Restart now relaunches"
     );
 }
+
+/// **The window tells its editors which links name folders, and in what
+/// color** (the user, 2026-12-20: "@ reference folders… use the icon color to
+/// match the workspace view"): the listing's own folders, each in the color
+/// chosen for it in the tree or in none, and a folder a search found in
+/// another workspace. A page is never one.
+#[test]
+fn the_window_names_folders_and_their_colors_for_links() {
+    use koru_core::explore::{ExploreEntry, KIND_FOLDER};
+    use koru_draw::pill::FolderTint;
+
+    fn entry(id: koru_core::DocumentId, title: &str, kind: &str) -> ExploreEntry {
+        ExploreEntry {
+            id,
+            parent: None,
+            ordinal: 0,
+            title: title.into(),
+            kind: kind.into(),
+            mime: None,
+            note: None,
+            trashed_at: None,
+            trashed_by: None,
+        }
+    }
+
+    let (mut v, _workspace) = container();
+    let folder = koru_core::DocumentId::new();
+    let page = koru_core::DocumentId::new();
+    View::set_entries(
+        &mut v,
+        vec![
+            entry(folder, "Files", KIND_FOLDER),
+            entry(page, "Notes", "page"),
+        ],
+        None,
+    );
+    assert_eq!(
+        v.entity_folders.get(&folder.to_storage()),
+        Some(&FolderTint::PLAIN),
+        "an unpainted folder wears the tree's quiet ink"
+    );
+    assert!(!v.entity_folders.contains_key(&page.to_storage()));
+
+    // The color chosen for it in the tree is the color its links wear.
+    v.document_appearances.rows.insert(
+        NodeId::from_uuid(folder.as_uuid()),
+        crate::panes::explore::DocumentAppearance {
+            color: Some("green".into()),
+            priority: None,
+        },
+    );
+    v.refresh_entity_folders();
+    assert_eq!(
+        v.entity_folders.get(&folder.to_storage()),
+        Some(&FolderTint::of(Some("green")))
+    );
+
+    // A folder in another workspace, named by a search or a saved link.
+    let elsewhere = koru_core::DocumentId::new();
+    let before = v.entity_folders.clone();
+    v.entity_folder_ids.insert(elsewhere);
+    v.refresh_entity_folders();
+    assert!(v.entity_folders.contains_key(&elsewhere.to_storage()));
+    assert!(
+        !std::sync::Arc::ptr_eq(&before, &v.entity_folders),
+        "a new answer is a new map, so every editor takes it"
+    );
+    let same = v.entity_folders.clone();
+    v.refresh_entity_folders();
+    assert!(
+        std::sync::Arc::ptr_eq(&same, &v.entity_folders),
+        "and an unchanged one is the same map, a pointer test to hand over"
+    );
+}

@@ -401,6 +401,7 @@ fn selected_task_keeps_its_node_link_and_containing_document_context() {
             title: "Ship café".into(),
             breadcrumb: "Workspace / Plan".into(),
             is_file: false,
+            folder: None,
         }],
         false
     ));

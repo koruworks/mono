@@ -1124,19 +1124,19 @@ fn draw_entity_panel(
                 icons::CHECK_SQUARE
             } else if hit.is_file {
                 icons::FILE
+            } else if hit.folder.is_some() {
+                icons::FOLDER
             } else {
                 icons::DOCUMENT
             },
             15.0,
         );
-        draw_layout(
-            scene,
-            root,
-            &glyph,
-            px + 10.0,
-            ry + 7.0,
-            Some(theme::p().row_hint),
-        );
+        // A folder's mark wears the color its row does in the workspace tree.
+        let glyph_color = hit
+            .folder
+            .and_then(koru_draw::pill::FolderTint::color)
+            .unwrap_or(theme::p().row_hint);
+        draw_layout(scene, root, &glyph, px + 10.0, ry + 7.0, Some(glyph_color));
         let fitted = engine.elided(&hit.title, theme::role::ui(), pw - 118.0);
         let title = engine.simple_layout(
             &fitted,

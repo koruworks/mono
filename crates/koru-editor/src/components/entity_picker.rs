@@ -43,6 +43,13 @@ pub struct DocumentChoice {
     pub breadcrumb: String,
     /// True when the hit is a workspace file rather than a page.
     pub is_file: bool,
+    /// **The hit is a folder**, and this is the color its mark wears in the
+    /// workspace tree. A folder is referenced as a page is — the same saved
+    /// reference — and only drawn differently, so the host says which hits
+    /// are folders; `None` is a page or a file. Only the `@` picker offers
+    /// one: a move and a standalone link drop them
+    /// ([`EntityPicker::set_results`]).
+    pub folder: Option<koru_draw::pill::FolderTint>,
 }
 
 /// **One choice the host adds above the documents**: something the `@` can
@@ -852,7 +859,12 @@ impl EntityPicker {
         true
     }
 
-    pub fn set_results(&mut self, hits: Vec<DocumentChoice>, unavailable: bool) {
+    pub fn set_results(&mut self, mut hits: Vec<DocumentChoice>, unavailable: bool) {
+        // A folder is something to mention, never a page to move a selection
+        // into or to attach from outside a document.
+        if self.move_mode || self.link_mode {
+            hits.retain(|hit| hit.folder.is_none());
+        }
         self.hits = hits;
         self.unavailable = unavailable;
         self.loading = false;
@@ -952,6 +964,8 @@ impl EntityPicker {
         if let Some(hit) = self.hits.get(i) {
             return Outcome::Commit(if hit.is_file {
                 PillSpec::file(hit.title.clone(), hit.target)
+            } else if let Some(tint) = hit.folder {
+                PillSpec::folder(hit.title.clone(), hit.target, tint)
             } else {
                 PillSpec::document(hit.title.clone(), hit.target)
             });
@@ -1151,7 +1165,40 @@ mod tests {
             title: title.into(),
             breadcrumb: String::new(),
             is_file,
+            folder: None,
         }
+    }
+
+    /// **`@` offers a folder and commits it as a folder pill over a document
+    /// reference** — the reference a page gets, drawn with the folder's mark
+    /// in its own color (the user, 2026-12-20: "@ reference folders… use the
+    /// icon color to match the workspace view"). A move and a standalone
+    /// link take pages and files, so they drop it.
+    #[test]
+    fn a_folder_is_mentioned_like_a_page_and_never_moved_into() {
+        let tint = koru_draw::pill::FolderTint::of(Some("blue"));
+        let folder = DocumentChoice {
+            folder: Some(tint),
+            ..linked("Files", false)
+        };
+        let mut picker = EntityPicker::new(Trigger::at_start());
+        picker.set_results(vec![folder.clone(), linked("Brief", false)], false);
+        assert_eq!(picker.hits.len(), 2, "listed with the pages");
+        let Outcome::Commit(spec) = picker.choose(0) else {
+            panic!("a folder commits")
+        };
+        assert_eq!(spec.kind, koru_draw::pill::PillKind::Folder(tint));
+        assert_eq!(spec.label, "Files");
+        assert_eq!(spec.document, Some(folder.target), "the page's reference");
+        assert_eq!(spec.mention, None);
+
+        let mut engine = koru_draw::text::TextEngine::new();
+        let mut moving = EntityPicker::for_move(&mut engine, Trigger::at_start(), "");
+        moving.set_results(vec![folder.clone(), linked("Brief", false)], false);
+        assert_eq!(moving.hits.len(), 1, "nothing moves into a folder");
+        let mut linking = EntityPicker::for_link(&mut engine);
+        linking.set_results(vec![folder, linked("Brief", false)], false);
+        assert_eq!(linking.hits.len(), 1, "a task links a page or a file");
     }
 
     #[test]
@@ -1443,12 +1490,14 @@ mod tests {
                     title: "Hello".into(),
                     breadcrumb: "Work / One / Hello".into(),
                     is_file: false,
+                    folder: None,
                 },
                 DocumentChoice {
                     target: target(workspace),
                     title: "Hello".into(),
                     breadcrumb: "Work / Two / Hello".into(),
                     is_file: false,
+                    folder: None,
                 },
             ],
             false,
@@ -1616,6 +1665,7 @@ mod tests {
                 title: "Ship café".into(),
                 breadcrumb: "Work / Plan".into(),
                 is_file: false,
+                folder: None,
             }],
             false,
         );
@@ -1650,6 +1700,7 @@ mod tests {
                     title: format!("Document {i}"),
                     breadcrumb: String::new(),
                     is_file: false,
+                    folder: None,
                 })
                 .collect(),
             false,
@@ -1674,6 +1725,7 @@ mod tests {
             title: title.to_owned(),
             breadcrumb: String::new(),
             is_file: false,
+            folder: None,
         }
     }
 

@@ -353,6 +353,39 @@ pub fn info_for(ws: &WorkspaceDoc, attr: &Attr) -> PillInfo {
     }
 }
 
+/// **Draw the document pills that name a folder as folders**, in the color
+/// the host gave each, and turn back any that no longer do. `true` when a
+/// pill changed.
+///
+/// A reference does not say what kind of document it names — a page and a
+/// folder are saved alike — so [`info_for`] reads every one as a page and
+/// this corrects it from what the host knows of the workspace.
+pub fn mark_folders<'a>(
+    pills: impl IntoIterator<Item = (&'a AttrId, &'a mut PillInfo)>,
+    folders: &std::collections::HashMap<String, koru_draw::pill::FolderTint>,
+) -> bool {
+    let mut changed = false;
+    for (_, info) in pills {
+        if !matches!(info.kind, PillKind::Document | PillKind::Folder(_)) {
+            continue;
+        }
+        let Some(key) = info.entity.as_deref() else {
+            continue;
+        };
+        // A link into a heading of a page keeps its page mark; a folder has
+        // no headings, so only a bare document key can name one.
+        let kind = match folders.get(key) {
+            Some(tint) => PillKind::Folder(*tint),
+            None => PillKind::Document,
+        };
+        if info.kind != kind {
+            info.kind = kind;
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Resolve every attribute on a node, keyed by id so a run's `pill` marker can
 /// find it.
 pub fn info_for_node(

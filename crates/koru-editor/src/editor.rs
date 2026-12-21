@@ -1179,6 +1179,39 @@ pub trait Editing {
         changed
     }
 
+    /// **Which referenced documents are folders**, and the color each one's
+    /// mark wears in the workspace tree. The saved reference is a document
+    /// reference either way, so this is the host's to say; the body keeps
+    /// what it was told, and a row built later draws its folders as folders
+    /// without being told again ([`Body::row_pills`]).
+    ///
+    /// **Compares by identity first**, so a host may hand the same map to
+    /// every editor on every turn for the price of a pointer test.
+    ///
+    /// [`Body::row_pills`]: crate::body::Body::row_pills
+    fn set_entity_folders(
+        &mut self,
+        folders: &std::sync::Arc<std::collections::HashMap<String, koru_draw::pill::FolderTint>>,
+    ) -> bool {
+        if std::sync::Arc::ptr_eq(&self.body().entity_folders, folders) {
+            return false;
+        }
+        let active = self.view().active;
+        let body = self.body_mut();
+        body.entity_folders = folders.clone();
+        let mut changed = false;
+        for row in &mut body.rows {
+            if crate::pillinfo::mark_folders(&mut row.pills, folders) {
+                row.dirty = true;
+                changed = true;
+            }
+        }
+        if changed && active {
+            self.reflow();
+        }
+        changed
+    }
+
     /// Refresh the live name and lifecycle icon of schedule pills from the
     /// already-watched schedule catalog. This mutates only retained layout
     /// state; the ScheduleId remains the sole collaborative identity.
@@ -4427,8 +4460,10 @@ pub trait Editing {
                 spec.label.clone(),
             ),
             // A document pill points at a real node, so the pill's caption is
-            // the document's own title and follows it when it changes.
-            PillKind::Document => match spec.document {
+            // the document's own title and follows it when it changes. A
+            // folder is saved the same way: it is a document of another kind,
+            // and what kind is the workspace's to say, not the reference's.
+            PillKind::Document | PillKind::Folder(_) => match spec.document {
                 Some(target) => Attr::labelled(
                     "document",
                     AttrValue::Document(koru_core::DocumentReference {

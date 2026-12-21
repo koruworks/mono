@@ -196,6 +196,20 @@ impl PillSpec {
         }
     }
 
+    /// **A folder chosen from the `@` picker.** It is saved exactly as a
+    /// document reference is — a folder is a document of another kind — and
+    /// `tint` is only how its mark is drawn until the host says so again.
+    pub fn folder(
+        label: impl Into<String>,
+        target: DocumentTarget,
+        tint: koru_draw::pill::FolderTint,
+    ) -> Self {
+        Self {
+            kind: PillKind::Folder(tint),
+            ..Self::document(label, target)
+        }
+    }
+
     /// A mention chosen from the entity picker's host-fed section.
     pub fn mention(label: impl Into<String>, target: MentionTarget) -> Self {
         Self {
@@ -411,6 +425,8 @@ pub fn open_for_pill(
         // Attachments are opened/saved/removed, never renamed in place — a
         // name prompt would overwrite the reference with dead text.
         PillKind::File => Overlay::None,
+        // A folder is opened, not renamed from the page that mentions it.
+        PillKind::Folder(_) => Overlay::None,
         // Legacy contact pills remain readable, but people are deliberately no
         // longer offered by `@`. Clicking one leaves it unchanged.
         PillKind::Contact => Overlay::None,

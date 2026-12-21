@@ -144,6 +144,7 @@ impl InlineObject {
             PillKind::Link
             | PillKind::Document
             | PillKind::File
+            | PillKind::Folder(_)
             | PillKind::Run
             | PillKind::Schedule
             | PillKind::SchedulePaused

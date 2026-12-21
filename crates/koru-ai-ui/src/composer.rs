@@ -840,6 +840,7 @@ impl ChatComposer {
                 title: (*title).to_owned(),
                 breadcrumb: String::new(),
                 is_file: false,
+                folder: None,
             })
             .collect();
         self.editor.set_entity_search_results(hits, false)
@@ -892,6 +893,7 @@ impl ChatComposer {
                     title: title.clone(),
                     breadcrumb: String::new(),
                     is_file: false,
+                    folder: None,
                 })
                 .collect();
             self.editor.set_entity_recents(hits)
@@ -1304,6 +1306,7 @@ impl ChatComposer {
                 title: title.clone(),
                 breadcrumb: String::new(),
                 is_file: false,
+                folder: None,
             });
         changed |= self.editor.set_entity_current_document(here);
         // The host's choices, above the pages. Compared inside, like the
@@ -1323,6 +1326,7 @@ impl ChatComposer {
                     title: title.clone(),
                     breadcrumb: String::new(),
                     is_file: false,
+                    folder: None,
                 })
                 .collect();
             changed |= self.editor.set_entity_recents(hits);
@@ -1395,6 +1399,7 @@ impl ChatComposer {
                     title: hit.title,
                     breadcrumb: hit.breadcrumb,
                     is_file: false,
+                    folder: None,
                 })
                 .collect();
             if self.recent_documents.is_empty()
