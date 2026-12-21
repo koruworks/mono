@@ -18,6 +18,8 @@
 
 # Koru
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-koruworks-mono-bd6c4235/badge.svg)](https://www.tensorblock.co/mcp/servers/github-koruworks-mono-bd6c4235)
+
 Koru brings your notes, documents, files and tasks together with the AI you
 choose, in one workspace. It is free, fast and private, and it works even when
 you're offline. Built in Rust, no account required. Bring your notes from Notion,
