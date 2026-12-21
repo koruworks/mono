@@ -330,10 +330,13 @@ fn the_action_labels_are_the_ones_the_menu_offers() {
         TAB_ITEMS[TAB_ITEMS.len() - 3..][..2],
         [MenuAction::Divider, MenuAction::Move]
     );
-    // Move to New Window is the one item that carries a glyph; the rest are
-    // text alone.
+    // Every row carries a glyph now that Move and Pop Out do: the tab
+    // strip's own x for the rows that close.
     assert_eq!(MenuAction::PopOut.icon(), Some(koru_draw::icons::POP_OUT));
-    assert!(MenuAction::Close.icon().is_none());
+    assert_eq!(
+        MenuAction::Close.icon(),
+        Some(koru_draw::icons::WINDOW_CLOSE)
+    );
     // **No chord on Close All Tabs.** `Ctrl+Shift+W` still works; the row no
     // longer advertises it.
     assert_eq!(MenuAction::CloseAll.shortcut(), None);
@@ -1627,4 +1630,260 @@ fn a_project_outside_git_is_offered_no_worktree() {
             .any(|pair| pair == [MenuAction::Divider, MenuAction::Divider])
     );
     assert!(agent_tree_items(true, true, false).contains(&MenuAction::CodeNewWorktree));
+}
+
+/// Every menu these builders make, in the forms that differ by what they
+/// offer, with a name to say which one failed.
+fn every_built_menu() -> Vec<(&'static str, Vec<MenuAction>)> {
+    use crate::notepad_view::Action as File;
+    let mut menus = vec![
+        (
+            "Bots",
+            bots_menu_items(false, Some(koru_i18n::Key::BotsTeamResumeAll)),
+        ),
+        ("a Bot", bot_action_items(false, false)),
+        (
+            "a terminal tab",
+            tab_items_for(
+                false,
+                true,
+                false,
+                true,
+                Some(false),
+                true,
+                Some(MenuAction::SwitchToChatUi),
+            ),
+        ),
+        (
+            "a document tab",
+            tab_items_for(true, true, false, true, None, false, None),
+        ),
+        (
+            "a pinned tab",
+            tab_items_for(false, true, true, true, None, false, None),
+        ),
+        ("a document", node_items(1)),
+        ("several documents", node_items(3)),
+        ("attributes", attribute_items()),
+        ("a file with a note", file_items(1, Some(true))),
+        ("a file without one", file_items(1, Some(false))),
+        ("several files", file_items(3, None)),
+        ("a file in the tree", explore_file_items(1, None, None)),
+        ("export formats", export_items()),
+        ("import formats", import_menu_items()),
+        ("a project", agent_tree_items(true, true, true)),
+        ("the sessions tree", agent_tree_items(false, false, false)),
+        ("a worktree", worktree_items(true, true, true, true)),
+        (
+            "a worktree that is gone",
+            worktree_items(false, false, true, false),
+        ),
+        ("a run", agent_run_items()),
+        ("a chat", ai_chat_items(1, false)),
+        ("a pinned chat", ai_chat_items(1, true)),
+        ("several chats", ai_chat_items(3, false)),
+        ("a session", session_items()),
+        (
+            "a folder on disk",
+            directory_entry_items(true, false, true, true, Some(true)),
+        ),
+        (
+            "a file on disk",
+            directory_entry_items(true, false, false, true, Some(true)),
+        ),
+        (
+            "an attached folder",
+            directory_entry_items(true, true, true, true, Some(true)),
+        ),
+        (
+            "an attached folder that cannot be changed",
+            directory_entry_items(true, true, true, true, Some(false)),
+        ),
+        ("the Library's +", library_add_items(true)),
+        ("a trashed item", trashed_items()),
+        ("the Trash", trash_items()),
+        ("a document's page", document_items()),
+        ("an open file", open_file_items(Some(File::ShowPlain), &[])),
+        (
+            "a previewed file",
+            open_file_items(None, &[File::Convert, File::AddToFolder, File::ImportFile]),
+        ),
+        ("a task list", list_items(true)),
+        ("a rail bucket", rail_bucket_items()),
+        ("a page's +", page_plus_items(true)),
+        ("a page's lane", page_lane_items()),
+        ("a page's link", page_link_items()),
+        ("a page's attachment", page_attachment_items(Some(true))),
+        ("a page's bare attachment", page_attachment_items(None)),
+        ("a workspace", workspace_items(false, false, false)),
+        ("an archived workspace", workspace_items(true, true, false)),
+        ("a deleted workspace", workspace_items(false, false, true)),
+        ("a profile", profile_items()),
+        ("the window", window_items(false, false, false)),
+        ("arrange", arrange_items()),
+        ("new shell", shell_plus_items()),
+        ("new agent", agent_plus_items()),
+        // The Tasks page builds its two from these rows.
+        (
+            "a task",
+            vec![
+                MenuAction::TaskGoToOrigin,
+                MenuAction::TaskGoToList,
+                MenuAction::Divider,
+                MenuAction::TaskComplete,
+                MenuAction::TaskPinToday,
+                MenuAction::TaskDue,
+                MenuAction::TaskPriority,
+                MenuAction::TaskList,
+                MenuAction::AssignTask,
+                MenuAction::Divider,
+                MenuAction::TaskRemove,
+            ],
+        ),
+        (
+            "several tasks",
+            vec![
+                MenuAction::TaskCreateDocument,
+                MenuAction::Divider,
+                MenuAction::TaskReopen,
+                MenuAction::TaskUnpinToday,
+                MenuAction::TaskDue,
+                MenuAction::TaskPriority,
+                MenuAction::TaskList,
+                MenuAction::Divider,
+                MenuAction::TaskRemove,
+            ],
+        ),
+    ];
+    // And the flyout behind every row that opens one.
+    let flyouts: Vec<_> = menus
+        .iter()
+        .flat_map(|(_, rows)| rows.iter().copied())
+        .filter_map(|row| submenu(row).map(|rows| ("a flyout", rows)))
+        .collect();
+    menus.extend(flyouts);
+    menus
+}
+
+/// **A popover's rows all carry a glyph, or none of them does** (the user,
+/// 2026-12-20: "icon and no icon together looks strange"). A row added with
+/// none to a menu whose others have one fails here, and so does the first
+/// glyph given to a row of a plain list.
+#[test]
+fn a_menu_never_mixes_rows_with_and_without_icons() {
+    for (name, items) in every_built_menu() {
+        let rows: Vec<_> = items.into_iter().filter(|row| row.selectable()).collect();
+        let bare: Vec<_> = rows
+            .iter()
+            .filter(|row| row.icon().is_none() && row.brand_icon().is_none())
+            .collect();
+        assert!(
+            bare.is_empty() || bare.len() == rows.len(),
+            "{name}: {bare:?} have no icon beside rows that do"
+        );
+    }
+}
+
+/// **One verb, one glyph, wherever it is offered**: the names differ by what
+/// they act on, and the picture does not.
+#[test]
+fn the_same_verb_wears_the_same_icon_in_every_menu() {
+    use crate::notepad_view::Action as File;
+    use koru_draw::icons;
+    let same: [(&[MenuAction], char); 8] = [
+        (
+            &[
+                MenuAction::Rename,
+                MenuAction::DirectoryRename,
+                MenuAction::RenameAiChat,
+                MenuAction::ListRename,
+                MenuAction::ScheduleRename,
+                MenuAction::File(File::Rename),
+            ],
+            icons::PENCIL,
+        ),
+        (
+            &[
+                MenuAction::DirectoryReveal,
+                MenuAction::CodeShowInFolder,
+                MenuAction::File(File::ShowInFolder),
+            ],
+            icons::FOLDER,
+        ),
+        (
+            &[
+                MenuAction::CopyUrl,
+                MenuAction::CodeCopyPath,
+                MenuAction::File(File::CopyPath),
+            ],
+            icons::LINK,
+        ),
+        (
+            &[
+                MenuAction::OpenInNewTab,
+                MenuAction::RailOpenInNewTab,
+                MenuAction::SessionOpenInNewTab,
+            ],
+            icons::TABS,
+        ),
+        (
+            &[
+                MenuAction::OpenInNewWindow,
+                MenuAction::OpenDocumentInNewWindow,
+                MenuAction::PopOut,
+                MenuAction::SessionMoveToNewWindow,
+                MenuAction::OpenFileInApp,
+                MenuAction::File(File::OpenInApp),
+            ],
+            icons::POP_OUT,
+        ),
+        (
+            &[
+                MenuAction::MoveToTrash,
+                MenuAction::DirectoryRecycle,
+                MenuAction::Delete,
+                MenuAction::DeleteProject,
+                MenuAction::DeleteRun,
+                MenuAction::ScheduleDelete,
+            ],
+            icons::TRASH,
+        ),
+        (
+            &[
+                MenuAction::LibraryAddFolder,
+                MenuAction::LibraryAddExternalFolder,
+                MenuAction::DirectoryNewFolder,
+            ],
+            icons::FOLDER,
+        ),
+        (
+            &[
+                MenuAction::Pin,
+                MenuAction::Unpin,
+                MenuAction::PinAiChat,
+                MenuAction::UnpinAiChat,
+                MenuAction::PinTab,
+                MenuAction::UnpinTab,
+            ],
+            icons::PUSH_PIN,
+        ),
+    ];
+    for (rows, glyph) in same {
+        for row in rows {
+            assert_eq!(row.icon(), Some(glyph), "{row:?}");
+        }
+    }
+    // A folder on disk is blue wherever it is offered: the Library's `+` and
+    // the row that makes one inside an external folder.
+    for row in [
+        MenuAction::LibraryAddExternalFolder,
+        MenuAction::DirectoryNewFolder,
+    ] {
+        assert_eq!(
+            koru_ui::MenuItem::icon_accent(&row),
+            Some(crate::panes::directory_tree::EXTERNAL_FOLDER_ACCENT),
+            "{row:?}"
+        );
+    }
+    assert_eq!(MenuAction::DirectoryNewFile.icon(), Some(icons::FILE));
 }

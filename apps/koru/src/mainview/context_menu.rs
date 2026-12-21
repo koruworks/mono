@@ -1899,7 +1899,10 @@ impl MenuAction {
                 koru_editor::SplitSide::Down => koru_draw::icons::CARET_DOWN,
                 koru_editor::SplitSide::Left => koru_draw::icons::CARET_LEFT,
             }),
-            MenuAction::ImportAs | MenuAction::ImportFiles => Some(koru_draw::icons::IMPORT),
+            // The row that opens the list. The list itself is names only —
+            // *Import files* is its first, and wears nothing the formats
+            // below it do not.
+            MenuAction::ImportAs => Some(koru_draw::icons::IMPORT),
             MenuAction::AssignTask | MenuAction::AssignDocument => Some(koru_draw::icons::ROBOT),
             MenuAction::Assignment(verb) => Some(verb.icon()),
             // A result is a document, and it opens as one.
@@ -1925,7 +1928,9 @@ impl MenuAction {
             }
             MenuAction::CodeNewSession => Some(koru_draw::icons::PLUS),
             MenuAction::CodeShowInFolder => Some(koru_draw::icons::FOLDER),
-            MenuAction::CodeCopyPath => Some(koru_draw::icons::COPY),
+            // A path is copied as a link is: the glyph a file's own *Copy
+            // path* and a document's *Copy URL* wear.
+            MenuAction::CodeCopyPath => Some(koru_draw::icons::LINK),
             MenuAction::CodeRemoveWorktree => Some(koru_draw::icons::TRASH),
             MenuAction::MoveToTrash
             | MenuAction::MoveNodesToTrash(_)
@@ -1970,6 +1975,87 @@ impl MenuAction {
             MenuAction::HeaderStartRecording => Some(koru_draw::icons::RECORD),
             // …and its square while the capture is live.
             MenuAction::HeaderStopRecording => Some(koru_draw::icons::STOP),
+            // ---- One glyph for one verb, in every menu that offers it.
+            //
+            // A popover with a glyph on some rows and none on the rest reads
+            // as unfinished (the user, 2026-12-20: "icon and no icon together
+            // looks strange"), so a menu's rows all carry one or none does —
+            // `a_menu_never_mixes_rows_with_and_without_icons` holds that.
+            // Every glyph here is one the app already draws for the same
+            // thing somewhere else: the pencil a file's own Rename wears, the
+            // folder and page of the Library's `+`, the tab strip's ×.
+            MenuAction::Rename
+            | MenuAction::DirectoryRename
+            | MenuAction::RenameAiChat
+            | MenuAction::ListRename
+            | MenuAction::ScheduleRename => Some(koru_draw::icons::PENCIL),
+            // What the Library's `+` wears for the same two kinds; a folder
+            // on disk is blue there and here ([`icon_accent`]).
+            MenuAction::DirectoryNewFile => Some(koru_draw::icons::FILE),
+            MenuAction::DirectoryNewFolder | MenuAction::SetProjectFolder => {
+                Some(koru_draw::icons::FOLDER)
+            }
+            MenuAction::OpenInNewTab
+            | MenuAction::RailOpenInNewTab
+            | MenuAction::SessionOpenInNewTab => Some(koru_draw::icons::TABS),
+            // Out of this window: another one, or another app.
+            MenuAction::OpenInNewWindow
+            | MenuAction::OpenDocumentInNewWindow
+            | MenuAction::OpenFileInApp => Some(koru_draw::icons::POP_OUT),
+            MenuAction::Open => Some(koru_draw::icons::ARROW_RIGHT),
+            // Sent somewhere else, as a forwarded message is.
+            MenuAction::MoveTo
+            | MenuAction::MoveNodesTo(_)
+            | MenuAction::MoveToProfile
+            | MenuAction::SessionMoveToProject => Some(koru_draw::icons::FORWARD),
+            MenuAction::ExportAs | MenuAction::Export => Some(koru_draw::icons::FILE_ARROW_UP),
+            MenuAction::SaveFileAs => Some(koru_draw::icons::FLOPPY_DISK),
+            MenuAction::ViewExtractedText | MenuAction::ShowTabTitle => Some(koru_draw::icons::EYE),
+            MenuAction::HideTabTitle => Some(koru_draw::icons::EYE_SLASH),
+            MenuAction::ReadAllPages => Some(koru_draw::icons::FILES),
+            MenuAction::ReadAgain | MenuAction::RescanAllFiles => {
+                Some(koru_draw::icons::ARROWS_CLOCKWISE)
+            }
+            MenuAction::ForceOcr => Some(koru_draw::icons::SEARCH),
+            MenuAction::Close
+            | MenuAction::CloseOthers
+            | MenuAction::CloseLeft
+            | MenuAction::CloseRight
+            | MenuAction::CloseAll
+            | MenuAction::TaskRemove => Some(koru_draw::icons::WINDOW_CLOSE),
+            MenuAction::RevealInExplore => Some(koru_draw::icons::PANEL_LEFT),
+            MenuAction::TerminalTheme => Some(koru_draw::icons::CIRCLE_HALF),
+            MenuAction::TerminalFont => Some(koru_draw::icons::HEADING),
+            MenuAction::SessionTerminate => Some(koru_draw::icons::STOP),
+            MenuAction::InstallMcp | MenuAction::UninstallMcp => Some(koru_draw::icons::WRENCH),
+            MenuAction::ActiveShells => Some(koru_draw::icons::TERMINAL),
+            MenuAction::ActiveAgents => Some(koru_draw::icons::SPARKLE),
+            MenuAction::CodeNewWorktree => Some(koru_draw::icons::GIT_BRANCH),
+            MenuAction::DeleteProject
+            | MenuAction::DeleteRun
+            | MenuAction::ScheduleDelete
+            | MenuAction::Delete => Some(koru_draw::icons::TRASH),
+            MenuAction::Pin
+            | MenuAction::Unpin
+            | MenuAction::PinAiChat
+            | MenuAction::UnpinAiChat => Some(koru_draw::icons::PUSH_PIN),
+            MenuAction::ScheduleEdit => Some(koru_draw::icons::CLOCK),
+            MenuAction::SchedulePause => Some(koru_draw::icons::PAUSE),
+            MenuAction::ScheduleResume => Some(koru_draw::icons::PLAY),
+            MenuAction::ChangeIconAndColor => Some(koru_draw::icons::PALETTE),
+            MenuAction::ProfileSettings => Some(koru_draw::icons::GEAR),
+            MenuAction::MoveWorkspaceUp => Some(koru_draw::icons::CARET_UP),
+            MenuAction::MoveWorkspaceDown => Some(koru_draw::icons::CARET_DOWN),
+            MenuAction::CopyWorkspaceId => Some(koru_draw::icons::COPY),
+            MenuAction::Archive => Some(koru_draw::icons::ARCHIVE),
+            MenuAction::Unarchive => Some(koru_draw::icons::UNARCHIVE),
+            MenuAction::DetachFromPage => Some(koru_draw::icons::LINK_SIMPLE_BREAK),
+            MenuAction::TaskComplete => Some(koru_draw::icons::CHECK_SQUARE),
+            MenuAction::TaskReopen => Some(koru_draw::icons::SQUARE),
+            MenuAction::TaskPinToday | MenuAction::TaskUnpinToday => Some(koru_draw::icons::SUN),
+            MenuAction::TaskDue => Some(koru_draw::icons::DATE),
+            MenuAction::TaskPriority => Some(koru_draw::icons::FLAG),
+            MenuAction::TaskList => Some(koru_draw::icons::LIST_CHECKS),
             _ => None,
         }
     }
@@ -2106,8 +2192,11 @@ impl koru_ui::MenuItem for MenuAction {
     /// An external folder wears the external-folder colour wherever it is
     /// offered, the same colour its row wears in the tree.
     fn icon_accent(&self) -> Option<&str> {
-        matches!(self, MenuAction::LibraryAddExternalFolder)
-            .then_some(crate::panes::directory_tree::EXTERNAL_FOLDER_ACCENT)
+        matches!(
+            self,
+            MenuAction::LibraryAddExternalFolder | MenuAction::DirectoryNewFolder
+        )
+        .then_some(crate::panes::directory_tree::EXTERNAL_FOLDER_ACCENT)
     }
 
     /// **A Bot to forward to wears its face** (2026-12-01: "Show the
