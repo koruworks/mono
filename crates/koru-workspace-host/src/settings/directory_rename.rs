@@ -69,5 +69,6 @@ impl Settings {
         }
         self.directory_recents.remap(source, destination, subtree);
         self.directory_mentions.remap(source, destination, subtree);
+        self.library_views.remap(source, destination, subtree);
     }
 }

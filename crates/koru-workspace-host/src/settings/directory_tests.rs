@@ -114,6 +114,48 @@ fn frozen_older_reader_drops_directory_token_and_keeps_recognized_neighbors() {
 }
 
 #[test]
+fn the_librarys_views_and_last_opened_are_lines_only_once_they_hold_something() {
+    use crate::library_view::{LibraryChoice, LibraryLayout, LibraryPlace, LibrarySort};
+
+    let mut settings = Settings::default();
+    let body = settings.profile_body();
+    assert!(!body.contains("library_views") && !body.contains("library_opened"));
+
+    let on_disk = koru_api_client::directory_roots::DirectoryTarget {
+        root: DirectoryRootId::new(),
+        relative: DirectoryPath::from_path(std::path::Path::new("Clients/Q3")),
+    };
+    let folder = LibraryPlace::Folder(DocumentId::new());
+    let list = LibraryChoice {
+        layout: LibraryLayout::List,
+        sort: LibrarySort::Name,
+    };
+    settings.library_views.set(folder.clone(), list);
+    settings
+        .library_views
+        .set(LibraryPlace::Disk(on_disk.clone()), list);
+    let page = DocumentId::new();
+    settings.library_opened.record(page, 1_700_000_000_000);
+
+    let body = settings.profile_body();
+    assert_eq!(body.matches("library_views=").count(), 1);
+    assert_eq!(body.matches("library_opened=").count(), 1);
+    // ...and both come back whole.
+    let mut read = Settings::from_text(&body);
+    assert_eq!(read.library_views, settings.library_views);
+    assert_eq!(read.library_opened.get(page), Some(1_700_000_000_000));
+
+    // Removing the attached folder takes its folders' views with it, and
+    // leaves a Koru folder's alone.
+    read.forget_directory_root(on_disk.root);
+    assert_eq!(
+        read.library_views.get(&LibraryPlace::Disk(on_disk)).layout,
+        LibraryLayout::Grid
+    );
+    assert_eq!(read.library_views.get(&folder), list);
+}
+
+#[test]
 fn mentioned_folders_are_a_line_of_the_session_file_only_once_there_is_one() {
     let mut settings = Settings::default();
     assert!(!settings.profile_body().contains("directory_mentions"));

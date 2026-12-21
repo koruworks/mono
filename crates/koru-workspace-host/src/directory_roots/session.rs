@@ -270,14 +270,7 @@ impl FolderMentions {
     pub fn to_storage(&self) -> String {
         self.0
             .iter()
-            .map(|(id, folder)| {
-                let mut row = format!("{id}=dirfolder:{}", folder.root);
-                if !is_empty(&folder.relative) {
-                    row.push_str("|path=");
-                    row.push_str(&encode_path(&folder.relative));
-                }
-                row
-            })
+            .map(|(id, folder)| format!("{id}={}", folder_token(folder)))
             .collect::<Vec<_>>()
             .join(",")
     }
@@ -289,26 +282,40 @@ impl FolderMentions {
             let Some((id, token)) = row.trim().split_once('=') else {
                 continue;
             };
-            let Some(token) = token.strip_prefix("dirfolder:") else {
-                continue;
-            };
-            let (root, relative) = match token.split_once("|path=") {
-                Some((root, encoded)) => (root, decode_path(encoded)),
-                None => (token, Some(empty_path())),
-            };
-            if let (Ok(id), Some(root), Some(relative)) = (
-                uuid::Uuid::parse_str(id),
-                DirectoryRootId::parse(root),
-                relative,
-            ) {
-                mentions.record(
-                    id,
-                    koru_api_client::directory_roots::DirectoryTarget { root, relative },
-                );
+            if let (Ok(id), Some(folder)) = (uuid::Uuid::parse_str(id), parse_folder_token(token)) {
+                mentions.record(id, folder);
             }
         }
         mentions
     }
+}
+
+/// **A folder on disk as one token of the session file**: `dirfolder:<root>`
+/// for an attached folder itself, `dirfolder:<root>|path=<the file token's
+/// path encoding>` for a folder inside it. The mentions table and the
+/// Library's view choices ([`crate::library_view`]) spell a folder this way.
+pub(crate) fn folder_token(folder: &koru_api_client::directory_roots::DirectoryTarget) -> String {
+    let mut token = format!("dirfolder:{}", folder.root);
+    if !is_empty(&folder.relative) {
+        token.push_str("|path=");
+        token.push_str(&encode_path(&folder.relative));
+    }
+    token
+}
+
+/// The folder a [`folder_token`] names; `None` for anything else, and for a
+/// path that is not a plain path inside its attached folder.
+pub(crate) fn parse_folder_token(
+    token: &str,
+) -> Option<koru_api_client::directory_roots::DirectoryTarget> {
+    let token = token.strip_prefix("dirfolder:")?;
+    let (root, relative) = match token.split_once("|path=") {
+        Some((root, encoded)) => (root, decode_path(encoded)?),
+        None => (token, empty_path()),
+    };
+    let root = DirectoryRootId::parse(root)?;
+    valid_folder(&relative)
+        .then_some(koru_api_client::directory_roots::DirectoryTarget { root, relative })
 }
 
 /// The path of an attached folder itself, in this platform's spelling.
