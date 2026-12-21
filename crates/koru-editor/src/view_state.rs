@@ -901,6 +901,13 @@ pub struct ViewState {
     /// The id stays opaque here so the document editor does not depend on the
     /// delegation domain.
     pub wants_schedule_open: Option<(String, OpenWhere)>,
+    /// A pill for a folder kept on disk asks the container to show that
+    /// folder: the id its record carries, opaque here.
+    pub wants_directory_open: Option<(String, OpenWhere)>,
+    /// **The host's own folders mentioned since it last asked**, each the
+    /// role and id its pill recorded. The host keeps what an id names, and
+    /// keeps it only for a mention that was made.
+    pub committed_mentions: Vec<crate::trigger::MentionTarget>,
     /// The same schedule identity when the pill was right-clicked.
     pub wants_schedule_menu: Option<String>,
     /// The entity picker's "Add new page" action, carrying the text typed after
@@ -1303,6 +1310,8 @@ impl Default for ViewState {
             artifact_selected: false,
             wants_run_menu: None,
             wants_schedule_open: None,
+            wants_directory_open: None,
+            committed_mentions: Vec::new(),
             wants_schedule_menu: None,
             wants_new_page: None,
             pending_new_page_trigger: None,

@@ -1073,20 +1073,23 @@ fn draw_entity_panel(
                 |_| {},
             );
             draw_row_bg(scene, root, px, ry, pw, on);
-            let glyph = engine.icon_layout(extra_icon, 15.0);
-            draw_layout(
-                scene,
-                root,
-                &glyph,
-                px + 10.0,
-                ry + 7.0,
-                Some(theme::p().row_hint),
-            );
+            // A folder of the host's wears the folder mark in its own color
+            // and says where it is kept; any other row is its section's.
+            let (icon, icon_color, label) = match &choice.folder {
+                Some(folder) => (
+                    icons::FOLDER,
+                    folder.tint.color().unwrap_or(theme::p().row_hint),
+                    folder.label.as_str(),
+                ),
+                None => (extra_icon, theme::p().row_hint, extra_label.as_str()),
+            };
+            let glyph = engine.icon_layout(icon, 15.0);
+            draw_layout(scene, root, &glyph, px + 10.0, ry + 7.0, Some(icon_color));
             // What the row is, then its state: `Bot · Paused`.
             let meta = match &choice.note {
-                Some(note) if extra_label.is_empty() => note.clone(),
-                Some(note) => format!("{extra_label} \u{b7} {note}"),
-                None => extra_label.clone(),
+                Some(note) if label.is_empty() => note.clone(),
+                Some(note) => format!("{label} \u{b7} {note}"),
+                None => label.to_owned(),
             };
             let meta = engine.elided(&meta, theme::role::meta(), 110.0);
             let meta = engine.simple_layout(&meta, theme::role::meta());

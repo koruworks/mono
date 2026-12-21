@@ -5,7 +5,7 @@
 use super::*;
 use crate::notepad_view::{FileFailure, NotepadRequest, NotepadView, ReadTicket};
 use koru_api_client::directory_roots::*;
-use koru_workspace_host::directory_roots::session::{FileTabRef, RecentFiles};
+use koru_workspace_host::directory_roots::session::{FileTabRef, FolderMentions, RecentFiles};
 use std::{
     cell::Cell,
     path::PathBuf,
@@ -18,6 +18,16 @@ mod ime;
 #[derive(Default)]
 pub(super) struct DirectoryFiles {
     pub(super) recents: RecentFiles,
+    /// The folders on disk this device's documents mention, by the id each
+    /// mention's pill carries. Kept in the local settings: a document never
+    /// says where a folder is.
+    pub(super) mentions: FolderMentions,
+    /// What `@` offers of the folders on disk, each under the id its pill
+    /// would carry: the one it is already mentioned under, else one made for
+    /// the offer, which is kept only if the folder is chosen.
+    pub(super) mention_offer: std::collections::HashMap<DirectoryTarget, uuid::Uuid>,
+    /// The same offer as the picker's rows, in the tree's order.
+    pub(super) mention_choices: Vec<koru_editor::components::entity_picker::ExtraChoice>,
     jobs: Vec<Job>,
     copies: Vec<(u64, u64, Vec<u8>)>,
     /// Copies a tab becomes once written, `(tab, request, revision)`: a
@@ -628,6 +638,13 @@ impl MainView {
             self.directory_files
                 .recents
                 .retain_known_roots(|root| roots.contains(&root));
+            let mentioned = self.directory_files.mentions.iter().count();
+            self.directory_files
+                .mentions
+                .retain_known_roots(|root| roots.contains(&root));
+            if self.directory_files.mentions.iter().count() != mentioned {
+                self.refresh_entity_folders();
+            }
             let restored = std::mem::take(&mut self.directory_files.restored);
             for (_, group) in self.panes.iter_groups_mut() {
                 let indexes: Vec<_> = group

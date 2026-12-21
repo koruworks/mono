@@ -112,3 +112,26 @@ fn frozen_older_reader_drops_directory_token_and_keeps_recognized_neighbors() {
         .collect();
     assert_eq!(surviving, vec![TabRef::Welcome, TabRef::Manage]);
 }
+
+#[test]
+fn mentioned_folders_are_a_line_of_the_session_file_only_once_there_is_one() {
+    let mut settings = Settings::default();
+    assert!(!settings.profile_body().contains("directory_mentions"));
+
+    let id = uuid::Uuid::from_u128(5);
+    let folder = koru_api_client::directory_roots::DirectoryTarget {
+        root: DirectoryRootId::new(),
+        relative: DirectoryPath::from_path(std::path::Path::new("Clients/Q3")),
+    };
+    settings.directory_mentions.record(id, folder.clone());
+    let body = settings.profile_body();
+    assert_eq!(body.matches("directory_mentions=").count(), 1);
+    // ...and it comes back whole.
+    let read = Settings::from_text(&body);
+    assert_eq!(read.directory_mentions.get(id), Some(&folder));
+
+    // Removing the attached folder takes its mentions with it.
+    let mut read = read;
+    read.forget_directory_root(folder.root);
+    assert!(read.directory_mentions.is_empty());
+}

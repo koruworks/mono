@@ -233,6 +233,137 @@ impl MainView {
         self.show_disk_folder(folder)
     }
 
+    /// **What `@` offers of the folders kept on disk**: every attached
+    /// folder of the workspace in front that can be reached, and every
+    /// folder inside one that a listing already on hand names — an open
+    /// row's, or an open page's (the user, 2026-12-20: "Attached + shown in
+    /// sidebar"). Nothing is read from disk for it, and it is worked out
+    /// where the tree is, not while the picker is open.
+    ///
+    /// Each folder keeps the id it was first offered under for as long as
+    /// the window lives, so a choice made as the tree changes is still a
+    /// choice of that folder.
+    pub(in crate::mainview) fn refresh_folder_mention_offer(&mut self) {
+        /// More than a person scans; a bound on what the picker filters.
+        const MOST: usize = 256;
+        let mut found: Vec<(DirectoryTarget, String)> = Vec::new();
+        if let (Some(workspace), Some(snapshot)) =
+            (self.current_workspace(), &self.directory_ui.snapshot)
+        {
+            for state in snapshot.roots.iter().filter(|state| {
+                state.status == DirectoryRootStatus::Active
+                    && app_id(state.root.workspace) == workspace
+            }) {
+                if let Some(name) = self.directory_root_name(state.root.id) {
+                    found.push((target(state.root.id, Path::new("")), name));
+                }
+            }
+            let roots: Vec<DirectoryRootId> = found.iter().map(|(folder, _)| folder.root).collect();
+            'listings: for (folder, listing) in &self.directory_ui.listings {
+                if !roots.contains(&folder.root) {
+                    continue;
+                }
+                for entry in &listing.entries {
+                    if found.len() >= MOST {
+                        break 'listings;
+                    }
+                    if entry.kind == DirectoryEntryKind::Directory {
+                        found.push((
+                            DirectoryTarget {
+                                root: folder.root,
+                                relative: entry.relative.clone(),
+                            },
+                            entry.name.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+        let kind = label(koru_i18n::Key::DirectoryMentionKind);
+        let tint = koru_draw::pill::FolderTint::of(Some(
+            crate::panes::directory_tree::EXTERNAL_FOLDER_ACCENT,
+        ));
+        let files = &mut self.directory_files;
+        let mut offer = std::collections::HashMap::with_capacity(found.len());
+        let mut choices = Vec::with_capacity(found.len());
+        for (folder, name) in found {
+            if offer.contains_key(&folder) {
+                continue;
+            }
+            let id = files
+                .mentions
+                .id_of(&folder)
+                .or_else(|| files.mention_offer.get(&folder).copied())
+                .unwrap_or_else(uuid::Uuid::new_v4);
+            choices.push(koru_editor::components::entity_picker::ExtraChoice {
+                id: id.to_string(),
+                title: name,
+                note: None,
+                folder: Some(koru_editor::components::entity_picker::ExtraFolder {
+                    role: koru_core::attributes::ROLE_DIRECTORY_FOLDER.into(),
+                    label: kind.into(),
+                    tint,
+                }),
+            });
+            offer.insert(folder, id);
+        }
+        files.mention_offer = offer;
+        files.mention_choices = choices;
+    }
+
+    /// **Keep what the folder pills just made name.** A pill records an id
+    /// and the folder's name; which folder the id is stays on this device,
+    /// and is kept only for a mention that was made. `true` when one was.
+    pub(in crate::mainview) fn keep_folder_mentions(&mut self) -> bool {
+        let made = self
+            .active_editing_leaf()
+            .map(|leaf| leaf.take_committed_mentions())
+            .unwrap_or_default();
+        let mut kept = false;
+        for mention in made {
+            if mention.role != koru_core::attributes::ROLE_DIRECTORY_FOLDER {
+                continue;
+            }
+            let Ok(id) = uuid::Uuid::parse_str(&mention.id) else {
+                continue;
+            };
+            let folder = self
+                .directory_files
+                .mention_offer
+                .iter()
+                .find_map(|(folder, offered)| (*offered == id).then(|| folder.clone()));
+            if let Some(folder) = folder {
+                kept |= self.directory_files.mentions.record(id, folder);
+            }
+        }
+        if kept {
+            self.refresh_entity_folders();
+        }
+        kept
+    }
+
+    /// Drain a click or an Enter on a pill for a folder kept on disk: show
+    /// the folder's page, or say the folder cannot be reached from here —
+    /// the mention was made on another device, or its attached folder is no
+    /// longer part of the workspace in front.
+    pub(in crate::mainview) fn drain_directory_pill_open(&mut self) -> bool {
+        let Some((id, _where)) = self
+            .active_editing_leaf()
+            .and_then(|leaf| leaf.take_wants_directory_open())
+        else {
+            return false;
+        };
+        let folder = uuid::Uuid::parse_str(&id)
+            .ok()
+            .and_then(|id| self.directory_files.mentions.get(id).cloned());
+        match folder {
+            Some(folder) if self.directory_root_active(folder.root) => {
+                self.open_disk_folder(folder)
+            }
+            _ => self.show_notice(label(koru_i18n::Key::DirectoryUnavailable).into()),
+        }
+    }
+
     /// Show `folder`'s page: the tab already on it, else the tab in front
     /// when that holds nothing it would lose, else a new tab. Back returns
     /// to what the tab showed before.

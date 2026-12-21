@@ -762,6 +762,14 @@ impl Leaf {
         Editing::take_wants_schedule_open(self)
     }
 
+    pub fn take_wants_directory_open(&mut self) -> Option<(String, OpenWhere)> {
+        Editing::take_wants_directory_open(self)
+    }
+
+    pub fn take_committed_mentions(&mut self) -> Vec<koru_editor::trigger::MentionTarget> {
+        Editing::take_committed_mentions(self)
+    }
+
     pub fn take_wants_schedule_menu(&mut self) -> Option<String> {
         Editing::take_wants_schedule_menu(self)
     }

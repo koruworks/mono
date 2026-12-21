@@ -44,6 +44,7 @@ impl ChatSurface {
                 id: member.bot_id.to_string(),
                 title: member.name.clone(),
                 note: None,
+                folder: None,
             })
             .collect();
         self.composer.set_extras(&ExtraSection {

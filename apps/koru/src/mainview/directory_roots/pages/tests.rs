@@ -499,3 +499,179 @@ fn a_recycled_folder_leaves_the_tree_and_its_page_moves_up() {
     );
     assert!(view.error.is_none());
 }
+
+/// **`@` can mention a folder kept on disk** (the user, 2026-12-20: "Allow
+/// me to @ reference folders and external folders, use the icon color to
+/// match the workspace view"; offered are those "Attached + shown in
+/// sidebar"; and, 2026-12-21, the pill saves "Name + private id").
+///
+/// The window offers the attached folder and the folders its listings name,
+/// in the tree's blue, each under an id that stays its own. Only a mention
+/// that was made is remembered, on this device and with the session; the
+/// document is told nothing of where the folder is. The pill then wears the
+/// blue while its attached folder can be reached, and opens the folder's
+/// page.
+#[test]
+fn a_disk_folder_is_offered_to_at_remembered_once_mentioned_and_opened_from_its_pill() {
+    use koru_core::attributes::ROLE_DIRECTORY_FOLDER;
+    use koru_draw::pill::FolderTint;
+    use koru_editor::pillinfo::directory_entity_key;
+    use koru_editor::view_state::OpenWhere;
+
+    let (mut view, mut workspace, top) = attached();
+    let note = crate::mainview::harness::a_document(&mut workspace.ws, "Notes");
+    view.open_node(&workspace.ws, note);
+    let docs = target(top.root, Path::new("docs"));
+    let blue = FolderTint::of(Some(crate::panes::directory_tree::EXTERNAL_FOLDER_ACCENT));
+    assert_ne!(blue, FolderTint::PLAIN, "the tree's blue is a color");
+
+    let offered = |view: &MainView| -> Vec<(String, String)> {
+        view.directory_files
+            .mention_choices
+            .iter()
+            .map(|choice| (choice.id.clone(), choice.title.clone()))
+            .collect()
+    };
+    let first = offered(&view);
+    assert_eq!(
+        first
+            .iter()
+            .map(|(_, title)| title.as_str())
+            .collect::<Vec<_>>(),
+        ["notes", "docs"],
+        "the attached folder and the folder it lists; never a file"
+    );
+    for choice in &view.directory_files.mention_choices {
+        let folder = choice.folder.as_ref().expect("offered as a folder");
+        assert_eq!(folder.role, ROLE_DIRECTORY_FOLDER);
+        assert_eq!(folder.tint, blue);
+        assert_eq!(folder.label, label(koru_i18n::Key::DirectoryMentionKind));
+    }
+    // The tree is read again: each folder is still offered under its id.
+    view.refresh_directory_tree();
+    assert_eq!(offered(&view), first);
+    assert!(
+        view.directory_files.mentions.is_empty(),
+        "an offer is not a mention"
+    );
+    assert!(view.entity_folders.is_empty());
+
+    // Typed into the document: the `@` picker is fed them, and lists the
+    // one whose name is being typed.
+    use koru_editor::components::Overlay;
+    let type_ = |view: &mut MainView, ws: &mut koru_core::schema::WorkspaceDoc, text: &str| {
+        view.active_editing_leaf()
+            .expect("a document is in front")
+            .key(
+                ws,
+                &Key::Character(text.into()),
+                Some(text),
+                Default::default(),
+            );
+        view.sync_assignment_picker();
+    };
+    type_(&mut view, &mut workspace.ws, "@");
+    type_(&mut view, &mut workspace.ws, "d");
+    type_(&mut view, &mut workspace.ws, "o");
+    let id = view.directory_files.mention_offer[&docs];
+    let leaf = view.active_editing_leaf().expect("a document is in front");
+    let Overlay::Entity(picker) = &leaf.view().overlay else {
+        panic!("the picker is open")
+    };
+    assert_eq!(
+        picker
+            .extras
+            .choices
+            .iter()
+            .filter(|choice| choice.folder.is_some())
+            .map(|choice| choice.id.clone())
+            .collect::<Vec<_>>(),
+        first.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        picker
+            .extra_shown
+            .iter()
+            .map(|choice| choice.id.clone())
+            .collect::<Vec<_>>(),
+        [id.to_string()],
+        "`do` finds the folder `docs`"
+    );
+    // Enter makes the pill, and the window keeps what its id names.
+    leaf.key(
+        &mut workspace.ws,
+        &Key::Named(NamedKey::Enter),
+        None,
+        Default::default(),
+    );
+    assert!(!leaf.view().overlay.is_open());
+    assert!(view.sync_assignment_picker());
+    let row = workspace
+        .ws
+        .read(
+            view.active_editing_leaf()
+                .expect("a document is in front")
+                .body()
+                .focused()
+                .expect("the caret's row")
+                .id,
+        )
+        .unwrap();
+    let pill = &row.content.attrs()[0];
+    assert_eq!(pill.role, ROLE_DIRECTORY_FOLDER);
+    assert_eq!(
+        pill.value,
+        koru_core::node::AttrValue::Text(id.to_string()),
+        "the document holds the id"
+    );
+    assert_eq!(pill.label.as_deref(), Some("docs"), "and the folder's name");
+    assert_eq!(view.directory_files.mentions.get(id), Some(&docs));
+    assert_eq!(
+        view.entity_folders
+            .get(&directory_entity_key(&id.to_string())),
+        Some(&blue),
+        "its pill wears the tree's blue"
+    );
+    assert!(!view.keep_folder_mentions(), "told once");
+    let mut settings = koru_workspace_host::Settings::default();
+    view.capture_session(&mut settings);
+    assert_eq!(settings.directory_mentions.get(id), Some(&docs));
+    view.refresh_directory_tree();
+    assert_eq!(view.directory_files.mention_offer[&docs], id);
+
+    // An id this device knows nothing of — a mention made elsewhere — says
+    // so and opens nothing.
+    let ask = |view: &mut MainView, id: &str| {
+        view.active_editing_leaf()
+            .expect("a document is in front")
+            .view_mut()
+            .wants_directory_open = Some((id.to_owned(), OpenWhere::SameTab));
+        view.drain_directory_pill_open()
+    };
+    assert!(ask(&mut view, &uuid::Uuid::from_u128(99).to_string()));
+    assert_eq!(
+        view.toast.as_ref().map(|(toast, _)| toast.message()),
+        Some(label(koru_i18n::Key::DirectoryUnavailable))
+    );
+    assert!(matches!(view.tabs().active_tab().view, TabView::Leaf(_)));
+
+    // The attached folder stops answering: the pill is no longer vouched
+    // for, the mention is kept for when it answers again.
+    let mut snapshot = view.directory_ui.snapshot.clone().unwrap();
+    snapshot.roots[0].status = DirectoryRootStatus::Unavailable;
+    view.directory_ui.snapshot = Some(snapshot.clone());
+    view.refresh_directory_tree();
+    assert!(view.entity_folders.is_empty());
+    assert_eq!(view.directory_files.mentions.get(id), Some(&docs));
+    assert!(view.directory_files.mention_choices.is_empty());
+    view.toast = None;
+    assert!(ask(&mut view, &id.to_string()));
+    assert!(view.toast.is_some());
+
+    snapshot.roots[0].status = DirectoryRootStatus::Active;
+    view.directory_ui.snapshot = Some(snapshot);
+    view.refresh_directory_tree();
+    assert!(view.entity_folders.len() == 1);
+    assert!(ask(&mut view, &id.to_string()));
+    assert_eq!(page(&view).disk.as_ref(), Some(&docs), "the folder's page");
+}

@@ -1514,6 +1514,12 @@ impl MainView {
         self.directory_rows_shown();
         // The pages over these folders show what the same listings say.
         self.refresh_disk_pages();
+        // ...and so does what `@` offers of them, and which mentions of them
+        // can be reached from the workspace now in front.
+        self.refresh_folder_mention_offer();
+        if !self.directory_files.mentions.is_empty() {
+            self.refresh_entity_folders();
+        }
     }
 
     /// The names already in `folder`, as far as its listing is known: what a

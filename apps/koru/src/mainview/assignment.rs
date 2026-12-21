@@ -243,10 +243,13 @@ impl MainView {
         true
     }
 
+    /// Feed the `@` picker what only the window knows: the workspace's Bots,
+    /// and the folders kept on disk. One feed, because the picker holds one
+    /// host section.
     pub(super) fn sync_assignment_picker(&mut self) -> bool {
-        if !koru_features::bots() {
-            return false;
-        }
+        // First, so a mention made on the keystroke that closed the picker
+        // is kept whatever follows.
+        let kept = self.keep_folder_mentions();
         let open = self.active_editing_leaf_ref().is_some_and(|leaf| {
             !leaf.view().read_only
                 && matches!(&leaf.view().overlay, Overlay::Entity(picker) if !picker.move_mode && !picker.link_mode)
@@ -254,11 +257,45 @@ impl MainView {
         if !open {
             self.assignments.picker_open = false;
             self.assignments.threads = None;
-            return false;
+            return kept;
         }
-        let Some(workspace) = self.assignment_home() else {
-            return false;
+        let bots = self.sync_bot_mentions();
+        let mut section = bots.unwrap_or_default();
+        section
+            .choices
+            .extend(self.directory_files.mention_choices.iter().cloned());
+        let Some(leaf) = self.active_editing_leaf() else {
+            return kept;
         };
+        let changed = leaf.set_entity_extras(section) | kept;
+        if !koru_features::bots() {
+            return changed;
+        }
+        if let Overlay::Entity(picker) = &mut leaf.view_mut().overlay
+            && let Some(id) = picker.take_bot_thread_request()
+        {
+            let bot = self
+                .assignments
+                .bots
+                .iter()
+                .find(|b| b.id.as_uuid().to_string() == id)
+                .map(|b| b.id);
+            self.assignments.requested_bot = id;
+            self.assignments.threads =
+                background(move |c| work::threads(c, bot.ok_or(Key::AssignUnavailable)?));
+            return true;
+        }
+        changed
+    }
+
+    /// The Bots of the workspace the document in front belongs to, as the
+    /// `@` picker's section. `None` where Bots are not part of this build,
+    /// or the document has no home to ask.
+    fn sync_bot_mentions(&mut self) -> Option<ExtraSection> {
+        if !koru_features::bots() {
+            return None;
+        }
+        let workspace = self.assignment_home()?;
         if !self.assignments.picker_open || self.assignments.scope != Some(workspace) {
             self.assignments.load(workspace);
             // A roster already on screen is usable immediately, including
@@ -281,7 +318,7 @@ impl MainView {
             }
             self.assignments.picker_open = true;
         }
-        let section = ExtraSection {
+        Some(ExtraSection {
             role: ASSIGN_BOT.into(),
             label: t(crate::format::lang(), Key::BotsMentionKind).into(),
             icon: Some(koru_draw::icons::ROBOT),
@@ -293,28 +330,10 @@ impl MainView {
                     id: bot.id.as_uuid().to_string(),
                     title: bot.name.clone(),
                     note: None,
+                    folder: None,
                 })
                 .collect(),
-        };
-        let Some(leaf) = self.active_editing_leaf() else {
-            return false;
-        };
-        let changed = leaf.set_entity_extras(section);
-        if let Overlay::Entity(picker) = &mut leaf.view_mut().overlay
-            && let Some(id) = picker.take_bot_thread_request()
-        {
-            let bot = self
-                .assignments
-                .bots
-                .iter()
-                .find(|b| b.id.as_uuid().to_string() == id)
-                .map(|b| b.id);
-            self.assignments.requested_bot = id;
-            self.assignments.threads =
-                background(move |c| work::threads(c, bot.ok_or(Key::AssignUnavailable)?));
-            return true;
-        }
-        changed
+        })
     }
 
     pub(super) fn open_assignment_here(&mut self, ws: &koru_core::schema::WorkspaceDoc) -> bool {

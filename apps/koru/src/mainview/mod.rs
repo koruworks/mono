@@ -19055,7 +19055,8 @@ impl View for MainView {
             | self.maintain_canvas_runs()
             | self.maintain_canvas(ws)
             | self.drain_run_pill_open()
-            | self.drain_schedule_pill_open();
+            | self.drain_schedule_pill_open()
+            | self.drain_directory_pill_open();
         drop(prep_watch);
         let reminders_in_watch = koru_core::timing::Watch::start("views.reminders_in");
         let reminder_requested = self.drain_reminder_request();
@@ -21794,6 +21795,26 @@ impl MainView {
             for entry in entries {
                 if entry.kind == koru_core::explore::KIND_FOLDER {
                     folders.insert(entry.id.to_storage(), self.folder_tint(entry.id));
+                }
+            }
+        }
+        // A mentioned folder kept on disk, where its attached folder can be
+        // reached from the workspace in front: the tree's own blue. One this
+        // device cannot reach is left out, and its pill stays dimmed.
+        if !self.directory_files.mentions.is_empty() {
+            let external = koru_draw::pill::FolderTint::of(Some(
+                crate::panes::directory_tree::EXTERNAL_FOLDER_ACCENT,
+            ));
+            let mut reachable = std::collections::HashMap::new();
+            for (id, folder) in self.directory_files.mentions.iter() {
+                let active = *reachable
+                    .entry(folder.root)
+                    .or_insert_with(|| self.directory_root_active(folder.root));
+                if active {
+                    folders.insert(
+                        koru_editor::pillinfo::directory_entity_key(&id.to_string()),
+                        external,
+                    );
                 }
             }
         }

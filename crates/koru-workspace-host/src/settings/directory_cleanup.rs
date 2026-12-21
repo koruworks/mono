@@ -48,6 +48,7 @@ impl Settings {
     pub fn forget_directory_root(&mut self, root: DirectoryRootId) {
         self.forget_directory_matching(|tab| keep(tab, root));
         self.directory_recents.remove_root(root);
+        self.directory_mentions.remove_root(root);
     }
     pub fn forget_directory_entry(
         &mut self,

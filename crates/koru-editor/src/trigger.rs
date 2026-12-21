@@ -210,6 +210,25 @@ impl PillSpec {
         }
     }
 
+    /// **A folder of the host's own chosen from the `@` picker** — one kept
+    /// on disk, which is no document. Its pill records the host's id for it
+    /// under the role the host named, as a mention does, and is drawn as the
+    /// folder it is.
+    pub fn host_folder(
+        label: impl Into<String>,
+        target: MentionTarget,
+        tint: koru_draw::pill::FolderTint,
+    ) -> Self {
+        Self {
+            kind: PillKind::Folder(tint),
+            label: label.into(),
+            date: None,
+            url: None,
+            document: None,
+            mention: Some(target),
+        }
+    }
+
     /// A mention chosen from the entity picker's host-fed section.
     pub fn mention(label: impl Into<String>, target: MentionTarget) -> Self {
         Self {

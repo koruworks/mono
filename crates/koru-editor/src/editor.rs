@@ -4441,6 +4441,15 @@ pub trait Editing {
     /// library, so the attribute is a reference to it — which is what lets a
     /// kanban group by assignee without parsing any text.
     fn attr_for(&mut self, ws: &mut WorkspaceDoc, spec: &PillSpec) -> Attr {
+        // A folder of the host's own has no document: its pill records the
+        // host's id for it under the role the host named.
+        if let (PillKind::Folder(_), Some(target)) = (spec.kind, &spec.mention) {
+            return Attr::labelled(
+                target.role.clone(),
+                AttrValue::Text(target.id.clone()),
+                spec.label.clone(),
+            );
+        }
         match spec.kind {
             PillKind::Date => Attr::new(
                 "due",
@@ -4634,6 +4643,11 @@ pub trait Editing {
             return;
         }
         let attr = self.attr_for(ws, &spec);
+        if matches!(spec.kind, PillKind::Folder(_))
+            && let Some(target) = &spec.mention
+        {
+            self.view_mut().committed_mentions.push(target.clone());
+        }
         ws.checkpoint();
         if end > start {
             let _ = ws.delete_text(id, start..end);
@@ -8580,6 +8594,7 @@ pub trait Editing {
         if self.body().assignment_behind(i, attr).is_some()
             || self.entity_document_behind(ws, i, attr).is_some()
             || self.document_behind(ws, i, attr).is_some()
+            || self.directory_folder_behind(ws, i, attr).is_some()
         {
             Some((i, attr))
         } else {
@@ -8868,6 +8883,12 @@ pub trait Editing {
             self.view_mut().wants_schedule_open = Some((schedule, where_));
             return true;
         }
+        // A folder kept on disk is the container's to show: only it knows
+        // which folder the pill's id names on this device.
+        if let Some(folder) = self.directory_folder_behind(ws, row, attr) {
+            self.view_mut().wants_directory_open = Some((folder, where_));
+            return true;
+        }
         if let Some(run) = self.run_behind(ws, row, attr) {
             self.view_mut().wants_run_open = Some((run, where_));
             return true;
@@ -8946,6 +8967,26 @@ pub trait Editing {
         Some(found.as_document_reference()?.document)
     }
 
+    /// The id a pill for a folder kept on disk carries, when `attr` is one.
+    fn directory_folder_behind(
+        &self,
+        ws: &WorkspaceDoc,
+        row: usize,
+        attr: AttrId,
+    ) -> Option<String> {
+        let node = ws.read(self.body().rows.get(row)?.id).ok()?;
+        let found = node
+            .content
+            .attrs()
+            .iter()
+            .find(|a| a.id == attr)
+            .filter(|a| a.role == koru_core::attributes::ROLE_DIRECTORY_FOLDER)?;
+        match &found.value {
+            AttrValue::Text(folder) if !folder.is_empty() => Some(folder.clone()),
+            _ => None,
+        }
+    }
+
     fn schedule_behind(&self, ws: &WorkspaceDoc, row: usize, attr: AttrId) -> Option<String> {
         let node = ws.read(self.body().rows.get(row)?.id).ok()?;
         let found = node
@@ -8993,6 +9034,17 @@ pub trait Editing {
 
     fn take_wants_schedule_open(&mut self) -> Option<(String, OpenWhere)> {
         self.view_mut().wants_schedule_open.take()
+    }
+
+    /// The folder kept on disk a click or an Enter asked to show, by the id
+    /// its pill carries.
+    fn take_wants_directory_open(&mut self) -> Option<(String, OpenWhere)> {
+        self.view_mut().wants_directory_open.take()
+    }
+
+    /// The host's own folders mentioned since this was last asked.
+    fn take_committed_mentions(&mut self) -> Vec<crate::trigger::MentionTarget> {
+        std::mem::take(&mut self.view_mut().committed_mentions)
     }
 
     fn take_wants_schedule_menu(&mut self) -> Option<String> {
@@ -12989,7 +13041,8 @@ mod tests {
                 choices: vec![ExtraChoice {
                     id: "bot-id".into(),
                     title: "CFO".into(),
-                    note: None
+                    note: None,
+                    folder: None,
                 }],
                 ..Default::default()
             }));
@@ -13000,6 +13053,105 @@ mod tests {
                 (key == NamedKey::Enter).then(|| "bot-id".into())
             );
         }
+    }
+
+    /// **A folder kept on disk is mentioned by an id only its host can
+    /// read** (the user, 2026-12-20: "Allow me to @ reference folders and
+    /// external folders"; and of what the pill saves, 2026-12-21, "Name +
+    /// private id").
+    /// The record is the role, the id and the name, never where the folder
+    /// is. The pill is a folder's, dimmed until the host says this device can
+    /// reach it, and following it asks the host to show the folder.
+    #[test]
+    fn a_disk_folder_is_mentioned_by_an_id_and_shown_by_its_host() {
+        use crate::components::entity_picker::{ExtraChoice, ExtraFolder, ExtraSection};
+        use koru_core::attributes::ROLE_DIRECTORY_FOLDER;
+        use koru_draw::pill::{FolderTint, PillKind};
+        let blue = FolderTint::of(Some("blue"));
+        let (mut ws, mut e) = editor_over(&[""]);
+        e.view.active = true;
+        let type_ = |e: &mut Editor, ws: &mut WorkspaceDoc, text: &str| {
+            e.key(
+                ws,
+                &Key::Character(text.into()),
+                Some(text),
+                ModifiersState::empty(),
+            );
+        };
+        type_(&mut e, &mut ws, "@");
+        e.set_entity_extras(ExtraSection {
+            choices: vec![ExtraChoice {
+                id: "folder-id".into(),
+                title: "Reports".into(),
+                note: None,
+                folder: Some(ExtraFolder {
+                    role: ROLE_DIRECTORY_FOLDER.into(),
+                    label: "External folder".into(),
+                    tint: blue,
+                }),
+            }],
+            ..Default::default()
+        });
+        type_(&mut e, &mut ws, "r");
+        e.key(
+            &mut ws,
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+        );
+        assert!(!e.view.overlay.is_open());
+
+        let node = e.body.rows[0].id;
+        let read = ws.read(node).unwrap();
+        let attrs = read.content.attrs();
+        assert_eq!(attrs.len(), 1);
+        assert_eq!(attrs[0].role, ROLE_DIRECTORY_FOLDER);
+        assert_eq!(attrs[0].value, AttrValue::Text("folder-id".into()));
+        assert_eq!(attrs[0].label.as_deref(), Some("Reports"));
+        let text = read.content.as_text().unwrap_or_default();
+        assert!(
+            !text.contains('@') && !text.contains('r'),
+            "the `@r` is gone"
+        );
+        // The host is told, once, so it can keep what the id names.
+        assert_eq!(
+            e.take_committed_mentions(),
+            vec![crate::trigger::MentionTarget {
+                role: ROLE_DIRECTORY_FOLDER.into(),
+                id: "folder-id".into(),
+            }]
+        );
+        assert!(e.take_committed_mentions().is_empty());
+
+        let pill = |e: &Editor| e.body.rows[0].pills.values().next().unwrap().clone();
+        assert_eq!(pill(&e).label, "Reports");
+        assert_eq!(pill(&e).kind, PillKind::Folder(FolderTint::PLAIN));
+        assert!(pill(&e).dangling, "nobody has said it can be reached");
+
+        let reachable = std::sync::Arc::new(std::collections::HashMap::from([(
+            crate::pillinfo::directory_entity_key("folder-id"),
+            blue,
+        )]));
+        assert!(e.set_entity_folders(&reachable));
+        assert_eq!(pill(&e).kind, PillKind::Folder(blue));
+        assert!(!pill(&e).dangling);
+        // Typing on the row reads its pills again; the host's answer stays.
+        type_(&mut e, &mut ws, "x");
+        assert_eq!(pill(&e).kind, PillKind::Folder(blue));
+        assert!(!pill(&e).dangling);
+
+        let attr = *e.body.rows[0].pills.keys().next().unwrap();
+        assert!(e.follow_document_pill(&ws, 0, attr, OpenWhere::SameTab));
+        assert_eq!(
+            e.take_wants_directory_open(),
+            Some(("folder-id".into(), OpenWhere::SameTab))
+        );
+
+        // A device that cannot reach the folder keeps the name, dimmed.
+        assert!(e.set_entity_folders(&std::sync::Arc::new(std::collections::HashMap::new())));
+        assert_eq!(pill(&e).kind, PillKind::Folder(FolderTint::PLAIN));
+        assert!(pill(&e).dangling);
+        assert_eq!(pill(&e).label, "Reports");
     }
 
     #[test]
@@ -13066,6 +13218,7 @@ mod tests {
                         id: bot.clone(),
                         title: "CFO".into(),
                         note: None,
+                        folder: None,
                     }],
                     ..Default::default()
                 });
@@ -13081,6 +13234,7 @@ mod tests {
                 id: thread.to_string(),
                 title: "Forecast".into(),
                 note: None,
+                folder: None,
             }])
         ));
         editor.key(

@@ -128,6 +128,7 @@ pub(crate) fn section(lang: Lang, asker: Option<&Asker>, listed: &[Listed]) -> E
             note: bot
                 .paused
                 .then(|| t(lang, Words::BotsMentionPaused).to_owned()),
+            folder: None,
         })
         // A Bot with no name cannot be picked by name.
         .filter(|choice| !choice.title.is_empty())

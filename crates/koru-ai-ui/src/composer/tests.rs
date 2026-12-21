@@ -917,11 +917,13 @@ fn bots() -> ExtraSection {
                 id: CFO.into(),
                 title: "CFO".into(),
                 note: None,
+                folder: None,
             },
             ExtraChoice {
                 id: LEGAL.into(),
                 title: "Legal".into(),
                 note: Some("Paused".into()),
+                folder: None,
             },
         ],
     }

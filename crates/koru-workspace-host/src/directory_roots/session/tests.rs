@@ -196,3 +196,79 @@ fn copied_sessions_discard_unknown_roots_and_binding_removal_clears_references()
     recent.remove_root(root());
     assert!(recent.as_slice().is_empty());
 }
+
+fn folder(path: &str) -> koru_api_client::directory_roots::DirectoryTarget {
+    koru_api_client::directory_roots::DirectoryTarget {
+        root: root(),
+        relative: DirectoryPath::from_path(std::path::Path::new(path)),
+    }
+}
+
+fn mention(n: u128) -> uuid::Uuid {
+    uuid::Uuid::from_u128(n)
+}
+
+#[test]
+fn a_mentioned_folder_is_kept_by_its_pills_id_and_read_back() {
+    let mut mentions = FolderMentions::default();
+    assert!(mentions.record(mention(1), folder("")));
+    assert!(mentions.record(mention(2), folder("Clients/Big, Corp=1|x")));
+    let text = mentions.to_storage();
+    // One settings line: nothing in a name can end the row or the line.
+    assert_eq!(text.matches(',').count(), 1);
+    assert!(!text.contains('\n'));
+    // The attached folder itself is a row without a path.
+    assert!(text.ends_with(&format!("{}=dirfolder:{ROOT}", mention(1))));
+
+    let read = FolderMentions::parse(&text);
+    assert_eq!(read, mentions);
+    assert_eq!(read.get(mention(1)), Some(&folder("")));
+    assert_eq!(
+        read.id_of(&folder("Clients/Big, Corp=1|x")),
+        Some(mention(2))
+    );
+    assert_eq!(read.get(mention(3)), None);
+}
+
+#[test]
+fn a_folder_is_mentioned_under_one_id_and_an_id_names_one_folder() {
+    let mut mentions = FolderMentions::default();
+    assert!(mentions.record(mention(1), folder("a")));
+    assert!(!mentions.record(mention(1), folder("a")), "already known");
+    // The same folder under a newer id: the older row gives way.
+    assert!(mentions.record(mention(2), folder("a")));
+    assert_eq!(mentions.iter().count(), 1);
+    assert_eq!(mentions.id_of(&folder("a")), Some(mention(2)));
+    // A path that leaves the attached folder is never kept.
+    assert!(!mentions.record(mention(3), folder("../outside")));
+    assert_eq!(mentions.get(mention(3)), None);
+}
+
+#[test]
+fn a_mention_follows_a_rename_and_goes_with_its_attached_folder() {
+    let mut mentions = FolderMentions::default();
+    mentions.record(mention(1), folder("old"));
+    mentions.record(mention(2), folder("old/inside"));
+    mentions.record(mention(3), folder("other"));
+    mentions.remap(&folder("old"), &folder("new"), true);
+    assert_eq!(mentions.get(mention(1)), Some(&folder("new")));
+    assert_eq!(mentions.get(mention(2)), Some(&folder("new/inside")));
+    assert_eq!(mentions.get(mention(3)), Some(&folder("other")));
+
+    mentions.retain_known_roots(|known| known == root());
+    assert_eq!(mentions.iter().count(), 3);
+    mentions.remove_root(root());
+    assert!(mentions.is_empty());
+}
+
+#[test]
+fn a_damaged_mention_row_is_dropped_and_its_neighbors_are_kept() {
+    let good = format!("{}=dirfolder:{ROOT}", mention(7));
+    let read = FolderMentions::parse(&format!(
+        "nonsense,{}=dirfile:{ROOT},{good},not-an-id=dirfolder:{ROOT},{}=dirfolder:{ROOT}|path=zz",
+        mention(8),
+        mention(9),
+    ));
+    assert_eq!(read.to_storage(), good);
+    assert!(FolderMentions::parse("").is_empty());
+}

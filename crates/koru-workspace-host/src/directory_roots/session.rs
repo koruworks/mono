@@ -13,6 +13,10 @@ use koru_store_core::directory_roots::{DirectoryPath, DirectoryRootId};
 
 pub const MAX_RECENT_FILES: usize = 8;
 
+/// How many mentioned folders the device remembers. Far more than a person
+/// mentions; a bound so the settings line cannot grow without one.
+pub const MAX_FOLDER_MENTIONS: usize = 2048;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FileTabRef {
     root: DirectoryRootId,
@@ -162,6 +166,200 @@ impl RecentFiles {
             }
         }
         Self(files)
+    }
+}
+
+/// **The folders on disk this device's documents mention**, each under the
+/// random id its pill carries (`koru_core::attributes::ROLE_DIRECTORY_FOLDER`).
+///
+/// A document holds the id and the folder's name and nothing else: where the
+/// folder is belongs to this installation and never syncs. This table is the
+/// other half, kept in the local settings file beside the file recents. One
+/// row per folder, newest first; a row whose attached folder is removed goes
+/// with it, and a row follows a rename or a move made in Koru.
+///
+/// The attached folder itself is a row with an empty path, which a file's
+/// token cannot spell, so a row is `<id>=dirfolder:<root>` or
+/// `<id>=dirfolder:<root>|path=<the file token's path encoding>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderMentions(
+    Vec<(
+        uuid::Uuid,
+        koru_api_client::directory_roots::DirectoryTarget,
+    )>,
+);
+
+impl FolderMentions {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Every mentioned folder with its id, newest first.
+    pub fn iter(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            uuid::Uuid,
+            &koru_api_client::directory_roots::DirectoryTarget,
+        ),
+    > {
+        self.0.iter().map(|(id, folder)| (*id, folder))
+    }
+
+    /// The folder a pill's id names, if this device made that mention.
+    pub fn get(
+        &self,
+        id: uuid::Uuid,
+    ) -> Option<&koru_api_client::directory_roots::DirectoryTarget> {
+        self.0
+            .iter()
+            .find_map(|(known, folder)| (*known == id).then_some(folder))
+    }
+
+    /// The id `folder` is already mentioned under.
+    pub fn id_of(
+        &self,
+        folder: &koru_api_client::directory_roots::DirectoryTarget,
+    ) -> Option<uuid::Uuid> {
+        self.0
+            .iter()
+            .find_map(|(id, known)| (known == folder).then_some(*id))
+    }
+
+    /// Remember that `id` names `folder`. `false` for a path that is not a
+    /// plain path inside its attached folder, and for a row already here.
+    /// One row per folder and per id: the older row gives way.
+    pub fn record(
+        &mut self,
+        id: uuid::Uuid,
+        folder: koru_api_client::directory_roots::DirectoryTarget,
+    ) -> bool {
+        if !valid_folder(&folder.relative) || self.get(id) == Some(&folder) {
+            return false;
+        }
+        self.0
+            .retain(|(known, target)| *known != id && target != &folder);
+        self.0.insert(0, (id, folder));
+        self.0.truncate(MAX_FOLDER_MENTIONS);
+        true
+    }
+
+    pub fn remove_root(&mut self, root: DirectoryRootId) {
+        self.0.retain(|(_, folder)| folder.root != root);
+    }
+
+    pub fn retain_known_roots(&mut self, mut known: impl FnMut(DirectoryRootId) -> bool) {
+        self.0.retain(|(_, folder)| known(folder.root));
+    }
+
+    /// A folder was renamed or moved in Koru: its mentions, and those of the
+    /// folders inside it, follow it.
+    pub fn remap(
+        &mut self,
+        source: &koru_api_client::directory_roots::DirectoryTarget,
+        destination: &koru_api_client::directory_roots::DirectoryTarget,
+        subtree: bool,
+    ) {
+        for (_, folder) in &mut self.0 {
+            if let Some(mapped) = super::rename::remap(folder, source, destination, subtree) {
+                *folder = mapped;
+            }
+        }
+    }
+
+    pub fn to_storage(&self) -> String {
+        self.0
+            .iter()
+            .map(|(id, folder)| {
+                let mut row = format!("{id}=dirfolder:{}", folder.root);
+                if !is_empty(&folder.relative) {
+                    row.push_str("|path=");
+                    row.push_str(&encode_path(&folder.relative));
+                }
+                row
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub fn parse(value: &str) -> Self {
+        let mut mentions = Self::default();
+        // Written newest first, and `record` puts the newest first.
+        for row in value.split(',').rev() {
+            let Some((id, token)) = row.trim().split_once('=') else {
+                continue;
+            };
+            let Some(token) = token.strip_prefix("dirfolder:") else {
+                continue;
+            };
+            let (root, relative) = match token.split_once("|path=") {
+                Some((root, encoded)) => (root, decode_path(encoded)),
+                None => (token, Some(empty_path())),
+            };
+            if let (Ok(id), Some(root), Some(relative)) = (
+                uuid::Uuid::parse_str(id),
+                DirectoryRootId::parse(root),
+                relative,
+            ) {
+                mentions.record(
+                    id,
+                    koru_api_client::directory_roots::DirectoryTarget { root, relative },
+                );
+            }
+        }
+        mentions
+    }
+}
+
+/// The path of an attached folder itself, in this platform's spelling.
+fn empty_path() -> DirectoryPath {
+    DirectoryPath::from_path(std::path::Path::new(""))
+}
+
+fn is_empty(path: &DirectoryPath) -> bool {
+    match path {
+        DirectoryPath::UnixBytes(bytes) => bytes.is_empty(),
+        DirectoryPath::WindowsWide(units) => units.is_empty(),
+    }
+}
+
+/// The attached folder itself, or a plain path inside it.
+fn valid_folder(path: &DirectoryPath) -> bool {
+    is_empty(path) || valid_relative(path)
+}
+
+fn encode_path(path: &DirectoryPath) -> String {
+    let mut payload = Vec::new();
+    match path {
+        DirectoryPath::UnixBytes(bytes) => {
+            payload.extend_from_slice(b"u8:");
+            payload.extend_from_slice(bytes);
+        }
+        DirectoryPath::WindowsWide(units) => {
+            payload.extend_from_slice(b"w16:");
+            for unit in units {
+                payload.extend_from_slice(&unit.to_le_bytes());
+            }
+        }
+    }
+    percent_encode(&payload)
+}
+
+fn decode_path(encoded: &str) -> Option<DirectoryPath> {
+    let payload = percent_decode(encoded)?;
+    if let Some(bytes) = payload.strip_prefix(b"u8:") {
+        Some(DirectoryPath::UnixBytes(bytes.to_vec()))
+    } else if let Some(bytes) = payload.strip_prefix(b"w16:") {
+        (bytes.len() % 2 == 0).then(|| {
+            DirectoryPath::WindowsWide(
+                bytes
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .collect(),
+            )
+        })
+    } else {
+        None
     }
 }
 

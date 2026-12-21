@@ -20,7 +20,7 @@
 //! none of the new keys still opens. The worst case is one clean first run,
 //! never a failure to start.
 
-use crate::directory_roots::session::{FileTabRef, RecentFiles};
+use crate::directory_roots::session::{FileTabRef, FolderMentions, RecentFiles};
 mod directory_cleanup;
 mod directory_rename;
 use koru_settings::FontSetting;
@@ -1157,6 +1157,10 @@ pub struct Settings {
     pub recents: Vec<DocumentId>,
     /// Independent local file recents, bounded independently of native documents.
     pub directory_recents: RecentFiles,
+    /// The folders on disk this device's documents mention, by the id each
+    /// mention's pill carries. Local, like the recents: a document never
+    /// says where a folder is.
+    pub directory_mentions: FolderMentions,
     /// The last clear of Recent this window acted on, as the gateway told it;
     /// `0` is none. Clearing is profile-wide and can happen while the window
     /// is closed, so it is compared when the window opens. A token: equal or
@@ -1669,6 +1673,7 @@ impl Default for Settings {
             sessions: Vec::new(),
             recents: Vec::new(),
             directory_recents: RecentFiles::default(),
+            directory_mentions: FolderMentions::default(),
             recents_cleared_at_ms: 0,
             pinned_tabs: Vec::new(),
             pinned_tab: None,
@@ -2602,6 +2607,7 @@ impl Settings {
                         .collect();
                 }
                 "directory_recents" => s.directory_recents = RecentFiles::parse(value),
+                "directory_mentions" => s.directory_mentions = FolderMentions::parse(value),
                 "recents_cleared_at_ms" => {
                     s.recents_cleared_at_ms = value.trim().parse().unwrap_or(0);
                 }
@@ -2895,6 +2901,14 @@ impl Settings {
             "directory_recents={}\n",
             self.directory_recents.to_storage()
         ));
+        // Written only when there is one: a file with no mention is the file
+        // it was before mentions existed.
+        if !self.directory_mentions.is_empty() {
+            out.push_str(&format!(
+                "directory_mentions={}\n",
+                self.directory_mentions.to_storage()
+            ));
+        }
         if self.recents_cleared_at_ms != 0 {
             out.push_str(&format!(
                 "recents_cleared_at_ms={}\n",

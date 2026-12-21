@@ -32,6 +32,7 @@ impl MainView {
         // works on the *active* document still says `ws`.
         self.recents = settings.recents.clone();
         self.directory_files.recents = settings.directory_recents.clone();
+        self.directory_files.mentions = settings.directory_mentions.clone();
         self.opened.restore_cleared(settings.recents_cleared_at_ms);
         self.recents_stale = true;
         // Set rather than slid: motion on startup is motion nobody asked for,
@@ -206,6 +207,7 @@ impl MainView {
         settings.tab = self.panes.focused().tabs().main_active();
         settings.recents = self.recents.clone();
         settings.directory_recents = self.directory_files.recents.clone();
+        settings.directory_mentions = self.directory_files.mentions.clone();
         settings.recents_cleared_at_ms = self.opened.cleared_at;
         // Only this workspace's row is touched: writing the field would
         // discard every other workspace's, which is precisely the bug that made
