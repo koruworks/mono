@@ -348,3 +348,70 @@ fn a_page_follows_its_folder_through_a_rename() {
     let place = page(&view).disk_place.expect("a place");
     assert_eq!(view.disk_place_target(place), Some(papers));
 }
+
+/// **A folder removed outside Koru just stops being shown** (the user,
+/// 2026-12-20: "I deleted from the file explorer, that's ok, shouldn't be
+/// such a big error message"): its row leaves the tree at once, the page over
+/// it moves up to the folder that held it, and nothing is said.
+#[test]
+fn a_folder_gone_from_disk_leaves_quietly() {
+    let (mut view, _workspace, top) = attached();
+    let docs = target(top.root, Path::new("docs"));
+    let inner = target(top.root, Path::new("docs/inner"));
+    view.directory_ui.listings.push((
+        docs.clone(),
+        listing(vec![entry("docs/inner", DirectoryEntryKind::Directory, 0)]),
+    ));
+    view.directory_ui.listings.push((inner.clone(), listing(vec![])));
+    view.directory_ui.expanded.extend([top.clone(), docs.clone()]);
+    view.directory_action(Action::OpenFolder(inner.clone()));
+    assert_eq!(page(&view).disk.as_ref(), Some(&inner));
+    let tabs = view.tabs().len();
+
+    view.disk_entry_gone(&docs);
+
+    assert!(view.error.is_none(), "not a failure to report");
+    assert_eq!(view.directory_ui.expanded, [top.clone()]);
+    assert!(
+        view.directory_ui
+            .listings
+            .iter()
+            .all(|(folder, _)| folder == &top),
+        "nothing inside it is still listed"
+    );
+    let (_, above) = &view.directory_ui.listings[0];
+    assert!(
+        above.entries.iter().all(|entry| entry.name != "docs"),
+        "its row is gone before the folder above is read again"
+    );
+    assert_eq!(view.tabs().len(), tabs, "the tab stays");
+    assert_eq!(page(&view).disk.as_ref(), Some(&top), "one folder up");
+    assert_eq!(view.tabs().active_tab().label, "notes");
+    assert!(view.directory_ui.refresh_requested.get());
+}
+
+/// **A folder that cannot be read says so once**: it is read again on every
+/// refresh, and the same dialog each time the window comes forward is noise.
+#[test]
+fn an_unreadable_folder_is_reported_once() {
+    let (mut view, _workspace, top) = attached();
+    let docs = target(top.root, Path::new("docs"));
+    let fail = |view: &mut MainView| {
+        let ticket = view
+            .directory_ui
+            .generations
+            .issue(RequestKind::Listing(docs.clone()));
+        let (send, receiver) = mpsc::channel();
+        send.send(Err("filesystem_error: Access is denied.".into()))
+            .unwrap();
+        view.directory_ui.jobs.push(Job { ticket, receiver });
+        view.maintain_directories();
+    };
+    // The first pass settles which workspace the listings belong to.
+    view.maintain_directories();
+    fail(&mut view);
+    assert!(view.error.take().is_some(), "said the first time");
+    assert!(view.directory_ui.unavailable.contains(&docs));
+    fail(&mut view);
+    assert!(view.error.is_none(), "and not again");
+}

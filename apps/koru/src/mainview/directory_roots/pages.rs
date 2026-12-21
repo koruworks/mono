@@ -421,12 +421,57 @@ impl MainView {
         let folder = folder.clone();
         self.directory_ui
             .work(RequestKind::Listing(folder.clone()), move |client| {
-                client
-                    .directory_roots()
-                    .entries(&folder)
-                    .map(|listing| Answer::Listing(folder, listing))
-                    .map_err(|error| error.to_string())
+                listing(&client, folder)
             });
+    }
+
+    /// **`gone` is no longer on disk** — removed or moved outside Koru, or
+    /// sent to the Recycle Bin from its menu. Nothing goes on showing it: its
+    /// row and the rows inside it leave the tree, and a page over it, or over
+    /// a folder inside it, moves up to the folder that held it, as a file
+    /// manager's window does. Nothing is said: this is not a failure.
+    pub(in crate::mainview) fn disk_entry_gone(&mut self, gone: &DirectoryTarget) {
+        let within = |item: &DirectoryTarget| {
+            koru_workspace_host::directory_roots::rename::remap(item, gone, gone, true).is_some()
+        };
+        let Some(above) = gone
+            .relative
+            .to_path_buf()
+            .ok()
+            .and_then(|path| path.parent().map(|parent| target(gone.root, parent)))
+        else {
+            return;
+        };
+        self.directory_ui.expanded.retain(|item| !within(item));
+        self.directory_ui.listings.retain(|(item, _)| !within(item));
+        self.directory_ui.unavailable.retain(|item| !within(item));
+        // Its row goes now, not when the folder above is next read.
+        if let Some((_, listing)) = self
+            .directory_ui
+            .listings
+            .iter_mut()
+            .find(|(folder, _)| folder == &above)
+        {
+            listing
+                .entries
+                .retain(|entry| entry.relative != gone.relative);
+        }
+        let mut pages = Vec::new();
+        for (_, group) in self.panes.iter_groups() {
+            for tab in group.tabs().iter() {
+                if matches!(&tab.view, TabView::Library(page)
+                    if page.disk.as_ref().is_some_and(&within))
+                {
+                    pages.push(tab.id);
+                }
+            }
+        }
+        for tab in pages {
+            self.become_disk_folder(tab, above.clone());
+        }
+        // What the folder above holds now is read again: the truth is the
+        // disk's, not this subtraction.
+        self.directory_ui.refresh_requested.set(true);
     }
 
     /// **An open page asks for its folder's listing**, as an open row in the

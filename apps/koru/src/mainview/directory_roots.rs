@@ -36,6 +36,28 @@ fn target(root: DirectoryRootId, relative: &Path) -> DirectoryTarget {
 fn app_id(id: koru_store_core::ids::WorkspaceId) -> WorkspaceId {
     WorkspaceId::from_uuid(id.as_uuid())
 }
+/// **What `folder` holds, asked of the gateway.** A folder inside an attached
+/// one that is no longer on disk is an answer of its own, not a failure
+/// (the user, 2026-12-20: "I deleted from the file explorer, that's ok,
+/// shouldn't be such a big error message"): somebody removed or moved it
+/// outside Koru, and all there is to do is stop showing it. The attached
+/// folder itself going missing is still reported.
+fn listing(client: &koru_api_client::Client, folder: DirectoryTarget) -> Result<Answer, String> {
+    use koru_api_client::directory_roots::PublicError;
+    match client.directory_roots().entries(&folder) {
+        Ok(listing) => Ok(Answer::Listing(folder, listing)),
+        Err(PublicError::Failure(failure))
+            if failure.code == "not_found"
+                && folder
+                    .relative
+                    .to_path_buf()
+                    .is_ok_and(|path| !path.as_os_str().is_empty()) =>
+        {
+            Ok(Answer::Gone(folder))
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
 fn store_id(id: WorkspaceId) -> koru_store_core::ids::WorkspaceId {
     koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid())
 }
@@ -56,6 +78,8 @@ fn resolved_owner(
 }
 
 enum Answer {
+    /// The folder asked about is no longer on disk.
+    Gone(DirectoryTarget),
     Snapshot(DirectoryRootsSnapshot),
     Resolved(
         PathBuf,
@@ -697,11 +721,7 @@ impl MainView {
                     self.directory_ui.expanded.push(target.clone());
                     self.directory_ui
                         .work(RequestKind::Listing(target.clone()), move |client| {
-                            client
-                                .directory_roots()
-                                .entries(&target)
-                                .map(|listing| Answer::Listing(target, listing))
-                                .map_err(|e| e.to_string())
+                            listing(&client, target)
                         });
                 }
                 true
@@ -928,11 +948,7 @@ impl MainView {
                 if self.directory_ui.jobs.iter().any(|job| matches!(&job.ticket.kind, RequestKind::Listing(pending) if pending == &target)) { continue; }
                 self.directory_ui
                     .work(RequestKind::Listing(target.clone()), move |client| {
-                        client
-                            .directory_roots()
-                            .entries(&target)
-                            .map(|listing| Answer::Listing(target, listing))
-                            .map_err(|error| error.to_string())
+                        listing(&client, target)
                     });
             }
         }
@@ -1003,9 +1019,12 @@ impl MainView {
                         continue;
                     }
                     if let RequestKind::Listing(target) = &ticket.kind {
-                        if !self.directory_ui.unavailable.contains(target) {
-                            self.directory_ui.unavailable.push(target.clone());
+                        // A folder already known not to be readable is read
+                        // again on every refresh; saying so once is enough.
+                        if self.directory_ui.unavailable.contains(target) {
+                            continue;
                         }
+                        self.directory_ui.unavailable.push(target.clone());
                     }
                     if ticket.launch().is_some() {
                         self.cancel_directory_launch();
@@ -1015,6 +1034,7 @@ impl MainView {
                         error,
                     )))
                 }
+                Ok(Answer::Gone(target)) => self.disk_entry_gone(&target),
                 Ok(Answer::Snapshot(snapshot)) => {
                     self.directory_ui.install_snapshot(&ticket, snapshot);
                 }
