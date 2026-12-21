@@ -516,8 +516,8 @@ fn main() -> std::io::Result<()> {
     );
     assert_eq!(fs::metadata(&production)?.creation_time(), creation);
     assert!(
-        !saved.recovery_paths.is_empty(),
-        "original must remain recoverable for possible late ADS edits"
+        saved.recovery_paths.is_empty(),
+        "the new file carries the original's streams, so no copy is kept"
     );
     assert_eq!(
         port.read_file(&attached, &relative)

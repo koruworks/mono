@@ -4,6 +4,8 @@
 //! Parent and file handles stay held across staging and publication. Two
 //! exclusive renames retain the original on failure; this is not a transaction
 //! or a cross-process compare-and-swap. The destination can briefly be absent.
+//! Once the published file is read back, the original is removed, so a save
+//! that worked leaves nothing beside the file.
 
 use super::*;
 use std::sync::Mutex;
@@ -146,11 +148,16 @@ pub(crate) fn save_observed(
         let expected_identity = staged.identity;
         drop(staged.file);
         let file = verify_published(root, relative, &expected_identity, bytes)?;
-        // Windows sharing locks apply per stream: another app can still edit
-        // or create ADS while the default stream is held. Do not delete the
-        // original and silently discard such a change. Retain the exact object
-        // as a recovery artifact until stream-aware retirement is supported.
-        let recovery_paths = vec![DirectoryPath::from_path(&backup)];
+        // The new file is on disk and read back, so the previous version has
+        // done its work and goes: a save leaves nothing beside the file. It
+        // stays, and is reported, only when it holds an alternate stream the
+        // new file does not (Windows sharing locks apply per stream, so one
+        // can be written while the default stream is held).
+        let recovery_paths = if handles::retire(original, &backup, &destination) {
+            Vec::new()
+        } else {
+            vec![DirectoryPath::from_path(&backup)]
+        };
         Ok(Saved {
             file,
             recovery_paths,

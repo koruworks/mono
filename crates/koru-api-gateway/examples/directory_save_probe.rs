@@ -177,15 +177,16 @@ fn journey(base: &Path) -> ProbeResult {
     let saved = ok(save(&root, &file, &baseline));
     assert_eq!(saved.file.bytes, EDITED);
     assert_ne!(saved.file.fingerprint, baseline.fingerprint);
-    assert_eq!(saved.recovery_paths.len(), 1);
-    assert_eq!(fs::read(saved.recovery_paths[0].to_path_buf()?)?, ORIGINAL);
+    // A save that worked leaves nothing beside the file: neither the stage
+    // nor the previous version.
+    assert!(saved.recovery_paths.is_empty());
     assert_eq!(fs::read(files.join("exact α日.txt"))?, EDITED);
     assert!(!fs::read_dir(&files)?.any(|entry| {
         entry
             .unwrap()
             .file_name()
             .to_string_lossy()
-            .starts_with(".koru-save-")
+            .starts_with(".koru-")
     }));
     refused(save(&root, &file, &baseline), "changed_on_disk");
     assert_eq!(fs::read(files.join("exact α日.txt"))?, EDITED);

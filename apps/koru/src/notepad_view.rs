@@ -335,8 +335,14 @@ impl NotepadView {
         let mut text = label(koru_i18n::Key::DirectoryRecoveryFiles).to_owned();
         for path in &self.recovery_paths {
             if let Ok(path) = path.to_path_buf() {
+                // As a person writes it: without the long-path prefix.
+                let shown = path.to_string_lossy();
+                let shown = match shown.strip_prefix(r"\\?\UNC\") {
+                    Some(rest) => format!(r"\\{rest}"),
+                    None => shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_owned(),
+                };
                 text.push('\n');
-                text.push_str(&path.to_string_lossy());
+                text.push_str(&shown);
             }
         }
         Some(text)
