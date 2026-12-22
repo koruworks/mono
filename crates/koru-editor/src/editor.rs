@@ -1003,6 +1003,7 @@ pub trait Editing {
             top_inset,
             scroll,
             viewport_h,
+            view.display_scale,
         );
         crate::draw::reserve_reminder_space(
             body,
@@ -1863,9 +1864,18 @@ pub trait Editing {
         let layout_w = view.view_mode.effective_w(view.viewport.0);
         // Room for any image still loading, resolved to rows before they are
         // positioned. Nothing at all when none is.
-        crate::pending_image::reserve(body, &view.pending_images, layout_w);
+        let display_scale = view.display_scale;
+        crate::pending_image::reserve(body, &view.pending_images, layout_w, display_scale);
         let (scroll, viewport_h) = (view.scroll, view.viewport.1);
-        rowlayout::reflow(&mut view.engine, body, layout_w, inset, scroll, viewport_h);
+        rowlayout::reflow(
+            &mut view.engine,
+            body,
+            layout_w,
+            inset,
+            scroll,
+            viewport_h,
+            display_scale,
+        );
         crate::draw::reserve_reminder_space(
             body,
             &mut view.engine,
@@ -1894,6 +1904,7 @@ pub trait Editing {
                     r.image.as_ref().expect("image row"),
                     r.align,
                     layout_w,
+                    display_scale,
                 );
                 (r.id, Rect::new(x, r.y, w, r.height))
             });
@@ -1913,10 +1924,19 @@ pub trait Editing {
             return;
         }
         let layout_w = view.view_mode.effective_w(view.viewport.0);
+        let display_scale = view.display_scale;
         rowlayout::build_row(&mut view.engine, row, layout_w);
-        crate::pending_image::reserve(body, &view.pending_images, layout_w);
+        crate::pending_image::reserve(body, &view.pending_images, layout_w, display_scale);
         let (scroll, viewport_h) = (view.scroll, view.viewport.1);
-        rowlayout::reflow(&mut view.engine, body, layout_w, inset, scroll, viewport_h);
+        rowlayout::reflow(
+            &mut view.engine,
+            body,
+            layout_w,
+            inset,
+            scroll,
+            viewport_h,
+            display_scale,
+        );
         crate::draw::reserve_reminder_space(
             body,
             &mut view.engine,
@@ -8255,7 +8275,8 @@ pub trait Editing {
         if let Anchor::RenameImage(node) = trigger.anchor {
             let row = self.body().row(node)?;
             let image = row.image.as_ref()?;
-            let (image_x, image_w, _) = rowlayout::image_display_box(image, row.align, layout_w);
+            let (image_x, image_w, _) =
+                rowlayout::image_display_box(image, row.align, layout_w, self.view().display_scale);
             let (w, h) = self.view().overlay.panel_size();
             let image_x = image_x + cx;
             let right = (vw - w - 8.0).max(8.0);
@@ -8472,7 +8493,7 @@ pub trait Editing {
         };
         let layout_w = view.view_mode.effective_w(view.viewport.0);
         let column_w = (layout_w - 2.0 * theme::MARGIN_X).max(160.0);
-        let start = rowlayout::image_display_size(img, layout_w);
+        let start = rowlayout::image_display_size(img, layout_w, view.display_scale);
         Some(ImageResize {
             node,
             handle,
@@ -9766,6 +9787,7 @@ pub trait Editing {
                         image,
                         row.align,
                         self.view().view_mode.effective_w(self.view().viewport.0),
+                        self.view().display_scale,
                     );
                     Rect::new(ix, row.y, iw, ih).contains(cx, doc_y)
                 }
@@ -10186,6 +10208,7 @@ pub trait Editing {
                 image,
                 row.align,
                 self.view().view_mode.effective_w(self.view().viewport.0),
+                self.view().display_scale,
             );
             if Rect::new(ix, row.y - self.view().scroll, iw, ih).contains(cx, y) {
                 let id = row.id;
@@ -12261,6 +12284,7 @@ mod tests {
             row.image.as_ref().expect("image"),
             row.align,
             e.view.viewport.0,
+            e.view.display_scale,
         );
         let y = row.y - e.view.scroll;
         assert!(e.mouse_double_click(&ws, x + w / 2.0, y + h / 2.0));
@@ -12559,6 +12583,7 @@ mod tests {
             row.image.as_ref().expect("image"),
             row.align,
             e.view.viewport.0,
+            e.view.display_scale,
         );
         let y = row.y - e.view.scroll;
         e.mouse_down(&mut ws, x + w / 2.0, y + h / 2.0, false);

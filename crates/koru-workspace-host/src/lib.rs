@@ -272,6 +272,11 @@ pub struct PastedImage {
     pub width: Option<u32>,
     /// True pixel height, if the decoder reported one.
     pub height: Option<u32>,
+    /// Declared display size in logical pixels when the clipboard source
+    /// explicitly scaled the picture down (`\picwgoal`×`\picscalex`, HTML
+    /// `<img width/height>`). Stored on `NodeMeta::image_size` rather than
+    /// overwriting the blob's true pixel dimensions.
+    pub display_size: Option<(u32, u32)>,
     /// A source name (filename stem, `<img alt>`, …) for the explore column;
     /// `None` when the source carried none (bitmap, RTF `\pict`).
     pub name: Option<String>,

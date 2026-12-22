@@ -814,6 +814,9 @@ pub struct ChatSurface {
     /// Whether the hosting window currently has focus. Unfocused visible
     /// windows slow the *Working for …* sweep to `UNFOCUSED_AMBIENT_FRAME`.
     window_focused: bool,
+    /// OS display scale (`>= 1.0`, with app zoom factored out) seen on the last
+    /// draw, used so pasted image previews never upscale past 1:1 physical pixels.
+    display_scale: f32,
     /// Documents whose title has been asked of the reader once already.
     titles_requested: HashSet<DocumentId>,
     /// A chip or a titled link was clicked: the document the host should open.
@@ -1514,6 +1517,7 @@ impl ChatSurface {
             bot_faces: HashMap::new(),
             working_bot: None,
             window_focused: true,
+            display_scale: 1.0,
             titles_requested: HashSet::new(),
             open_document_request: None,
             place_document_request: None,
@@ -4694,6 +4698,11 @@ impl ChatSurface {
         host: Option<owned::HostPaint<'_>>,
         caret_on: bool,
     ) {
+        let next_display_scale = koru_draw::image::display_scale(root);
+        if (self.display_scale - next_display_scale).abs() > 1e-4 {
+            self.display_scale = next_display_scale;
+            self.messages_dirty = true;
+        }
         let p = theme::p();
         scene::fill(
             canvas,
@@ -10149,6 +10158,7 @@ impl ChatSurface {
                 markdown,
                 blocks: Vec::new(),
                 attachments: Vec::new(),
+                display_scale: self.display_scale,
             });
         }
         if self.managed.is_none() && self.reply_pending() {
@@ -10247,11 +10257,13 @@ impl ChatSurface {
                 ),
                 blocks: Vec::new(),
                 attachments: Vec::new(),
+                display_scale: self.display_scale,
             }));
         }
         self.append_managed_live(&mut messages, old_managed, width);
         for message in &mut messages {
             message.bot_prose = bot;
+            message.display_scale = self.display_scale;
             for tile in &mut message.attachments {
                 tile.measure_chip(&mut self.engine, message.wrap_width);
             }
@@ -10387,6 +10399,7 @@ impl ChatSurface {
             sources: None,
             blocks: Vec::new(),
             attachments: tiles,
+            display_scale: self.display_scale,
         }
     }
 
@@ -10725,6 +10738,7 @@ impl ChatSurface {
                             &message.attachments,
                             message.wrap_width,
                             align_right,
+                            message.display_scale,
                         );
                         if !image_rects.is_empty() {
                             let origin_x = if align_right {
@@ -13272,8 +13286,12 @@ fn message_content_width(message: &MessageLayout) -> f32 {
         .map_or(0.0, |layout| layout.width());
     let body = if message.role == ChatRole::User && !message.attachments.is_empty() {
         if !message.has_user_bubble() {
-            let (rects, _) =
-                attachments::sent_image_tiles(&message.attachments, message.wrap_width, false);
+            let (rects, _) = attachments::sent_image_tiles(
+                &message.attachments,
+                message.wrap_width,
+                false,
+                message.display_scale,
+            );
             rects
                 .iter()
                 .map(|(rect, _)| rect.x + rect.w)
@@ -14152,6 +14170,37 @@ fn draw_image_covered(canvas: &mut Scene, root: Affine, loaded: &LoadedImage, re
     let x = rect.x + (rect.w - width) * 0.5;
     let y = rect.y + (rect.h - height) * 0.5;
     let transform = root * Affine::translate((x as f64, y as f64)) * Affine::scale(scale as f64);
+    canvas.draw_image(&loaded.brush, transform);
+}
+
+/// Draw `loaded` fitted inside `rect` without enlarging an un-downscaled
+/// bitmap past 1:1 physical pixels, snapping its device-pixel origin so 1:1
+/// screenshots land on pixel centers. When `thumbnail_capped` is true the
+/// image was already downscaled to the thumbnail ceiling, so fitting to `rect`
+/// fills the preview cleanly on HiDPI screens.
+fn draw_image_preview(
+    canvas: &mut Scene,
+    root: Affine,
+    loaded: &LoadedImage,
+    rect: Rect,
+    thumbnail_capped: bool,
+) {
+    let fit = (rect.w / loaded.width.max(1) as f32).min(rect.h / loaded.height.max(1) as f32);
+    let scale = if thumbnail_capped {
+        fit
+    } else {
+        fit.min(1.0 / koru_draw::image::display_scale(root))
+    };
+    let width = loaded.width as f32 * scale;
+    let height = loaded.height as f32 * scale;
+    let x = rect.x + (rect.w - width) * 0.5;
+    let y = rect.y + (rect.h - height) * 0.5;
+    let transform = koru_draw::image::fitted_transform(
+        root,
+        Rect::new(x, y, width, height),
+        loaded.width,
+        loaded.height,
+    );
     canvas.draw_image(&loaded.brush, transform);
 }
 

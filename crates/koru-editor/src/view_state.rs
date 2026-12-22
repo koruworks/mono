@@ -1126,6 +1126,11 @@ pub struct ViewState {
     /// The display scale (DPI times zoom) the last frame was drawn at, so
     /// work done off the event loop can size an image for it.
     pub drawn_scale: f64,
+    /// The OS display scale (DPI, with document zoom factored out) the last
+    /// frame was drawn at. Unresized images divide their physical pixel size by
+    /// this so they land at 1:1 physical pixels on HiDPI displays instead of
+    /// being enlarged and displayed pixelated.
+    pub display_scale: f32,
     /// The diagram whose text is open for editing in this view, if any. A
     /// reading position, like scroll — per view, never synced, and closed the
     /// moment the focus leaves the row.
@@ -1292,6 +1297,7 @@ impl Default for ViewState {
             pending_images: Vec::new(),
             reduced_motion: false,
             drawn_scale: 1.0,
+            display_scale: 1.0,
             diagram_text_open: None,
             diagram_requests: Vec::new(),
             wants_save_diagram_as: None,

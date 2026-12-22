@@ -7574,6 +7574,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             mime,
             width: Some(w),
             height: Some(h),
+            display_size: None,
             name: None,
         })
     }
@@ -8475,14 +8476,18 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         crate::clipboard_rtf::RawBlock::Picture(p) => {
                             match self.store_image_bytes(&p.bytes) {
                                 Some(mut img) => {
-                                    // Use the source's display dimensions
-                                    // (`\picwgoal`/`\pichgoal`) when available so
-                                    // the image isn't stretched to full-res.
-                                    if let Some(w) = p.width {
-                                        img.width = Some(w);
-                                    }
-                                    if let Some(h) = p.height {
-                                        img.height = Some(h);
+                                    // Preserve true pixels on the blob and
+                                    // carry any smaller declared display size
+                                    // (`\picwgoal`×`\picscalex`) separately so
+                                    // images are neither stretched to full-res
+                                    // nor enlarged past 1:1 on HiDPI.
+                                    if let (Some(nw), Some(nh)) = (img.width, img.height) {
+                                        img.display_size =
+                                            crate::image_import::resolve_display_size(
+                                                (nw, nh),
+                                                p.width,
+                                                p.height,
+                                            );
                                     }
                                     img.name = p.name.clone();
                                     out.push(RichBlock::Image(img));
@@ -8535,11 +8540,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         crate::clipboard_rtf::RawBlock::Picture(p) => {
                             match self.store_image_bytes(&p.bytes) {
                                 Some(mut img) => {
-                                    if let Some(w) = p.width {
-                                        img.width = Some(w);
-                                    }
-                                    if let Some(h) = p.height {
-                                        img.height = Some(h);
+                                    if let (Some(nw), Some(nh)) = (img.width, img.height) {
+                                        img.display_size =
+                                            crate::image_import::resolve_display_size(
+                                                (nw, nh),
+                                                p.width,
+                                                p.height,
+                                            );
                                     }
                                     img.name = p.name.clone();
                                     out.push(RichBlock::Image(img));
