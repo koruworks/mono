@@ -639,6 +639,53 @@ fn a_cards_right_click_is_its_rows_menu_and_renames_on_the_card() {
     );
 }
 
+/// **A right-click below a Koru folder's cards is the folder's row menu**
+/// (2026-12-22), and on Home the tree's empty space's.
+#[test]
+fn a_right_click_on_a_pages_empty_space_is_its_folders_menu() {
+    let (mut v, mut workspace) = container();
+    let (folder_ws, _) = a_folder("Trips");
+    let trips = DocumentId::new();
+    let packing = DocumentId::new();
+    View::set_entries(
+        &mut v,
+        vec![
+            listed(trips, "Trips", KIND_FOLDER, None),
+            listed(
+                packing,
+                "Packing",
+                koru_core::explore::KIND_DOCUMENT,
+                Some(trips),
+            ),
+        ],
+        Some(trips),
+    );
+    assert!(View::show_active_document(&mut v, &folder_ws, Some(trips)));
+    let _ = requests(&mut v);
+    let _ = card_in_window(&mut v, packing);
+    let at = v.focused_view_rect();
+    let (x, y) = (at.x + at.w / 2.0, at.y + at.h - 4.0);
+
+    assert!(v.context_menu(&mut workspace.ws, x, y));
+    let menu = v.menu.take().expect("the folder's menu");
+    assert_eq!(
+        &menu.subject,
+        &MenuSubject::Nodes(vec![NodeId::from_uuid(trips.as_uuid())])
+    );
+
+    assert!(v.open_library_home());
+    if let TabView::Library(page) = &mut v.tabs_mut().active_mut().view {
+        page.lay_out_for_test();
+    }
+    assert!(v.context_menu(&mut workspace.ws, x, y));
+    let menu = v.menu.take().expect("Home's menu");
+    assert_eq!(
+        menu.items(),
+        crate::mainview::context_menu::library_add_items(v.explore.directory_tree.available)
+            .as_slice()
+    );
+}
+
 /// **The ways to Home** (the user, 2026-12-20): the Library's heading, and
 /// the Launcher's *Home* place. A second ask goes to the Home already open
 /// rather than opening another.

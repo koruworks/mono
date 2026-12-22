@@ -207,6 +207,10 @@ pub enum Request {
     /// A card was right-clicked, or a row's `…` pressed: the menu its row
     /// in the Library tree has, at the pointer.
     Menu(Item),
+    /// The page's empty space was right-clicked: the menu of the folder the
+    /// page shows, as its row in the tree has it, at the pointer. On Home,
+    /// the tree's own empty space's.
+    FolderMenu,
     /// The person chose how this folder is looked at: its other view, or a
     /// sort from the header's list. The container remembers it for the
     /// folder and hands it back to every page showing it
@@ -1349,14 +1353,17 @@ impl View for LibraryPage {
     /// **A right-click on a tile, a card or a row** asks for the menu the
     /// item's row in the Library tree has (the user, 2026-12-06: "Right
     /// click should have the same context as on the pane"). The item becomes
-    /// the keyboard's, as a press makes it. Anywhere else on the page, no
-    /// menu.
+    /// the keyboard's, as a press makes it. **On the page's empty space** it
+    /// asks for the menu of the folder the page shows (the user,
+    /// 2026-12-22), so *New file* and *New folder* are a right-click away
+    /// below the last row. On a header control, no menu.
     fn context_menu(&mut self, _: &mut WorkspaceDoc, x: f32, y: f32) -> bool {
         if self.menu.take().is_some() {
             return true;
         }
         let Some(hit) = self.frame.as_ref().and_then(|f| f.hit_at(x, y)) else {
-            return false;
+            self.pending = Some(Request::FolderMenu);
+            return true;
         };
         let Some(at) = self.position_of(hit) else {
             return false;

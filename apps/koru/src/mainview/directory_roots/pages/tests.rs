@@ -293,6 +293,43 @@ fn a_card_of_a_shut_folder_still_has_its_entrys_menu() {
     assert!(menu.items().contains(&MenuAction::DirectoryRename));
 }
 
+/// **A right-click on a folder page's empty space opens that folder's own
+/// menu** (the user, 2026-12-22: "Right click at the bottom space area
+/// should bring the right context menu"): the attached folder's, with *New
+/// file*, *New folder* and *Remove from workspace*; a folder inside it's,
+/// with *Rename*.
+#[test]
+fn a_right_click_below_the_cards_opens_the_folders_own_menu() {
+    use crate::mainview::context_menu::MenuAction;
+    let (mut view, mut workspace, top) = attached();
+    view.directory_mutations.supported = Some(true);
+    assert!(view.directory_action(Action::OpenFolder(top.clone())));
+    let at = view.focused_view_rect();
+    let (x, y) = (at.x + at.w / 2.0, at.y + at.h - 4.0);
+
+    assert!(view.context_menu(&mut workspace.ws, x, y));
+    let menu = view.menu.take().expect("the attached folder's menu");
+    for action in [
+        MenuAction::DirectoryNewFile,
+        MenuAction::DirectoryNewFolder,
+        MenuAction::DirectoryRemove,
+    ] {
+        assert!(menu.items().contains(&action), "{action:?}");
+    }
+
+    let docs = target(top.root, Path::new("docs"));
+    view.directory_ui
+        .listings
+        .push((docs.clone(), listing(Vec::new())));
+    view.refresh_directory_tree();
+    assert!(view.directory_action(Action::OpenFolder(docs)));
+    assert!(view.context_menu(&mut workspace.ws, x, y));
+    let menu = view.menu.take().expect("the inner folder's menu");
+    assert!(menu.items().contains(&MenuAction::DirectoryNewFile));
+    assert!(menu.items().contains(&MenuAction::DirectoryRename));
+    assert!(!menu.items().contains(&MenuAction::DirectoryRemove));
+}
+
 /// **An open page comes back after a restart as the line a file in the
 /// folder is saved as** (the user, 2026-12-20): the attached folder and the
 /// path inside it, no new format. The attached folder's own page has no

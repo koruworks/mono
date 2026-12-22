@@ -6039,7 +6039,9 @@ and opened by a double-click, because it opens in another app. The arrow keys
 move through the tiles and the cards as one grid and Enter opens the one the
 keyboard is on. **Back** and **Forward** step through the folder pages you
 came by. A right-click on a tile or a card opens the menu its row in the tree
-opens; **Rename** from there puts the name field on the card.
+opens; **Rename** from there puts the name field on the card. A right-click
+on the page's empty space opens the folder's own menu, and on Home the menu
+of the tree's empty space.
 
 **Home** is the same page for the top of the workspace. It opens when the last
 tab is closed, from the heading above the tree, which carries the workspace's
@@ -6113,7 +6115,8 @@ kept and the next file opens beside it. A picture, a PDF or any other file is
 selected by a click and opened in its own app by a double-click.
 
 **The menu.** Right-click a row or a card, press **Shift+F10**, or use the row's
-**…**:
+**…**. A right-click on a folder page's empty space opens the menu of the
+folder the page shows:
 
 - **Show in Explorer**, with the full path as its tooltip.
 - **Rename** changes the name in the row. Koru refuses a name that is taken,

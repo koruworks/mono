@@ -246,8 +246,9 @@ fn a_right_click_on_a_card_asks_for_its_menu() {
     assert!(label.x > card.x && label.x + label.w < card.x + card.w);
     assert!(label.y > card.y + card.h / 2.0 && label.y + label.h <= card.y + card.h + 0.5);
 
-    assert!(!page.context_menu(&mut ws, 2.0, 590.0), "empty space");
-    assert_eq!(page.take_request(), None);
+    // Empty space: the menu of the folder the page shows (2026-12-22).
+    assert!(page.context_menu(&mut ws, 2.0, 590.0), "empty space");
+    assert_eq!(page.take_request(), Some(Request::FolderMenu));
 }
 
 fn disk_item(name: &str, kind: &'static str, opens_here: bool, preview: DiskPreview) -> Item {

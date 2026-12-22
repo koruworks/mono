@@ -665,6 +665,23 @@ impl MainView {
             Some(Request::OpenFolder(folder)) => {
                 self.open_from_explore(ws, NodeId::from_uuid(folder.as_uuid()))
             }
+            // The page's empty space: the shown folder's own menu, as its
+            // row in the tree has it; Home's is the tree's empty space's.
+            Some(Request::FolderMenu) => {
+                let folder = match &self.tabs().active_tab().view {
+                    TabView::Library(page) => page.folder,
+                    _ => None,
+                };
+                if let Some(target) = disk {
+                    self.open_directory_entry_menu(target, self.pointer);
+                    self.menu.is_some()
+                } else if let Some(folder) = folder {
+                    let node = NodeId::from_uuid(folder.as_uuid());
+                    self.open_node_menu(vec![node], self.pointer, false)
+                } else {
+                    self.open_library_menu(self.pointer)
+                }
+            }
             // The row's own menu, built the way the tree builds it, so a
             // card and its row can never offer different things.
             Some(Request::Menu(item)) => {
