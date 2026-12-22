@@ -170,10 +170,10 @@ fn each_toolset_is_within_its_budget() {
     }
 }
 
-/// Complete Bot-default catalog (51 tools: 21 native workspace/chat/task tools
-/// + 8 for folders on disk + 20 engine tools + 2 gateway tools, including
-/// `operation_id` on narrowed native writes), measured per group and held
-/// under `BOT_DEFAULT_BUDGET`.
+/// Complete Bot-default catalog (51 tools: 21 native workspace/chat/task
+/// tools, 8 for folders on disk, 20 engine tools and 2 gateway tools,
+/// including `operation_id` on narrowed native writes), measured per group
+/// and held under `BOT_DEFAULT_BUDGET`.
 #[test]
 fn bot_default_catalog_is_within_its_budget() {
     measure_bot_catalog(crate::native::native_tool_catalog(), 51, BOT_DEFAULT_BUDGET);
