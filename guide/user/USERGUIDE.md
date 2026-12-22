@@ -1721,7 +1721,10 @@ is chosen as from that agent's own list, so it switches the chat's agent only
 while the chat has no message yet. The pointer is the usual arrow everywhere in the
 picker except the search box. The list keeps the picker's size and scrolls
 when there is more than fits. The ↻ at the end of the search box asks the agent
-for its list again — after you connect a new provider in OpenCode, say. Once a
+for its list again — after you connect a new provider in OpenCode, say.
+OpenCode lists free models and providers it detects automatically. With
+OpenCode 2, search results show the provider beside the model name so you
+can tell which service will handle the chat. Once a
 chat has its first message it stays with its agent, so the picker drops the
 row of agents (and ☆ and +) and lists only that agent's models; the search
 looks only there too. **You can switch to another of that agent's models**:
@@ -4497,11 +4500,10 @@ fails, report the provider version, the action you attempted, and the visible
 failure without including document content or credentials.
 
 **Model** appears for agents that expose model choices; OpenCode is the first.
-Its default is initially selected. Search models from providers connected in
-OpenCode, browse the provider groups, and select the one to use. Automatically
-detected cloud credentials and free providers without an explicit connection
-do not appear in this chooser. Changing the working folder refreshes
-the catalog; **Refresh models** checks it again after an OpenCode configuration
+Its default is initially selected. Search by model name, ID or provider, or
+browse the provider groups. The list includes free models and cloud providers
+that OpenCode detects automatically. Changing the working folder refreshes
+the catalog. **Refresh models** checks it again after an OpenCode configuration
 change. An unavailable explicit choice must be replaced or deliberately reset
 to the default before submission. Changing the agent clears the previous
 agent's choice.
