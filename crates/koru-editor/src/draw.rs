@@ -35,7 +35,9 @@ use koru_core::NodeId;
 use koru_draw::geometry::{checkbox_x, marker_right_x_in};
 use koru_draw::pill::{PillCache, draw as draw_pill_component};
 use koru_draw::scene::draw_status_bar;
-use koru_draw::scene::{draw_decorations, draw_glyph_run, draw_layout, fill, rect, rrect, stroke};
+use koru_draw::scene::{
+    draw_decorations, draw_glyph_run, draw_layout, fill, line_reaches, rect, rrect, stroke,
+};
 use koru_draw::text::TextEngine;
 use koru_draw::theme::{self, ViewMode};
 use koru_draw::{ImageCache, icons};
@@ -159,6 +161,9 @@ pub fn draw_document(
     // document. The index is the *real* one, since a row's identity — focus,
     // hover — is its position in the body rather than its position in the loop.
     let visible = rowlayout::visible_range(outline, scroll, vh);
+    // The same rule one level down: of a row taller than the window, only
+    // the lines in it (`draw_row_content`).
+    let band = 0.0..vh;
     // Callout boxes go down first, under everything the rows inside them draw.
     draw_callout_boxes(scene, root, outline, engine, scroll, vw, &visible);
     for i in visible.clone() {
@@ -493,6 +498,7 @@ pub fn draw_document(
             selected_pill,
             search_highlights,
             spelling,
+            &band,
         );
         // A diagram whose text is showing — open for editing, or closed and
         // not drawing: the hint in an emptied block, the reason the current
@@ -1634,6 +1640,7 @@ pub fn draw_row_content(
     selected_pill: Option<AttrId>,
     search_highlights: &[SearchHighlight],
     spelling: &[SpellingUnderline],
+    band: &Range<f32>,
 ) {
     // Backgrounds go down first, as bands behind the glyphs. parley has no
     // background-colour property — it draws text, not boxes — so this is the
@@ -1643,7 +1650,15 @@ pub fn draw_row_content(
     draw_highlights(scene, root, row, ox, oy);
     draw_search_highlights(scene, root, row, pills, ox, oy, search_highlights);
 
+    // **Only the lines in the window.** A row is one layout however long its
+    // text is, and a code block is one row: a file's two-thousand-line listing
+    // encoded 145,000 glyphs a frame to show forty lines of them, and every
+    // one was flattened by the renderer before the clip threw it away. `band`
+    // is the window in the coordinates `oy` is in.
     for line in row.layout.lines() {
+        if !line_reaches(line.metrics(), oy, band) {
+            continue;
+        }
         for item in line.items() {
             if let PositionedLayoutItem::GlyphRun(gr) = item {
                 draw_glyph_run(scene, root, &gr, ox, oy, gr.style().brush.0);
@@ -3519,6 +3534,64 @@ mod tests {
 
     /// A `mermaid` row shaped for real, with `state` mirrored onto it the way
     /// a frame's `diagram::sync` would.
+    /// **A block taller than the window draws the lines in the window.**
+    ///
+    /// A code block is one row however long its listing is. A Markdown file
+    /// with a two-thousand-line fence encoded 145,000 glyphs on every frame
+    /// the block was on screen, and scrolling it ran at a fraction of the
+    /// speed of a page of ordinary paragraphs.
+    #[test]
+    fn a_block_taller_than_the_window_draws_only_the_lines_in_it() {
+        let mut engine = TextEngine::new();
+        let listing = (0..600)
+            .map(|line| format!("entry {line:04}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let node = koru_core::Node::code(listing).unwrap();
+        let mut row = Paragraph::from_node(&node, 0, Vec::new(), HashMap::new(), None, 0);
+        crate::rowlayout::build_row(&mut engine, &mut row, 600.0);
+        assert!(row.layout.len() >= 600, "a line each: {}", row.layout.len());
+        let line_h = row
+            .layout
+            .get(0)
+            .expect("a first line")
+            .metrics()
+            .line_height;
+
+        let drawn = |oy: f32, band: Range<f32>| {
+            let mut scene = Scene::new();
+            draw_row_content(
+                &mut scene,
+                Affine::IDENTITY,
+                &row,
+                &engine.pills,
+                0.0,
+                oy,
+                None,
+                None,
+                &[],
+                &[],
+                &band,
+            );
+            scene.encoding().resources.glyphs.len()
+        };
+        // `entry 0000` is ten glyphs; a line may carry one more for its break.
+        let whole = drawn(0.0, f32::NEG_INFINITY..f32::INFINITY);
+        assert!(whole >= 600 * 10, "the whole listing: {whole}");
+        // A window of twenty lines, the block scrolled three hundred lines up.
+        let shown = drawn(-300.0 * line_h, 0.0..20.0 * line_h);
+        assert!(
+            shown >= 20 * 10,
+            "every line in the window is drawn: {shown}"
+        );
+        assert!(
+            shown <= 24 * 11,
+            "with a line of overscan either side and no more: {shown} of {whole}"
+        );
+        // Scrolled past its end, the block draws nothing.
+        assert_eq!(drawn(-700.0 * line_h, 0.0..20.0 * line_h), 0);
+    }
+
     fn diagram_row(engine: &mut TextEngine, state: crate::diagram::DiagramRowState) -> Paragraph {
         let node = koru_core::Node::code("flowchart LR\n  A --> B").unwrap();
         let mut row = Paragraph::from_node(&node, 0, Vec::new(), HashMap::new(), None, 0);
