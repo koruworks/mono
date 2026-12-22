@@ -6,7 +6,8 @@ mod ai;
 mod artifacts;
 pub mod directory_roots;
 use koru_api_wire::directory_roots::{
-    READ_SCOPE as DIRECTORY_READ_SCOPE, WRITE_SCOPE as DIRECTORY_WRITE_SCOPE,
+    AGENT_WRITE_SCOPE as DIRECTORY_AGENT_WRITE_SCOPE, READ_SCOPE as DIRECTORY_READ_SCOPE,
+    WRITE_SCOPE as DIRECTORY_WRITE_SCOPE,
 };
 mod bots_engine;
 pub mod bots_workspace;
@@ -287,6 +288,12 @@ fn effective_scopes(requested: &[String], admission: Admission) -> Vec<String> {
         // the vouched `directory_roots.write`; reading is what any process
         // of this user could already do to the same files.
         DIRECTORY_READ_SCOPE,
+        // **Writing as an agent is requestable too, and opens nothing by
+        // itself.** It reaches only a folder the person set to *Read and
+        // write* from the folder's own menu (the user's decision of
+        // 2026-12-22); every folder starts read only, and the setting is
+        // changed under the vouched scope alone.
+        DIRECTORY_AGENT_WRITE_SCOPE,
         koru_artifact_api::ArtifactScope::Read.as_str(),
         koru_artifact_api::ArtifactScope::Write.as_str(),
         koru_delegate_api::DelegateScope::Read.as_str(),
@@ -2512,7 +2519,13 @@ pub fn markdown_reference() -> String {
     let mut output =
         String::from("# Koru API reference\n\nGenerated from the route catalog. Do not edit.\n\n");
     for route in directory_roots::ROUTES {
-        output.push_str(&format!("## {} `{}`\n\n{}\n\nRequires explicitly requested `{}` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.\n\n", route.method, route.path, route.summary, route.scope));
+        output.push_str(&format!(
+            "## {} `{}`\n\n{}\n\n{}\n\n",
+            route.method,
+            route.path,
+            route.summary,
+            directory_roots::admission(route)
+        ));
     }
     output.push_str("## POST `/v1/search`\n\nSearch Store content and finalized AI chats concurrently, retaining typed source identity and partial-failure status.\n\nReturns: A deterministic federated result page and source statuses.\n\n");
     output.push_str("## POST `/v1/store/search`\n\nSearch only Store content through the public gateway.\n\nReturns: The Store search response.\n\n");

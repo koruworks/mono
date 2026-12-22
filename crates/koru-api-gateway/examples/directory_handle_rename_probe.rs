@@ -489,6 +489,7 @@ fn main() -> std::io::Result<()> {
         identity,
         position: 0,
         blocked_by: None,
+        mcp_access: Default::default(),
     };
     let relative = DirectoryPath::from_path(Path::new("production metadata.txt"));
     let before = port.read_file(&attached, &relative).map_err(convert)?;

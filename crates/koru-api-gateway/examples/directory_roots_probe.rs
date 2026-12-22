@@ -47,6 +47,7 @@ fn main() {
         identity,
         position: 0,
         blocked_by: None,
+        mcp_access: Default::default(),
     };
     let relative = |value: &str| DirectoryPath::from_path(Path::new(value));
     let listing = port.entries(&root, &relative("")).unwrap();
@@ -149,6 +150,7 @@ fn inspect_links(path: &Path) {
         identity,
         position: 0,
         blocked_by: None,
+        mcp_access: Default::default(),
     };
     let relative = |value: &str| DirectoryPath::from_path(Path::new(value));
     let listing = port.entries(&root, &relative("")).unwrap();

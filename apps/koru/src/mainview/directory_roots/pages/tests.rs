@@ -44,6 +44,7 @@ fn attached() -> (MainView, Workspace, DirectoryTarget) {
                 },
                 position: 0,
                 blocked_by: None,
+                mcp_access: Default::default(),
             },
             status: DirectoryRootStatus::Active,
         }],

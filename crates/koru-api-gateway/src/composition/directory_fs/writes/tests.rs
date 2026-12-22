@@ -63,6 +63,7 @@ mod on_disk {
             identity,
             position: 0,
             blocked_by: None,
+            mcp_access: Default::default(),
         }
     }
     /// The save's own files still in `folder`.

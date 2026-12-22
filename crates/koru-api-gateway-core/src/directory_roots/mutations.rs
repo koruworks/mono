@@ -62,14 +62,14 @@ pub(super) async fn create(
     Extension(principal): Extension<GatewayPrincipal>,
     Json(request): Json<CreateDirectoryEntry>,
 ) -> Response {
-    let port = match write_gate(&state, &principal) {
+    let port = match file_write_gate(&state, &principal) {
         Ok(port) => port,
         Err(error) => return error,
     };
     if let Err(error) = supported(port.as_ref()) {
         return error;
     }
-    let root = match active_root(&state, &principal, &request.target).await {
+    let root = match writable_root(&state, &principal, &request.target).await {
         Ok(root) => root,
         Err(error) => return error,
     };
@@ -113,7 +113,7 @@ pub(super) async fn rename(
     Extension(principal): Extension<GatewayPrincipal>,
     Json(request): Json<RenameDirectoryEntry>,
 ) -> Response {
-    let port = match write_gate(&state, &principal) {
+    let port = match file_write_gate(&state, &principal) {
         Ok(port) => port,
         Err(error) => return error,
     };
@@ -123,7 +123,7 @@ pub(super) async fn rename(
     if let Err(error) = validate_rename(&request) {
         return failed(error);
     }
-    let root = match active_root(&state, &principal, &request.source).await {
+    let root = match writable_root(&state, &principal, &request.source).await {
         Ok(root) => root,
         Err(error) => return error,
     };
@@ -160,7 +160,7 @@ pub(super) async fn recycle(
     Extension(principal): Extension<GatewayPrincipal>,
     Json(request): Json<RecycleDirectoryEntry>,
 ) -> Response {
-    let port = match write_gate(&state, &principal) {
+    let port = match file_write_gate(&state, &principal) {
         Ok(port) => port,
         Err(error) => return error,
     };
@@ -170,7 +170,7 @@ pub(super) async fn recycle(
     if let Err(error) = validate_recycle(&request) {
         return failed(error);
     }
-    let root = match active_root(&state, &principal, &request.target).await {
+    let root = match writable_root(&state, &principal, &request.target).await {
         Ok(root) => root,
         Err(error) => return error,
     };

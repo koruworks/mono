@@ -19122,6 +19122,14 @@
         ],
         "type": "string"
       },
+      "DirectoryMcpAccess": {
+        "description": "**What Bots and agents connected through MCP may do in an attached\nfolder.** The person's own choice, one folder at a time, from the folder's\nmenu. `Read` is listing, searching and reading. `ReadWrite` adds creating,\nsaving, renaming and moving to the Recycle Bin. It limits nothing the\nperson does in Koru themselves.",
+        "enum": [
+          "read",
+          "read_write"
+        ],
+        "type": "string"
+      },
       "DirectoryPath": {
         "description": "A lossless OS path, including names which are not Unicode. This value is\ninstallation-local and must never enter a synchronized manifest or export.",
         "oneOf": [
@@ -19241,6 +19249,14 @@
           },
           "identity": {
             "$ref": "#/components/schemas/DirectoryRootIdentity"
+          },
+          "mcp_access": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DirectoryMcpAccess"
+              }
+            ],
+            "description": "What Bots and agents may do here. Absent from a registry written\nbefore the field, and from one whose folder was never opened to\nwriting: read only. A new binding always starts there."
           },
           "path": {
             "$ref": "#/components/schemas/DirectoryPath"
@@ -35617,6 +35633,22 @@
         ],
         "type": "object"
       },
+      "SetDirectoryRootAccess": {
+        "description": "Change what Bots and agents may do in one attached folder. Addressed by\nthe binding's own id and nothing else: asking for the access a folder\nalready has is not a conflict, whatever else changed meanwhile.",
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/DirectoryMcpAccess"
+          },
+          "id": {
+            "$ref": "#/components/schemas/DirectoryRootId"
+          }
+        },
+        "required": [
+          "id",
+          "access"
+        ],
+        "type": "object"
+      },
       "SetPersonalAttribute": {
         "description": "`PUT /v1/profiles/{id}/personal-attributes`.\n\nOne write: set `key` on `entity` to `value`, or clear it when `value` is\nnull or absent. A cleared attribute is deleted, so reading it back finds\nno key at all.",
         "properties": {
@@ -47892,7 +47924,7 @@
     },
     "/v1/directory-roots": {
       "get": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_list",
         "responses": {
           "200": {
@@ -47909,7 +47941,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -47928,7 +47960,7 @@
         "summary": "Read this device's directory bindings and current workspace lifecycle"
       },
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_attach",
         "requestBody": {
           "content": {
@@ -47955,7 +47987,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -47974,9 +48006,57 @@
         "summary": "Attach a local folder after explicit selection and overlap validation"
       }
     },
+    "/v1/directory-roots/access": {
+      "post": {
+        "description": "Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_set_access",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetDirectoryRootAccess"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryRootsSnapshot"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.write"
+            ]
+          }
+        ],
+        "summary": "Set what Bots and agents may do in one attached folder: read, or read and write"
+      }
+    },
     "/v1/directory-roots/check-file": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_check_file",
         "requestBody": {
           "content": {
@@ -48003,7 +48083,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -48024,7 +48104,7 @@
     },
     "/v1/directory-roots/copy-file": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires `directory_roots.read` with either the Agent-vouched first-party `directory_roots.write`, or an explicitly requested `directory_roots.agent_write` in a folder whose MCP access is read and write. Desktop-local only; unavailable to mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_copy_file",
         "requestBody": {
           "content": {
@@ -48051,7 +48131,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -48066,6 +48146,12 @@
               "directory_roots.read",
               "directory_roots.write"
             ]
+          },
+          {
+            "bearerAuth": [
+              "directory_roots.read",
+              "directory_roots.agent_write"
+            ]
           }
         ],
         "summary": "Create a new included file exclusively; requires directory read and write access"
@@ -48073,7 +48159,7 @@
     },
     "/v1/directory-roots/create-entry": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires `directory_roots.read` with either the Agent-vouched first-party `directory_roots.write`, or an explicitly requested `directory_roots.agent_write` in a folder whose MCP access is read and write. Desktop-local only; unavailable to mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_create_entry",
         "requestBody": {
           "content": {
@@ -48100,7 +48186,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -48115,6 +48201,12 @@
               "directory_roots.read",
               "directory_roots.write"
             ]
+          },
+          {
+            "bearerAuth": [
+              "directory_roots.read",
+              "directory_roots.agent_write"
+            ]
           }
         ],
         "summary": "Create an empty included file or folder exclusively; requires directory read and write access"
@@ -48122,7 +48214,7 @@
     },
     "/v1/directory-roots/entries": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_entries",
         "requestBody": {
           "content": {
@@ -48149,7 +48241,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -48170,7 +48262,7 @@
     },
     "/v1/directory-roots/external-path": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_external_path",
         "requestBody": {
           "content": {
@@ -48197,7 +48289,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -48218,7 +48310,7 @@
     },
     "/v1/directory-roots/index-stats": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_index_stats",
         "requestBody": {
           "content": {
@@ -48245,7 +48337,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -48266,7 +48358,7 @@
     },
     "/v1/directory-roots/inspect-entry": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_inspect_entry",
         "requestBody": {
           "content": {
@@ -48293,7 +48385,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -48314,7 +48406,7 @@
     },
     "/v1/directory-roots/read-file": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_read_file",
         "requestBody": {
           "content": {
@@ -48341,7 +48433,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -48362,7 +48454,7 @@
     },
     "/v1/directory-roots/recycle-entry": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires `directory_roots.read` with either the Agent-vouched first-party `directory_roots.write`, or an explicitly requested `directory_roots.agent_write` in a folder whose MCP access is read and write. Desktop-local only; unavailable to mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_recycle_entry",
         "requestBody": {
           "content": {
@@ -48389,7 +48481,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -48404,6 +48496,12 @@
               "directory_roots.read",
               "directory_roots.write"
             ]
+          },
+          {
+            "bearerAuth": [
+              "directory_roots.read",
+              "directory_roots.agent_write"
+            ]
           }
         ],
         "summary": "Move the reviewed native item to the operating system's Recycle Bin, never deleting it outright; requires directory read and write access"
@@ -48411,7 +48509,7 @@
     },
     "/v1/directory-roots/refresh": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_refresh",
         "requestBody": {
           "content": {
@@ -48441,7 +48539,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -48463,7 +48561,7 @@
     },
     "/v1/directory-roots/remove": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_remove",
         "requestBody": {
           "content": {
@@ -48490,7 +48588,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -48511,7 +48609,7 @@
     },
     "/v1/directory-roots/rename-entry": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires `directory_roots.read` with either the Agent-vouched first-party `directory_roots.write`, or an explicitly requested `directory_roots.agent_write` in a folder whose MCP access is read and write. Desktop-local only; unavailable to mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_rename_entry",
         "requestBody": {
           "content": {
@@ -48538,7 +48636,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -48553,6 +48651,12 @@
               "directory_roots.read",
               "directory_roots.write"
             ]
+          },
+          {
+            "bearerAuth": [
+              "directory_roots.read",
+              "directory_roots.agent_write"
+            ]
           }
         ],
         "summary": "Rename the reviewed native object in its current folder without replacing another item; requires directory read and write access"
@@ -48560,7 +48664,7 @@
     },
     "/v1/directory-roots/resolve": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_resolve",
         "requestBody": {
           "content": {
@@ -48587,7 +48691,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -48608,7 +48712,7 @@
     },
     "/v1/directory-roots/save-file": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires `directory_roots.read` with either the Agent-vouched first-party `directory_roots.write`, or an explicitly requested `directory_roots.agent_write` in a folder whose MCP access is read and write. Desktop-local only; unavailable to mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_save_file",
         "requestBody": {
           "content": {
@@ -48635,7 +48739,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"
@@ -48650,6 +48754,12 @@
               "directory_roots.read",
               "directory_roots.write"
             ]
+          },
+          {
+            "bearerAuth": [
+              "directory_roots.read",
+              "directory_roots.agent_write"
+            ]
           }
         ],
         "summary": "Save bounded text only against its unchanged disk baseline; requires directory read and write access"
@@ -48657,7 +48767,7 @@
     },
     "/v1/directory-roots/search": {
       "post": {
-        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "description": "Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
         "operationId": "directory_roots_search",
         "requestBody": {
           "content": {
@@ -48684,7 +48794,7 @@
             "description": "Invalid path or unsupported file"
           },
           "403": {
-            "description": "Required first-party directory scope is absent"
+            "description": "A required directory scope is absent, or the folder is read only for Bots and agents"
           },
           "409": {
             "description": "Binding revision, overlap or root availability changed"

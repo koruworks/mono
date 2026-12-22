@@ -137,6 +137,18 @@ impl DirectoryRootsClient<'_> {
             RetryPolicy::AuthenticationOnly,
         )
     }
+    /// What Bots and agents may do in one attached folder. Asking for the
+    /// access it already has changes nothing, so a repeat is safe.
+    pub fn set_access(
+        &self,
+        request: &SetDirectoryRootAccess,
+    ) -> Result<DirectoryRootsSnapshot, PublicError> {
+        self.client.store().post_public_json(
+            "/v1/directory-roots/access",
+            request,
+            RetryPolicy::Safe,
+        )
+    }
     pub fn resolve(&self, request: &ResolveDirectory) -> Result<ResolvedDirectory, PublicError> {
         self.client.store().post_public_json(
             "/v1/directory-roots/resolve",

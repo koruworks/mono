@@ -17,7 +17,92 @@ fn root(workspace: WorkspaceId, key: &str, ancestors: &[&str]) -> DirectoryRoot 
         },
         position: 0,
         blocked_by: None,
+        mcp_access: DirectoryMcpAccess::Read,
     }
+}
+
+/// **A folder is opened to writing by the person, one folder at a time.** It
+/// starts read only, the change is kept, and it is the binding's alone.
+#[test]
+fn a_folder_starts_read_only_and_keeps_the_access_it_is_given() {
+    let mut registry = DirectoryRoots::load(None).unwrap();
+    let workspace = WorkspaceId::new();
+    let first = root(workspace, "first", &[]);
+    let second = root(workspace, "second", &[]);
+    add(&mut registry, first.clone()).unwrap();
+    add(&mut registry, second.clone()).unwrap();
+    assert!(
+        active(&mut registry)
+            .roots
+            .iter()
+            .all(|state| state.root.mcp_access == DirectoryMcpAccess::Read)
+    );
+
+    let before = active(&mut registry).revision;
+    registry
+        .set_access(SetDirectoryRootAccess {
+            id: first.id,
+            access: DirectoryMcpAccess::ReadWrite,
+        })
+        .unwrap();
+    let after = active(&mut registry);
+    assert_eq!(after.revision, before + 1, "a change is a new revision");
+    let access = |id| {
+        after
+            .roots
+            .iter()
+            .find(|state| state.root.id == id)
+            .map(|state| state.root.mcp_access)
+    };
+    assert_eq!(access(first.id), Some(DirectoryMcpAccess::ReadWrite));
+    assert_eq!(access(second.id), Some(DirectoryMcpAccess::Read));
+
+    // Kept across a save and a load.
+    let reloaded = DirectoryRoots::load(Some(&registry.encode().unwrap())).unwrap();
+    assert_eq!(reloaded, registry);
+
+    // The same access again is not a change, and an unknown folder is refused.
+    registry
+        .set_access(SetDirectoryRootAccess {
+            id: first.id,
+            access: DirectoryMcpAccess::ReadWrite,
+        })
+        .unwrap();
+    assert_eq!(active(&mut registry).revision, before + 1);
+    assert_eq!(
+        registry
+            .set_access(SetDirectoryRootAccess {
+                id: DirectoryRootId::new(),
+                access: DirectoryMcpAccess::ReadWrite,
+            })
+            .unwrap_err()
+            .code(),
+        Code::DirectoryRootUnavailable
+    );
+}
+
+/// A registry written before the field reads as read only, and one whose
+/// folders are all read only is written exactly as it was before the field.
+#[test]
+fn a_registry_from_before_the_field_is_read_only_and_is_written_unchanged() {
+    let mut registry = DirectoryRoots::load(None).unwrap();
+    add(&mut registry, root(WorkspaceId::new(), "only", &[])).unwrap();
+    let encoded = registry.encode().unwrap();
+    assert!(!encoded.contains("mcp_access"), "{encoded}");
+    let reloaded = DirectoryRoots::load(Some(&encoded)).unwrap();
+    assert_eq!(reloaded.roots[0].mcp_access, DirectoryMcpAccess::Read);
+}
+
+/// A new binding cannot arrive already open to writing.
+#[test]
+fn a_new_binding_cannot_arrive_open_to_writing() {
+    let mut registry = DirectoryRoots::load(None).unwrap();
+    let mut open = root(WorkspaceId::new(), "open", &[]);
+    open.mcp_access = DirectoryMcpAccess::ReadWrite;
+    assert_eq!(
+        add(&mut registry, open).unwrap_err().code(),
+        Code::InvalidRequest
+    );
 }
 
 fn active(registry: &mut DirectoryRoots) -> DirectoryRootsSnapshot {

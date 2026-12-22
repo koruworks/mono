@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 
 pub const READ_SCOPE: &str = "directory_roots.read";
 pub const WRITE_SCOPE: &str = "directory_roots.write";
+/// **Writing as a Bot or an agent**: files may be created, saved, renamed and
+/// moved to the Recycle Bin, and only in a folder the person opened to it
+/// ([`DirectoryMcpAccess::ReadWrite`]). It attaches nothing, detaches nothing
+/// and cannot change a folder's access; those stay with [`WRITE_SCOPE`].
+pub const AGENT_WRITE_SCOPE: &str = "directory_roots.agent_write";
 pub const CAPABILITY: &str = "directory-roots";
 pub const SEARCH_CAPABILITY: &str = "directory-search";
 pub const MUTATION_CAPABILITY: &str = "directory-mutations";

@@ -22,7 +22,8 @@ fn directory_bindings_require_their_own_scopes_and_stay_internal() {
         .iter()
         .filter(|route| route.path.starts_with("/v1/internal/directory-roots"))
         .collect();
-    assert_eq!(routes.len(), 3);
+    // Read, attach, detach, and what Bots and agents may do in one folder.
+    assert_eq!(routes.len(), 4);
     let ordinary = crate::auth::Caller {
         label: "ordinary-test".into(),
         scopes: vec![
@@ -400,8 +401,10 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // (`…/task-lists`, the launcher) are one more public row over one more path.
     // Device-local directory bindings add three scoped operations over two internal paths.
     // The Library's previews and times are two public rows over two paths.
-    assert_eq!(ROUTES.len(), 145, "a row was added or removed");
-    assert_eq!(paths.len(), 120, "a path was added or removed");
+    // What Bots and agents may do in an attached folder is one more internal
+    // row over one more path.
+    assert_eq!(ROUTES.len(), 146, "a row was added or removed");
+    assert_eq!(paths.len(), 121, "a path was added or removed");
 }
 
 #[test]
@@ -586,6 +589,7 @@ fn only_deliberate_adapter_and_diagnostic_routes_are_internal() {
             "/v1/internal/directory-roots",
             "/v1/internal/directory-roots",
             "/v1/internal/directory-roots/{id}/remove",
+            "/v1/internal/directory-roots/{id}/access",
             "/v1/internal/welcome-progress/{row}",
             "/v1/internal/workspaces/catalog-watch",
             "/v1/internal/workspaces/{id}/documents/seeded",

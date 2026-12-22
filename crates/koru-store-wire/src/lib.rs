@@ -59,8 +59,9 @@ pub mod directory_roots {
     pub use koru_store_core::ids::WorkspaceId;
 }
 pub use koru_store_core::directory_roots::{
-    AddDirectoryRoot, DirectoryPath, DirectoryRoot, DirectoryRootId, DirectoryRootIdentity,
-    DirectoryRootState, DirectoryRootStatus, DirectoryRootsSnapshot, RemoveDirectoryRoot,
+    AddDirectoryRoot, DirectoryMcpAccess, DirectoryPath, DirectoryRoot, DirectoryRootId,
+    DirectoryRootIdentity, DirectoryRootState, DirectoryRootStatus, DirectoryRootsSnapshot,
+    RemoveDirectoryRoot, SetDirectoryRootAccess,
 };
 mod availability;
 pub use availability::*;

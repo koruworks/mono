@@ -1285,6 +1285,17 @@ impl Client {
         )
     }
 
+    /// Change what Bots and agents may do in one attached folder.
+    pub fn set_directory_root_access(
+        &self,
+        request: &koru_store_wire::SetDirectoryRootAccess,
+    ) -> Result<koru_store_wire::DirectoryRootsSnapshot> {
+        self.post(
+            &format!("/v1/internal/directory-roots/{}/access", request.id),
+            request,
+        )
+    }
+
     /// Tick one Welcome page row for every Profile on this installation.
     pub fn mark_welcome_done(&self, row: &str) -> Result<()> {
         let _: koru_store_wire::WelcomeProgress = self.put(

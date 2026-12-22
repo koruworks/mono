@@ -61,6 +61,7 @@ fn main() {
         identity,
         position: 0,
         blocked_by: None,
+        mcp_access: Default::default(),
     };
     let relative = |path: &str| DirectoryPath::from_path(Path::new(path));
     fs::create_dir(root_path.join("ActualParent")).unwrap();

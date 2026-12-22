@@ -7,6 +7,7 @@
 use super::*;
 use crate::directory_roots::{
     AddDirectoryRoot, DirectoryRoots, DirectoryRootsSnapshot, RemoveDirectoryRoot, RootLifecycle,
+    SetDirectoryRootAccess,
 };
 
 const KEY: &str = "directory_roots.registry.v1";
@@ -46,6 +47,20 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let mut registry = DirectoryRoots::load(self.catalog.state(KEY)?.as_deref())?;
         registry.reconcile(|workspace| self.directory_root_lifecycle(workspace))?;
         registry.remove(request)?;
+        let snapshot = registry.reconcile(|workspace| self.directory_root_lifecycle(workspace))?;
+        self.catalog.set_state(KEY, &registry.encode()?)?;
+        Ok(snapshot)
+    }
+
+    /// Change what Bots and agents may do in one attached folder. Metadata
+    /// only: nothing on disk is read or changed.
+    pub fn set_directory_root_access(
+        &mut self,
+        request: SetDirectoryRootAccess,
+    ) -> Result<DirectoryRootsSnapshot> {
+        let mut registry = DirectoryRoots::load(self.catalog.state(KEY)?.as_deref())?;
+        registry.reconcile(|workspace| self.directory_root_lifecycle(workspace))?;
+        registry.set_access(request)?;
         let snapshot = registry.reconcile(|workspace| self.directory_root_lifecycle(workspace))?;
         self.catalog.set_state(KEY, &registry.encode()?)?;
         Ok(snapshot)

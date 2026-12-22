@@ -329,6 +329,17 @@ pub const ROUTES: &[Route] = &[
         returns: "updated snapshot; directory contents remain untouched",
     },
     Route {
+        method: "POST",
+        audience: Audience::Internal,
+        path: "/v1/internal/directory-roots/{id}/access",
+        handler: || post(routes::directory_roots::set_access),
+        request: Some(|g| g.subschema_for::<koru_store_wire::SetDirectoryRootAccess>()),
+        response: Some(|g| g.subschema_for::<koru_store_wire::DirectoryRootsSnapshot>()),
+        scope: Some(Scope::EditDirectoryRoots),
+        summary: "Set what Bots and agents may do in one attached directory",
+        returns: "updated snapshot; read, or read and write; directory contents remain untouched",
+    },
+    Route {
         method: "PUT",
         audience: Audience::Internal,
         path: "/v1/internal/welcome-progress/{row}",

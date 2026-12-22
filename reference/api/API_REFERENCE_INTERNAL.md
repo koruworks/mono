@@ -13,6 +13,7 @@ Generated from the route catalog. Do not edit.
 - GET `/v1/internal/directory-roots` — Read this installation's directory bindings and current workspace lifecycle (Internal)
 - POST `/v1/internal/directory-roots` — Attach a native-validated directory to an available workspace (Internal)
 - POST `/v1/internal/directory-roots/{id}/remove` — Detach a device-local directory binding (Internal)
+- POST `/v1/internal/directory-roots/{id}/access` — Set what Bots and agents may do in one attached directory (Internal)
 - PUT `/v1/internal/welcome-progress/{row}` — Tick one Welcome page row for every Profile on this installation (Internal)
 - POST `/v1/profiles` — Create a profile. Requires no account and no network. (Public)
 - POST `/v1/profiles/with-workspace` — Create a Profile and its first workspace atomically; retry with the same Profile id (Public)

@@ -232,6 +232,7 @@ fn setup() -> (
         },
         position: 0,
         blocked_by: None,
+        mcp_access: Default::default(),
     };
     let lookup_root = root.clone();
     let lookup: RootLookup = Arc::new(move |id| {

@@ -11,6 +11,36 @@ pub(crate) struct Route {
     pub scope: &'static str,
 }
 
+/// The five changes to a file or folder that a Bot or an agent may make
+/// where the folder allows it.
+fn agent_writable(id: &str) -> bool {
+    matches!(
+        id,
+        "directory_roots_save_file"
+            | "directory_roots_copy_file"
+            | "directory_roots_create_entry"
+            | "directory_roots_rename_entry"
+            | "directory_roots_recycle_entry"
+    )
+}
+
+/// Who may call a route, in the words both references print.
+pub(crate) fn admission(route: &Route) -> String {
+    if agent_writable(route.id) {
+        format!(
+            "Requires `{READ_SCOPE}` with either the Agent-vouched first-party `{WRITE_SCOPE}`, or an explicitly requested `{AGENT_WRITE_SCOPE}` in a folder whose MCP access is read and write. Desktop-local only; unavailable to mobile and hosted gateways."
+        )
+    } else if route.scope == WRITE_SCOPE {
+        format!(
+            "Requires explicitly requested `{WRITE_SCOPE}` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP, mobile and hosted gateways."
+        )
+    } else {
+        format!(
+            "Requires explicitly requested `{READ_SCOPE}`. Desktop-local only; unavailable to mobile and hosted gateways."
+        )
+    }
+}
+
 pub(crate) const ROUTES: &[Route] = &[
     Route {
         id: "directory_roots_inspect_entry",
@@ -117,6 +147,14 @@ pub(crate) const ROUTES: &[Route] = &[
         scope: WRITE_SCOPE,
     },
     Route {
+        id: "directory_roots_set_access",
+        method: "POST",
+        path: "/v1/directory-roots/access",
+        client: "directory_roots().set_access",
+        summary: "Set what Bots and agents may do in one attached folder: read, or read and write",
+        scope: WRITE_SCOPE,
+    },
+    Route {
         id: "directory_roots_resolve",
         method: "POST",
         path: "/v1/directory-roots/resolve",
@@ -199,6 +237,10 @@ pub(crate) fn extend_openapi(document: &mut serde_json::Value) {
                 Some(schemas.subschema_for::<RemoveDirectoryRoot>()),
                 schemas.subschema_for::<DirectoryRootsSnapshot>(),
             ),
+            "directory_roots_set_access" => (
+                Some(schemas.subschema_for::<SetDirectoryRootAccess>()),
+                schemas.subschema_for::<DirectoryRootsSnapshot>(),
+            ),
             "directory_roots_resolve" => (
                 Some(schemas.subschema_for::<ResolveDirectory>()),
                 schemas.subschema_for::<ResolvedDirectory>(),
@@ -219,12 +261,12 @@ pub(crate) fn extend_openapi(document: &mut serde_json::Value) {
         };
         let mut operation = serde_json::json!({
             "operationId": route.id, "summary": route.summary,
-            "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+            "description": format!("{} Paths and file bytes do not enter native documents or synchronization.", admission(route)),
             "security": [{"bearerAuth": [route.scope]}],
             "responses": {
                 "200": {"description": "Directory operation result", "content": {"application/json": {"schema": response}}},
                 "400": {"description": "Invalid path or unsupported file"},
-                "403": {"description": "Required first-party directory scope is absent"},
+                "403": {"description": "A required directory scope is absent, or the folder is read only for Bots and agents"},
                 "409": {"description": "Binding revision, overlap or root availability changed"},
                 "503": {"description": "Native directory capability or filesystem is unavailable"}
             }
@@ -239,6 +281,14 @@ pub(crate) fn extend_openapi(document: &mut serde_json::Value) {
                 | "directory_roots_recycle_entry"
         ) {
             operation["security"] = serde_json::json!([{"bearerAuth": [READ_SCOPE, WRITE_SCOPE]}]);
+        }
+        // A Bot or an agent reaches the five changes to a file or folder with
+        // the agents' write scope, and only in a folder set to read and write.
+        if agent_writable(route.id) {
+            operation["security"] = serde_json::json!([
+                {"bearerAuth": [READ_SCOPE, WRITE_SCOPE]},
+                {"bearerAuth": [READ_SCOPE, AGENT_WRITE_SCOPE]}
+            ]);
         }
         if let Some(request) = request {
             operation["requestBody"] = serde_json::json!({"required": true, "content": {"application/json": {"schema": request}}});

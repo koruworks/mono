@@ -14,7 +14,9 @@ use koru_store_core::{
     ids::DirectoryRootId,
     model::Scope,
 };
-use koru_store_wire::{AddDirectoryRoot, DirectoryRootsSnapshot, RemoveDirectoryRoot};
+use koru_store_wire::{
+    AddDirectoryRoot, DirectoryRootsSnapshot, RemoveDirectoryRoot, SetDirectoryRootAccess,
+};
 
 use crate::{
     auth::Caller,
@@ -63,4 +65,23 @@ pub async fn remove(
         .into());
     }
     Ok(Json(lock(&state)?.remove_directory_root(request)?))
+}
+
+/// What Bots and agents may do in one attached folder. The person's own
+/// choice, so it needs the permission that attaches and detaches a folder.
+pub async fn set_access(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<DirectoryRootId>,
+    Json(request): Json<SetDirectoryRootAccess>,
+) -> ApiResult<Json<DirectoryRootsSnapshot>> {
+    caller.require(Scope::EditDirectoryRoots)?;
+    if id != request.id {
+        return Err(Error::new(
+            Code::InvalidRequest,
+            "directory root id differs between route and body",
+        )
+        .into());
+    }
+    Ok(Json(lock(&state)?.set_directory_root_access(request)?))
 }

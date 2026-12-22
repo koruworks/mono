@@ -39,6 +39,7 @@ fn snapshot(target: &DirectoryTarget, status: DirectoryRootStatus) -> DirectoryR
                 },
                 position: 0,
                 blocked_by: None,
+                mcp_access: Default::default(),
             },
         }],
     }

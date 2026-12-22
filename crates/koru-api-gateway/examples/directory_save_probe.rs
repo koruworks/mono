@@ -88,6 +88,7 @@ fn interrupt_child(base: &Path, phase: &str) -> ProbeResult {
         identity,
         position: 0,
         blocked_by: None,
+        mcp_access: Default::default(),
     };
     let (file, baseline) = fixture(&root, "original.txt");
     ok(writes::save_observed(
@@ -171,6 +172,7 @@ fn journey(base: &Path) -> ProbeResult {
         identity,
         position: 0,
         blocked_by: None,
+        mcp_access: Default::default(),
     };
 
     let (file, baseline) = fixture(&root, "exact α日.txt");

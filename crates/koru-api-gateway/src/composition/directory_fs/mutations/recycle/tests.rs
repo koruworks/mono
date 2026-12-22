@@ -38,6 +38,7 @@ mod on_disk {
             identity,
             position: 0,
             blocked_by: None,
+            mcp_access: Default::default(),
         }
     }
     fn request(root: &DirectoryRoot, name: &str) -> RecycleDirectoryEntry {

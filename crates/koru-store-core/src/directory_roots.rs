@@ -102,6 +102,35 @@ pub struct DirectoryRoot {
     /// Restoration must not take a directory from a newer binding. Maintained
     /// by the Store; clients may only submit `None` on a new binding.
     pub blocked_by: Option<DirectoryRootId>,
+    /// What Bots and agents may do here. Absent from a registry written
+    /// before the field, and from one whose folder was never opened to
+    /// writing: read only. A new binding always starts there.
+    #[serde(default, skip_serializing_if = "DirectoryMcpAccess::is_read")]
+    pub mcp_access: DirectoryMcpAccess,
+}
+
+/// **What Bots and agents connected through MCP may do in an attached
+/// folder.** The person's own choice, one folder at a time, from the folder's
+/// menu. `Read` is listing, searching and reading. `ReadWrite` adds creating,
+/// saving, renaming and moving to the Recycle Bin. It limits nothing the
+/// person does in Koru themselves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DirectoryMcpAccess {
+    #[default]
+    Read,
+    ReadWrite,
+}
+
+impl DirectoryMcpAccess {
+    pub fn is_read(&self) -> bool {
+        *self == Self::Read
+    }
+
+    pub fn allows_writing(self) -> bool {
+        self == Self::ReadWrite
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +172,16 @@ pub struct AddDirectoryRoot {
 pub struct RemoveDirectoryRoot {
     pub expected_revision: u64,
     pub id: DirectoryRootId,
+}
+
+/// Change what Bots and agents may do in one attached folder. Addressed by
+/// the binding's own id and nothing else: asking for the access a folder
+/// already has is not a conflict, whatever else changed meanwhile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SetDirectoryRootAccess {
+    pub id: DirectoryRootId,
+    pub access: DirectoryMcpAccess,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -298,6 +337,8 @@ impl DirectoryRoots {
         if !root.path.valid_root()
             || !root.identity.valid()
             || root.blocked_by.is_some()
+            // Writing is opened by the person, on a folder already attached.
+            || !root.mcp_access.is_read()
             || self.roots.iter().any(|old| old.id == root.id)
         {
             return Err(Error::new(
@@ -349,6 +390,18 @@ impl DirectoryRoots {
         self.advance()?;
         self.roots.retain(|root| root.id != request.id);
         Ok(())
+    }
+
+    /// The same access again changes nothing and advances nothing.
+    pub(crate) fn set_access(&mut self, request: SetDirectoryRootAccess) -> Result<()> {
+        let Some(root) = self.roots.iter_mut().find(|root| root.id == request.id) else {
+            return Err(Error::bare(Code::DirectoryRootUnavailable));
+        };
+        if root.mcp_access == request.access {
+            return Ok(());
+        }
+        root.mcp_access = request.access;
+        self.advance()
     }
 }
 

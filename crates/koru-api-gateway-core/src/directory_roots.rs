@@ -21,7 +21,7 @@ mod mutations;
 pub mod search;
 #[cfg(test)]
 mod tests;
-pub(crate) use catalog::{ROUTES, extend_openapi};
+pub(crate) use catalog::{ROUTES, admission, extend_openapi};
 
 #[derive(Debug)]
 pub struct DirectoryError {
@@ -180,6 +180,7 @@ pub(crate) fn router() -> Router<Arc<GatewayState>> {
     Router::new()
         .route("/v1/directory-roots", get(list).post(attach))
         .route("/v1/directory-roots/remove", post(remove))
+        .route("/v1/directory-roots/access", post(set_access))
         .route("/v1/directory-roots/resolve", post(resolve))
         .route("/v1/directory-roots/entries", post(entries))
         .route("/v1/directory-roots/read-file", post(read_file))
@@ -243,7 +244,7 @@ fn failed(error: DirectoryError) -> Response {
     let status = match error.code {
         "not_found" => StatusCode::NOT_FOUND,
         "changed_on_disk" | "directory_root_unavailable" | "already_exists" => StatusCode::CONFLICT,
-        "read_only" => StatusCode::FORBIDDEN,
+        "read_only" | "folder_read_only" => StatusCode::FORBIDDEN,
         "invalid_request" | "unsupported_file" | "recycle_unavailable" => StatusCode::BAD_REQUEST,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     };
@@ -255,13 +256,6 @@ fn failed(error: DirectoryError) -> Response {
         })),
     )
         .into_response()
-}
-
-fn write_gate(
-    state: &GatewayState,
-    principal: &GatewayPrincipal,
-) -> Result<Arc<dyn DirectoryFs>, Response> {
-    write_gate_port(principal, || state.directory_fs.get().cloned())
 }
 
 fn write_gate_port(
@@ -280,16 +274,64 @@ fn write_gate_port(
     gate_port(principal, WRITE_SCOPE, port)
 }
 
+/// **The port for a change to a file or folder inside an attached folder.**
+/// Two callers reach it: the person's own window, which holds the vouched
+/// write scope, and a Bot or agent, which holds the agents' write scope and
+/// nothing stronger. Which folders the second may change is
+/// [`writable_root`]'s question; attaching, detaching and a folder's access
+/// stay behind the vouched scope alone.
+fn file_write_gate(
+    state: &GatewayState,
+    principal: &GatewayPrincipal,
+) -> Result<Arc<dyn DirectoryFs>, Response> {
+    file_write_gate_port(principal, || state.directory_fs.get().cloned())
+}
+
+fn file_write_gate_port(
+    principal: &GatewayPrincipal,
+    port: impl FnOnce() -> Option<Arc<dyn DirectoryFs>>,
+) -> Result<Arc<dyn DirectoryFs>, Response> {
+    let holds = |scope: &str| principal.scopes.iter().any(|held| held == scope);
+    if holds(READ_SCOPE) && !holds(WRITE_SCOPE) && holds(AGENT_WRITE_SCOPE) {
+        return gate_port(principal, AGENT_WRITE_SCOPE, port);
+    }
+    write_gate_port(principal, port)
+}
+
+/// **A Bot or an agent changes files only where the person opened the folder
+/// to it.** The person's own window is not asked: the setting is about what
+/// connects through MCP, and limits nothing they do in Koru themselves.
+fn permit_write(principal: &GatewayPrincipal, root: &DirectoryRoot) -> DirectoryResult<()> {
+    if principal.scopes.iter().any(|held| held == WRITE_SCOPE) || root.mcp_access.allows_writing() {
+        return Ok(());
+    }
+    Err(DirectoryError::new(
+        "folder_read_only",
+        "This folder is read only for Bots and agents. Its owner can set MCP access to Read and write from the folder's menu in Koru.",
+    ))
+}
+
+/// The active folder a change lands in, once this caller may change it.
+async fn writable_root(
+    state: &GatewayState,
+    principal: &GatewayPrincipal,
+    target: &DirectoryTarget,
+) -> Result<DirectoryRoot, Response> {
+    let root = active_root(state, principal, target).await?;
+    permit_write(principal, &root).map_err(failed)?;
+    Ok(root)
+}
+
 async fn save_file(
     State(state): State<Arc<GatewayState>>,
     Extension(principal): Extension<GatewayPrincipal>,
     Json(request): Json<SaveDirectoryFile>,
 ) -> Response {
-    let port = match write_gate(&state, &principal) {
+    let port = match file_write_gate(&state, &principal) {
         Ok(port) => port,
         Err(error) => return error,
     };
-    let root = match active_root(&state, &principal, &request.target).await {
+    let root = match writable_root(&state, &principal, &request.target).await {
         Ok(root) => root,
         Err(error) => return error,
     };
@@ -310,11 +352,11 @@ async fn copy_file(
     Extension(principal): Extension<GatewayPrincipal>,
     Json(request): Json<CopyDirectoryFile>,
 ) -> Response {
-    let port = match write_gate(&state, &principal) {
+    let port = match file_write_gate(&state, &principal) {
         Ok(port) => port,
         Err(error) => return error,
     };
-    let root = match active_root(&state, &principal, &request.target).await {
+    let root = match writable_root(&state, &principal, &request.target).await {
         Ok(root) => root,
         Err(error) => return error,
     };
@@ -448,6 +490,7 @@ async fn attach(
             identity,
             position: 0,
             blocked_by: None,
+            mcp_access: DirectoryMcpAccess::Read,
         },
     };
     match store::<DirectoryRootsSnapshot>(
@@ -488,6 +531,30 @@ async fn remove(
             search::reconcile(&state, &value).await;
             Json(value).into_response()
         }
+        Err(error) => error,
+    }
+}
+/// What Bots and agents may do in one attached folder: the person's own
+/// choice, so it is taken only from the window that attaches and detaches.
+async fn set_access(
+    State(state): State<Arc<GatewayState>>,
+    Extension(principal): Extension<GatewayPrincipal>,
+    Json(request): Json<SetDirectoryRootAccess>,
+) -> Response {
+    if let Err(error) = gate(&state, &principal, WRITE_SCOPE) {
+        return error;
+    }
+    let uri = format!("/v1/internal/directory-roots/{}/access", request.id);
+    match store::<DirectoryRootsSnapshot>(
+        &state,
+        &principal,
+        "POST",
+        &uri,
+        Some(serde_json::to_value(request).expect("typed access serializes")),
+    )
+    .await
+    {
+        Ok(value) => Json(value).into_response(),
         Err(error) => error,
     }
 }

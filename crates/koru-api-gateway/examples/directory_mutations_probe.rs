@@ -61,6 +61,7 @@ fn binding(path: &Path) -> DirectoryRoot {
         identity,
         position: 0,
         blocked_by: None,
+        mcp_access: Default::default(),
     }
 }
 fn create(root: &DirectoryRoot, name: &str, kind: DirectoryCreateKind) -> CreateDirectoryEntry {

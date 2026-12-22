@@ -117,6 +117,7 @@ These public HTTP/client operations are catalogued but have no mobile FFI or Pro
 | directory_roots_list | directory_roots().list | GET /v1/directory-roots | Directory files are desktop-local and unavailable to mobile |
 | directory_roots_attach | directory_roots().attach | POST /v1/directory-roots | Directory files are desktop-local and unavailable to mobile |
 | directory_roots_remove | directory_roots().remove | POST /v1/directory-roots/remove | Directory files are desktop-local and unavailable to mobile |
+| directory_roots_set_access | directory_roots().set_access | POST /v1/directory-roots/access | Directory files are desktop-local and unavailable to mobile |
 | directory_roots_resolve | directory_roots().resolve | POST /v1/directory-roots/resolve | Directory files are desktop-local and unavailable to mobile |
 | directory_roots_entries | directory_roots().entries | POST /v1/directory-roots/entries | Directory files are desktop-local and unavailable to mobile |
 | directory_roots_read_file | directory_roots().read_file | POST /v1/directory-roots/read-file | Directory files are desktop-local and unavailable to mobile |

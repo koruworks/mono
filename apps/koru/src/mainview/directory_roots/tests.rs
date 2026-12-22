@@ -15,6 +15,7 @@ fn state() -> DirectoryRootState {
             },
             position: 0,
             blocked_by: None,
+            mcp_access: Default::default(),
         },
         status: DirectoryRootStatus::Active,
     }

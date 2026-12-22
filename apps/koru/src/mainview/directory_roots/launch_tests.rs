@@ -16,6 +16,7 @@ fn known_root(status: DirectoryRootStatus) -> DirectoryRootState {
             },
             position: 0,
             blocked_by: None,
+            mcp_access: Default::default(),
         },
     }
 }
