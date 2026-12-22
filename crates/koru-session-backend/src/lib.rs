@@ -98,7 +98,7 @@ impl InteractionSender {
         self.try_command(BackendCommand::RefreshProvider { kind });
     }
 
-    /// Dispatch a Koru Code worktree request off-thread, stamped with `request_id`.
+    /// Dispatch a Koru Projects worktree request off-thread, stamped with `request_id`.
     pub fn code_request(&self, request_id: u64, request: CodeRequest) -> bool {
         self.try_command(BackendCommand::Code {
             request_id,
@@ -2723,7 +2723,7 @@ pub fn protocol_offer() -> ProtocolOffer {
         // negotiate it — `capability_not_negotiated`, the failure a window
         // that forgot to offer it shows as `Session failed`.
         capability::LAUNCH_RESUME,
-        // **Koru Code worktrees** (v25, TECHNICAL.final §8).
+        // **Koru Projects worktrees** (v25, TECHNICAL.final §8).
         capability::CODE,
     ]
     .into_iter()

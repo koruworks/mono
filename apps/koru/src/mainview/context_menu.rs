@@ -89,7 +89,7 @@ pub enum MenuSubject {
     AgentTree {
         project: Option<ProjectId>,
     },
-    /// A right-click on a Koru Code worktree row.
+    /// A right-click on a Koru Projects worktree row.
     Worktree {
         project: ProjectId,
         path: String,
@@ -348,7 +348,7 @@ pub enum MenuAction {
     /// nothing on disk does. Refused while the project has running sessions,
     /// with the sentence saying so where the row is.
     DeleteProject,
-    /// Create a new Git worktree under this project (Koru Code).
+    /// Create a new Git worktree under this project (Koru Projects).
     CodeNewWorktree,
     /// Open the Remove worktree safety check and confirmation dialog.
     CodeRemoveWorktree,
@@ -362,9 +362,9 @@ pub enum MenuAction {
     CodeCopyPath,
     /// Open a project's GitHub repository (or a worktree's branch) in the browser.
     CodeViewInGitHub,
-    /// Switch a Koru Code terminal tab to its Chat UI.
+    /// Switch a Koru Projects terminal tab to its Chat UI.
     SwitchToChatUi,
-    /// Switch a Koru Code chat tab to its Terminal UI.
+    /// Switch a Koru Projects chat tab to its Terminal UI.
     SwitchToTerminalUi,
     /// **Delete a run** (P7a): into the workspace's Trash, from where it
     /// comes back whole. What the Trash's own empty does to it afterwards
@@ -1066,7 +1066,7 @@ impl MenuAction {
         match self {
             // Agents (shell sessions stay).
             Self::NewAgent | Self::ActiveAgents | Self::ManageAgents => f::agents(),
-            // Koru Code: project, worktree, and Chat/Terminal UI switch actions.
+            // Koru Projects: project, worktree, and Chat/Terminal UI switch actions.
             Self::SetProjectFolder
             | Self::DeleteProject
             | Self::CodeNewWorktree
@@ -2787,7 +2787,7 @@ pub fn agent_tree_items(project: bool, has_git: bool, has_github: bool) -> Vec<M
     items
 }
 
-/// Context menu items for a Koru Code worktree row (Frame 6 of
+/// Context menu items for a Koru Projects worktree row (Frame 6 of
 /// `koru-code-experience.pen`).
 pub fn worktree_items(
     can_open: bool,

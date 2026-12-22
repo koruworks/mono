@@ -140,6 +140,7 @@ pub(crate) fn section(lang: Lang, asker: Option<&Asker>, listed: &[Listed]) -> E
         role: koru_core::attributes::ROLE_BOT.to_owned(),
         icon: Some(koru_draw::icons::ROBOT),
         choices,
+        ..Default::default()
     }
 }
 

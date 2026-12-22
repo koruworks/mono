@@ -247,7 +247,7 @@ impl MainView {
     }
 
     /// Launch a built-in shell or agent profile inside an explicit working
-    /// directory (used by Koru Code worktree context menus).
+    /// directory (used by Koru Projects worktree context menus).
     pub(super) fn open_session_tab_for_profile_in(
         &mut self,
         index: usize,

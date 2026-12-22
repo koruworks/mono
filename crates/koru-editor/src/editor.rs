@@ -723,10 +723,20 @@ pub trait Editing {
         self.view_mut().wants_reminder.pop_front()
     }
 
-    /// Capture the origin before a menu or picker changes the selection.
-    fn request_bot_assignment(&mut self, ws: &WorkspaceDoc, node: NodeId, bot: Option<String>) {
+    /// **What a hand-off on `node` is about**: the row a link to it lands
+    /// on, and the words quoted, cut at 4096 bytes on a character boundary.
+    ///
+    /// One capture for every gesture that hands a row to somebody else — an
+    /// assignment, a chat — so what a Bot is given and what a chat is given
+    /// for the same row are the same words. With `selection`, a text
+    /// selection that touches the row is quoted instead of the row, and
+    /// selected rows are quoted together; without it the row alone is, which
+    /// is what a typed command or a picker choice means (typing replaces a
+    /// selection, so there is none to honour).
+    fn passage_of(&self, ws: &WorkspaceDoc, node: NodeId, selection: bool) -> (NodeId, String) {
+        const PASSAGE_BYTES: usize = 4096;
         let body = self.body();
-        if bot.is_none()
+        if selection
             && let Some(((start, _), (end, _))) = body.text_selection_span()
             && body.rows[start..=end].iter().any(|row| row.id == node)
         {
@@ -741,16 +751,15 @@ pub trait Editing {
                 {
                     quote.push_str(selected);
                 }
-                if quote.len() >= 4096 {
-                    quote.truncate(quote.floor_char_boundary(4096));
+                if quote.len() >= PASSAGE_BYTES {
+                    quote.truncate(quote.floor_char_boundary(PASSAGE_BYTES));
                     break;
                 }
             }
-            self.view_mut().wants_assignment = Some((target, quote, None));
-            return;
+            return (target, quote);
         }
         let mut nodes = body.selected_ids();
-        if !nodes.contains(&node) || bot.is_some() {
+        if !nodes.contains(&node) || !selection {
             nodes = vec![node];
         }
         let target = nodes.last().copied().unwrap_or(node);
@@ -761,12 +770,36 @@ pub trait Editing {
                 quote.push('\n');
             }
             quote.push_str(&text);
-            if quote.len() >= 4096 {
-                quote.truncate(quote.floor_char_boundary(4096));
+            if quote.len() >= PASSAGE_BYTES {
+                quote.truncate(quote.floor_char_boundary(PASSAGE_BYTES));
                 break;
             }
         }
+        (target, quote)
+    }
+
+    /// Capture the origin before a menu or picker changes the selection.
+    fn request_bot_assignment(&mut self, ws: &WorkspaceDoc, node: NodeId, bot: Option<String>) {
+        // A Bot already chosen with `@` names one row; anything else honours
+        // the selection.
+        let (target, quote) = self.passage_of(ws, node, bot.is_none());
         self.view_mut().wants_assignment = Some((target, quote, bot));
+    }
+
+    /// **Ask the window for a new chat about `node`** (`/chat`, or the `@`
+    /// picker's *New chat* row): the row and its words, captured the way an
+    /// assignment captures them. Nothing is written here; the link to the
+    /// chat is the window's to write once a message has been accepted.
+    fn request_chat(&mut self, ws: &WorkspaceDoc, node: NodeId) {
+        let passage = self.passage_of(ws, node, false);
+        self.view_mut().wants_chat = Some(passage);
+    }
+
+    /// The chat a command or the picker asked to start, if any: the row it is
+    /// about and that row's words. Taken by the container, which owns the
+    /// chat tabs.
+    fn take_wants_chat(&mut self) -> Option<(NodeId, String)> {
+        self.view_mut().wants_chat.take()
     }
 
     /// Start the same reminder flow from a non-text entry point. Unlike the
@@ -1079,6 +1112,32 @@ pub trait Editing {
         out
     }
 
+    /// **Every inline object an open row draws**, by the key
+    /// [`set_object_pills`](Self::set_object_pills) answers under
+    /// ([`object_entity_key`](crate::pillinfo::object_entity_key)), each
+    /// once. Read out of the pill infos for
+    /// [`run_pill_documents`](Self::run_pill_documents)'s reason. The
+    /// container uses it to decide which lists are worth starting and which
+    /// names are worth asking for: a link nobody can see is one nobody reads
+    /// about.
+    fn object_pill_keys(&mut self) -> Vec<(koru_core::attributes::ObjectKind, String)> {
+        let mut out: Vec<(koru_core::attributes::ObjectKind, String)> = Vec::new();
+        for row in &self.body().rows {
+            for info in row.pills.values() {
+                let Some(kind) = crate::pillinfo::object_kind_of(info) else {
+                    continue;
+                };
+                let Some(key) = info.entity.as_deref() else {
+                    continue;
+                };
+                if !out.iter().any(|(_, seen)| seen == key) {
+                    out.push((kind, key.to_owned()));
+                }
+            }
+        }
+        out
+    }
+
     /// The document whose headings the picker is waiting for, if any.
     fn take_heading_request(&mut self) -> Option<koru_core::DocumentId> {
         match &mut self.view_mut().overlay {
@@ -1215,6 +1274,66 @@ pub trait Editing {
                 }
                 if info.kind != kind {
                     info.kind = kind;
+                    row_changed = true;
+                }
+            }
+            if row_changed {
+                row.dirty = true;
+                changed = true;
+            }
+        }
+        if changed && active {
+            self.reflow();
+        }
+        changed
+    }
+
+    /// Refresh the live name, availability and Bot face of **object pills**
+    /// — links to a chat, a Bot, a project or a terminal session — from the
+    /// lists the window already holds, keyed by
+    /// [`object_entity_key`](crate::pillinfo::object_entity_key). Like
+    /// [`set_schedule_pills`](Self::set_schedule_pills) this mutates only
+    /// retained layout state: the id stays the sole collaborative identity
+    /// and no rename writes through to a document.
+    ///
+    /// **An object missing from the map is left exactly as it draws.** The
+    /// window not having heard about a thing is not a state of the thing, so
+    /// only an entry — a definite answer — changes anything.
+    fn set_object_pills(
+        &mut self,
+        objects: &std::collections::HashMap<String, crate::pillinfo::ObjectPresentation>,
+    ) -> bool {
+        let active = self.view().active;
+        let mut changed = false;
+        for row in &mut self.body_mut().rows {
+            let mut row_changed = false;
+            for info in row.pills.values_mut() {
+                let Some(kind) = crate::pillinfo::object_kind_of(info) else {
+                    continue;
+                };
+                let Some(now) = info.entity.as_ref().and_then(|key| objects.get(key)) else {
+                    continue;
+                };
+                if let Some(name) = now.name.as_deref().map(str::trim)
+                    && !name.is_empty()
+                {
+                    let label = match kind {
+                        koru_core::attributes::ObjectKind::Bot => crate::pillinfo::bot_label(name),
+                        _ => name.to_owned(),
+                    };
+                    if info.label != label {
+                        info.label = label;
+                        row_changed = true;
+                    }
+                }
+                if info.dangling != now.unavailable {
+                    info.dangling = now.unavailable;
+                    row_changed = true;
+                }
+                if let (koru_draw::pill::PillKind::Bot(face), Some(next)) = (info.kind, now.face)
+                    && face != next
+                {
+                    info.kind = koru_draw::pill::PillKind::Bot(next);
                     row_changed = true;
                 }
             }
@@ -1404,16 +1523,17 @@ pub trait Editing {
         }
     }
 
-    /// Feed the open `@` picker its host's own section: choices that are not
-    /// pages, listed above them. `false` when nothing changed — the caller
-    /// runs per gesture, exactly as [`set_entity_recents`](Self::set_entity_recents)
-    /// does. An empty section is the picker without one.
+    /// Feed the open `@` picker its host's own sections: choices that are
+    /// not pages, listed above them in the order given. `false` when nothing
+    /// changed — the caller runs per gesture, exactly as
+    /// [`set_entity_recents`](Self::set_entity_recents) does. No sections, or
+    /// only empty ones, is the picker without any.
     fn set_entity_extras(
         &mut self,
-        section: crate::components::entity_picker::ExtraSection,
+        sections: Vec<crate::components::entity_picker::ExtraSection>,
     ) -> bool {
         match &mut self.view_mut().overlay {
-            Overlay::Entity(picker) => picker.set_extras(section),
+            Overlay::Entity(picker) => picker.set_extras(sections),
             _ => false,
         }
     }
@@ -4506,23 +4626,41 @@ pub trait Editing {
             // host's id for the choice under the role its section named,
             // captioned by the choice's title. One with no target is the
             // caption as text, like every other spec that names nothing.
-            PillKind::Mention | PillKind::Bot(_) | PillKind::Assignment(..) => {
-                match &spec.mention {
-                    Some(target) if target.role == koru_core::attributes::ROLE_BOT_ASSIGNMENT => {
-                        uuid::Uuid::parse_str(&target.id)
-                            .map(|id| koru_core::attributes::bot_assignment(id, &spec.label))
-                            .unwrap_or_else(|_| {
-                                Attr::new("document", AttrValue::Text(spec.label.clone()))
-                            })
-                    }
-                    Some(target) => Attr::labelled(
-                        target.role.clone(),
-                        AttrValue::Text(target.id.clone()),
-                        spec.label.clone(),
-                    ),
-                    None => Attr::new("document", AttrValue::Text(spec.label.clone())),
+            //
+            // **A chat, a Bot, a project or a terminal session is built by
+            // `koru-core`'s constructor**, never here: the label it stores is
+            // cut to whole characters and is never empty, and the write a
+            // chat's first accepted message causes obeys the same rule
+            // because it calls the same function.
+            PillKind::Mention
+            | PillKind::Bot(_)
+            | PillKind::Assignment(..)
+            | PillKind::Object(_) => match &spec.mention {
+                Some(target) if target.role == koru_core::attributes::ROLE_BOT_ASSIGNMENT => {
+                    uuid::Uuid::parse_str(&target.id)
+                        .map(|id| koru_core::attributes::bot_assignment(id, &spec.label))
+                        .unwrap_or_else(|_| {
+                            Attr::new("document", AttrValue::Text(spec.label.clone()))
+                        })
                 }
-            }
+                Some(target)
+                    if let Some(kind) =
+                        koru_core::attributes::ObjectKind::of_role(&target.role) =>
+                {
+                    koru_core::attributes::object(
+                        kind,
+                        &target.id,
+                        &spec.label,
+                        crate::pillinfo::object_kind_word(kind),
+                    )
+                }
+                Some(target) => Attr::labelled(
+                    target.role.clone(),
+                    AttrValue::Text(target.id.clone()),
+                    spec.label.clone(),
+                ),
+                None => Attr::new("document", AttrValue::Text(spec.label.clone())),
+            },
         }
     }
 
@@ -4605,6 +4743,22 @@ pub trait Editing {
 
         self.body_mut().focus_on(trigger.node);
         let id = trigger.node;
+        // **The New chat row is an action, not a link.** The typed `@…` is
+        // taken back out and the window is asked for a chat about the row;
+        // the link appears when that chat's first message is accepted.
+        if let Some(mention) = &spec.mention
+            && mention.role == crate::components::entity_picker::NEW_CHAT
+        {
+            if matches!(trigger.anchor, Anchor::TriggerText) && end > start {
+                ws.checkpoint();
+                let _ = ws.delete_text(id, start..end);
+                self.body_mut().refresh(ws, id);
+                self.place_caret(start);
+                self.reflow();
+            }
+            self.request_chat(ws, id);
+            return;
+        }
         if let Some(mention) = &spec.mention
             && mention.role == crate::components::entity_picker::ASSIGN_BOT
         {
@@ -6166,6 +6320,7 @@ pub trait Editing {
                 // frame -- `koru_voice::available`'s own note asks callers to
                 // latch it, and a menu opening is exactly that moment.
                 voice: koru_voice::available(),
+                existing_block: true,
             };
             let overlay =
                 trigger::open_for_trigger(ws, &mut self.view_mut().engine, kind, node, at, allows);
@@ -6470,6 +6625,29 @@ pub trait Editing {
             // The shell drains this and asks the controller, which is what
             // makes the row and the chord one action.
             self.view_mut().wants_dictation = true;
+            return;
+        }
+        if cmd == command_menu::Command::Assign {
+            self.view_mut().overlay = Overlay::None;
+            // The typed `/assign` goes first: what the assignment quotes is
+            // the row's own words, never the command that asked. After that
+            // this is the right-click row's path, word for word.
+            if let Some(t) = trigger {
+                let node = t.node;
+                self.erase_trigger(ws, t);
+                self.request_bot_assignment(ws, node, None);
+            }
+            return;
+        }
+        if cmd == command_menu::Command::Chat {
+            self.view_mut().overlay = Overlay::None;
+            // The typed `/chat` goes first, for `/assign`'s reason: the chat
+            // is about the row's own words. The window opens the tab.
+            if let Some(t) = trigger {
+                let node = t.node;
+                self.erase_trigger(ws, t);
+                self.request_chat(ws, node);
+            }
             return;
         }
         if cmd == command_menu::Command::Attachment {
@@ -8094,6 +8272,7 @@ pub trait Editing {
             task_capable: true,
             task: false,
             voice: koru_voice::available(),
+            existing_block: false,
         };
         let menu = command_menu::CommandMenu::opened(
             &mut self.view_mut().engine,
@@ -8564,6 +8743,7 @@ pub trait Editing {
     fn document_pill_at(&self, ws: &WorkspaceDoc, x: f32, y: f32) -> Option<(usize, AttrId)> {
         let (i, attr) = self.pill_at(x, y)?;
         if self.body().assignment_behind(i, attr).is_some()
+            || self.object_behind(ws, i, attr).is_some()
             || self.entity_document_behind(ws, i, attr).is_some()
             || self.document_behind(ws, i, attr).is_some()
         {
@@ -8783,6 +8963,14 @@ pub trait Editing {
             self.view_mut().wants_run_open = Some((run, where_));
             return true;
         }
+        // **An inline object asks the window to open what it names.** Its id
+        // is text, which no document reference below would answer for; and a
+        // chat object goes out here, never as a chat *link*, because the two
+        // open by different rules (`Reference::ChatObject`).
+        if let Some(object) = self.object_behind(ws, row, attr) {
+            self.view_mut().wants_object_open = Some((object, where_));
+            return true;
+        }
         match self.pill_reference(ws, row, attr) {
             Some(reference) => {
                 self.ask_open(reference, where_);
@@ -8806,6 +8994,17 @@ pub trait Editing {
         {
             return None;
         }
+        // A chat object opens in a place, like a page: it has a "where". A
+        // Bot, a project and a terminal session each have one tab or one
+        // view of their own, so there is nothing to choose and they answer
+        // `None`, like a run.
+        match self.object_behind(ws, row, attr) {
+            Some(crate::view_state::ObjectRef::Chat(chat)) => {
+                return Some(crate::view_state::Reference::ChatObject(chat));
+            }
+            Some(_) => return None,
+            None => {}
+        }
         if let Some(target) = self.entity_document_behind(ws, row, attr) {
             return Some(crate::view_state::Reference::Document(target));
         }
@@ -8823,7 +9022,34 @@ pub trait Editing {
             Reference::Node(node) => view.wants_open = Some((node, where_)),
             Reference::Document(target) => view.wants_entity_open = Some((target, where_)),
             Reference::Chat(chat) => view.wants_chat_open = Some((chat, where_)),
+            Reference::ChatObject(chat) => {
+                view.wants_object_open = Some((crate::view_state::ObjectRef::Chat(chat), where_));
+            }
+            Reference::Bot(bot) => {
+                view.wants_object_open = Some((crate::view_state::ObjectRef::Bot(bot), where_));
+            }
         }
+    }
+
+    /// The inline object a click, an Enter or the place chooser's answer
+    /// asked to open, if any. Taken by the container, which owns the chats,
+    /// Bots, projects and sessions an object can name.
+    fn take_wants_object_open(&mut self) -> Option<(crate::view_state::ObjectRef, OpenWhere)> {
+        self.view_mut().wants_object_open.take()
+    }
+
+    /// The chat, Bot, project or terminal session a pill names, when the
+    /// pill is one of those objects. Keyed on the stored role, like
+    /// [`run_behind`](Self::run_behind).
+    fn object_behind(
+        &self,
+        ws: &WorkspaceDoc,
+        row: usize,
+        attr: AttrId,
+    ) -> Option<crate::view_state::ObjectRef> {
+        let node = ws.read(self.body().rows.get(row)?.id).ok()?;
+        let found = node.content.attrs().iter().find(|a| a.id == attr)?;
+        crate::view_state::ObjectRef::of_attr(found)
     }
 
     /// The chat a `koru://chat/…` link asked to open, if any. Taken by the
@@ -9478,6 +9704,9 @@ pub trait Editing {
             .link_at(cx, y)
             .and_then(crate::view_state::Reference::of_link)
         {
+            // A Bot has one tab: there is no place to choose, so Alt follows
+            // the link like a plain click.
+            let choose = choose && !matches!(reference, crate::view_state::Reference::Bot(_));
             if choose {
                 self.view_mut().wants_place_chooser = Some(reference);
             } else {
@@ -12869,7 +13098,7 @@ mod tests {
                 Some("@"),
                 ModifiersState::empty(),
             );
-            assert!(e.set_entity_extras(ExtraSection {
+            assert!(e.set_entity_extras(vec![ExtraSection {
                 role: ASSIGN_BOT.into(),
                 choices: vec![ExtraChoice {
                     id: "bot-id".into(),
@@ -12877,7 +13106,7 @@ mod tests {
                     note: None
                 }],
                 ..Default::default()
-            }));
+            }]));
             e.key(&mut ws, &Key::Named(key), None, ModifiersState::empty());
             assert!(!e.view.overlay.is_open());
             assert_eq!(
@@ -12945,7 +13174,7 @@ mod tests {
                 ModifiersState::empty(),
             );
             if c == "@" {
-                editor.set_entity_extras(ExtraSection {
+                editor.set_entity_extras(vec![ExtraSection {
                     role: ASSIGN_BOT.into(),
                     choices: vec![ExtraChoice {
                         id: bot.clone(),
@@ -12953,7 +13182,7 @@ mod tests {
                         note: None,
                     }],
                     ..Default::default()
-                });
+                }]);
             }
         }
         let Overlay::Entity(picker) = &mut editor.view.overlay else {
@@ -12968,12 +13197,10 @@ mod tests {
                 note: None,
             }])
         ));
-        editor.key(
-            &mut ws,
-            &Key::Named(NamedKey::Enter),
-            None,
-            ModifiersState::empty(),
-        );
+        // Row 0 links the Bot itself; its conversations are under it.
+        for key in [NamedKey::ArrowDown, NamedKey::Enter] {
+            editor.key(&mut ws, &Key::Named(key), None, ModifiersState::empty());
+        }
         assert!(editor.view.wants_assignment.is_none());
         assert!(!editor.body.rows[0].text.contains("@c#"));
         let stored = ws.read(node).unwrap();
@@ -12984,6 +13211,68 @@ mod tests {
                 .iter()
                 .find_map(koru_core::attributes::assignment_thread),
             Some(thread)
+        );
+    }
+
+    /// **`@Bot#`, Enter links the Bot itself**: the row above its
+    /// conversations writes a stored `koru.bot` object under the Bot's name,
+    /// while the conversations are still loading, and asks for no assignment.
+    #[test]
+    fn link_to_bot_replaces_the_trigger_with_a_bot_object_and_requests_nothing() {
+        use crate::components::entity_picker::{ASSIGN_BOT, ExtraChoice, ExtraSection};
+        let (mut ws, mut editor) = editor_over(&[""]);
+        editor.view.active = true;
+        let node = editor.body.rows[0].id;
+        let bot = uuid::Uuid::new_v4();
+        for c in ["@", "c", "#"] {
+            editor.key(
+                &mut ws,
+                &Key::Character(c.into()),
+                Some(c),
+                ModifiersState::empty(),
+            );
+            if c == "@" {
+                editor.set_entity_extras(vec![ExtraSection {
+                    role: ASSIGN_BOT.into(),
+                    choices: vec![ExtraChoice {
+                        id: bot.to_string(),
+                        title: "CFO".into(),
+                        note: None,
+                    }],
+                    ..Default::default()
+                }]);
+            }
+        }
+        editor.key(
+            &mut ws,
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+        );
+        assert!(editor.view.wants_assignment.is_none());
+        assert!(matches!(editor.view.overlay, Overlay::None));
+        assert!(!editor.body.rows[0].text.contains("@c#"));
+        let stored = ws.read(node).unwrap();
+        let object = stored
+            .content
+            .attrs()
+            .iter()
+            .find(|attr| attr.role == koru_core::attributes::ROLE_BOT)
+            .expect("a stored Bot object");
+        assert_eq!(koru_core::attributes::bot_of(object), Some(bot));
+        assert_eq!(
+            object.label.as_deref(),
+            Some("CFO"),
+            "its name, without the @"
+        );
+        assert!(
+            stored
+                .content
+                .attrs()
+                .iter()
+                .find_map(koru_core::attributes::assignment_thread)
+                .is_none(),
+            "no conversation was linked"
         );
     }
 
@@ -15397,6 +15686,296 @@ mod tests {
         assert_eq!(editor.view.attachment_at, Some(10));
     }
 
+    /// **`/assign` hands the paragraph to the assignment box** and takes its
+    /// own text back out: the excerpt is the row's words without the command,
+    /// no Bot is chosen yet, and nothing is written to the document.
+    #[test]
+    fn slash_assign_raises_the_assignment_with_the_paragraph_and_leaves_no_command() {
+        let (mut ws, mut e) = doc_editor(&["Check the vendor quotes "]);
+        e.view.active = true;
+        let id = e.body.focused().unwrap().id;
+        let end = "Check the vendor quotes ".len();
+        e.body.focused_mut().unwrap().place_caret(end);
+        e.reflow();
+        type_str(&mut e, &mut ws, "/assign");
+        e.key(
+            &mut ws,
+            &Key::Named(winit::keyboard::NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+        );
+        assert!(!e.view.overlay.is_open(), "the menu stayed open");
+        let (target, excerpt, bot) = e
+            .view
+            .wants_assignment
+            .take()
+            .expect("the window was never asked");
+        assert_eq!(target, id);
+        assert_eq!(excerpt.trim_end(), "Check the vendor quotes");
+        assert!(bot.is_none(), "no Bot is chosen by the command");
+        assert_eq!(
+            ws.read(id).unwrap().content.as_text(),
+            Some("Check the vendor quotes "),
+            "the typed command was left in the document"
+        );
+    }
+
+    /// **Escape out of the menu asks for nothing.**
+    #[test]
+    fn slash_assign_then_escape_raises_nothing() {
+        let (mut ws, mut e) = doc_editor(&["Check the vendor quotes "]);
+        e.view.active = true;
+        let end = "Check the vendor quotes ".len();
+        e.body.focused_mut().unwrap().place_caret(end);
+        e.reflow();
+        type_str(&mut e, &mut ws, "/assign");
+        e.key(
+            &mut ws,
+            &Key::Named(winit::keyboard::NamedKey::Escape),
+            None,
+            ModifiersState::empty(),
+        );
+        assert!(e.view.wants_assignment.is_none());
+    }
+
+    /// **`/chat` asks the window for a chat about the paragraph** and takes
+    /// its own text back out. Nothing is written to the page: the link to
+    /// the chat is the window's to write once a message has been accepted,
+    /// so a chat that is never sent leaves the paragraph as it was.
+    #[test]
+    fn slash_chat_asks_for_a_chat_about_the_paragraph_and_writes_nothing() {
+        let (mut ws, mut e) = doc_editor(&["Check the vendor quotes "]);
+        e.view.active = true;
+        let id = e.body.focused().unwrap().id;
+        let end = "Check the vendor quotes ".len();
+        e.body.focused_mut().unwrap().place_caret(end);
+        e.reflow();
+        type_str(&mut e, &mut ws, "/chat");
+        e.key(
+            &mut ws,
+            &Key::Named(winit::keyboard::NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+        );
+        assert!(!e.view.overlay.is_open(), "the menu stayed open");
+        let (target, words) = e.take_wants_chat().expect("the window was never asked");
+        assert_eq!(target, id);
+        assert_eq!(words.trim_end(), "Check the vendor quotes");
+        assert!(e.take_wants_chat().is_none(), "asked once");
+        assert!(e.view.wants_assignment.is_none());
+        let stored = ws.read(id).unwrap();
+        assert_eq!(
+            stored.content.as_text(),
+            Some("Check the vendor quotes "),
+            "the typed command was left in the document"
+        );
+        assert!(stored.content.attrs().is_empty(), "nothing is linked yet");
+    }
+
+    /// **Escape out of the menu asks for nothing.**
+    #[test]
+    fn slash_chat_then_escape_asks_for_nothing() {
+        let (mut ws, mut e) = doc_editor(&["Check the vendor quotes "]);
+        e.view.active = true;
+        let end = "Check the vendor quotes ".len();
+        e.body.focused_mut().unwrap().place_caret(end);
+        e.reflow();
+        type_str(&mut e, &mut ws, "/chat");
+        e.key(
+            &mut ws,
+            &Key::Named(winit::keyboard::NamedKey::Escape),
+            None,
+            ModifiersState::empty(),
+        );
+        assert!(e.take_wants_chat().is_none());
+    }
+
+    /// An editor at the end of one paragraph with the `@` picker open and fed
+    /// what a window feeds it: the *New chat* row, one Bot, and one chat that
+    /// stays out until it is searched for.
+    fn at_picker_with_sections(chat: uuid::Uuid) -> (WorkspaceDoc, Editor, NodeId) {
+        use crate::components::entity_picker::{ASSIGN_BOT, ExtraChoice, ExtraSection, NEW_CHAT};
+        let (mut ws, mut e) = doc_editor(&["Check the vendor quotes "]);
+        e.view.active = true;
+        let id = e.body.focused().unwrap().id;
+        let end = "Check the vendor quotes ".len();
+        e.body.focused_mut().unwrap().place_caret(end);
+        e.reflow();
+        type_str(&mut e, &mut ws, "@");
+        assert!(e.set_entity_extras(vec![
+            ExtraSection {
+                role: NEW_CHAT.into(),
+                choices: vec![ExtraChoice {
+                    id: "new".into(),
+                    title: "New chat".into(),
+                    note: None,
+                }],
+                ..Default::default()
+            },
+            ExtraSection {
+                role: ASSIGN_BOT.into(),
+                choices: vec![ExtraChoice {
+                    id: "bot-id".into(),
+                    title: "CFO".into(),
+                    note: None,
+                }],
+                ..Default::default()
+            },
+            ExtraSection {
+                role: koru_core::attributes::ROLE_CHAT.into(),
+                choices: vec![ExtraChoice {
+                    id: chat.to_string(),
+                    title: "Pricing review".into(),
+                    note: None,
+                }],
+                show_when_empty: false,
+                ..Default::default()
+            },
+        ]));
+        (ws, e, id)
+    }
+
+    fn press(e: &mut Editor, ws: &mut WorkspaceDoc, key: NamedKey) {
+        e.key(ws, &Key::Named(key), None, ModifiersState::empty());
+    }
+
+    /// **`@` and Enter still assigns to the first Bot**: the New chat row is
+    /// listed above it and does not take the Enter it has always had.
+    #[test]
+    fn at_then_enter_still_assigns_to_the_first_bot() {
+        let (mut ws, mut e, id) = at_picker_with_sections(uuid::Uuid::new_v4());
+        press(&mut e, &mut ws, NamedKey::Enter);
+        assert!(!e.view.overlay.is_open());
+        let (target, _, bot) = e.view.wants_assignment.take().expect("an assignment");
+        assert_eq!(target, id);
+        assert_eq!(bot.as_deref(), Some("bot-id"));
+        assert!(e.take_wants_chat().is_none());
+    }
+
+    /// **The picker's New chat row is `/chat` by another door**: one Up
+    /// arrow from where `@` rests, or the word typed. Either way the typed
+    /// `@…` is taken back out, the window is asked, and nothing is written.
+    #[test]
+    fn the_pickers_new_chat_row_asks_for_a_chat_and_writes_nothing() {
+        for typed in ["", "chat"] {
+            let (mut ws, mut e, id) = at_picker_with_sections(uuid::Uuid::new_v4());
+            if typed.is_empty() {
+                press(&mut e, &mut ws, NamedKey::ArrowUp);
+            } else {
+                type_str(&mut e, &mut ws, typed);
+            }
+            press(&mut e, &mut ws, NamedKey::Enter);
+            assert!(
+                !e.view.overlay.is_open(),
+                "{typed:?}: the picker stayed open"
+            );
+            let (target, words) = e
+                .take_wants_chat()
+                .unwrap_or_else(|| panic!("{typed:?}: the window was never asked"));
+            assert_eq!(target, id);
+            assert_eq!(words.trim_end(), "Check the vendor quotes");
+            assert!(e.view.wants_assignment.is_none());
+            let stored = ws.read(id).unwrap();
+            assert_eq!(
+                stored.content.as_text(),
+                Some("Check the vendor quotes "),
+                "{typed:?}: the typed trigger was left in the document"
+            );
+            assert!(stored.content.attrs().is_empty());
+        }
+    }
+
+    /// **Choosing a chat in the picker links it**: one attribute under
+    /// `koru.chat` with the chat's id and its title for a label, where the
+    /// typed `@…` was. No chat is started and no Bot is asked.
+    #[test]
+    fn choosing_a_chat_in_the_picker_writes_the_chat_object() {
+        let chat = uuid::Uuid::new_v4();
+        let (mut ws, mut e, id) = at_picker_with_sections(chat);
+        type_str(&mut e, &mut ws, "pr");
+        press(&mut e, &mut ws, NamedKey::Enter);
+        assert!(!e.view.overlay.is_open());
+        assert!(e.take_wants_chat().is_none());
+        assert!(e.view.wants_assignment.is_none());
+        let stored = ws.read(id).unwrap();
+        let attrs = stored.content.attrs();
+        assert_eq!(attrs.len(), 1, "one link: {attrs:?}");
+        assert_eq!(attrs[0].role, "koru.chat");
+        assert_eq!(koru_core::attributes::chat_of(&attrs[0]), Some(chat));
+        assert_eq!(attrs[0].label.as_deref(), Some("Pricing review"));
+        assert!(!stored.content.as_text().unwrap().contains("@pr"));
+        // Drawn as a chat object, under the key the window pushes names to.
+        let info = &e.body.row(id).unwrap().pills[&attrs[0].id];
+        assert_eq!(
+            info.kind,
+            koru_draw::pill::PillKind::Object(koru_draw::pill::ObjectGlyph::Chat)
+        );
+        assert_eq!(info.label, "Pricing review");
+        assert_eq!(
+            info.entity.as_deref(),
+            Some(format!("chat:{chat}").as_str())
+        );
+    }
+
+    /// **Choosing a project or a terminal in the picker links it**, each
+    /// under its own role, with its glyph, and under the key the window
+    /// pushes its name to. The id is stored as the host gave it.
+    #[test]
+    fn choosing_a_project_or_a_terminal_in_the_picker_writes_its_object() {
+        use crate::components::entity_picker::{ExtraChoice, ExtraSection};
+        use koru_draw::pill::{ObjectGlyph, PillKind};
+        for (role, glyph, prefix, typed, title) in [
+            (
+                koru_core::attributes::ROLE_PROJECT,
+                ObjectGlyph::Project,
+                "project",
+                "bu",
+                "build",
+            ),
+            (
+                koru_core::attributes::ROLE_SESSION,
+                ObjectGlyph::Terminal,
+                "session",
+                "de",
+                "deploy shell",
+            ),
+        ] {
+            let target = uuid::Uuid::new_v4().to_string();
+            let (mut ws, mut e, id) = at_picker_with_sections(uuid::Uuid::new_v4());
+            assert!(e.set_entity_extras(vec![ExtraSection {
+                role: role.into(),
+                choices: vec![ExtraChoice {
+                    id: target.clone(),
+                    title: title.into(),
+                    note: None,
+                }],
+                show_when_empty: false,
+                ..Default::default()
+            }]));
+            type_str(&mut e, &mut ws, typed);
+            press(&mut e, &mut ws, NamedKey::Enter);
+            assert!(!e.view.overlay.is_open(), "{role}: the picker stayed open");
+            let stored = ws.read(id).unwrap();
+            let attrs = stored.content.attrs();
+            assert_eq!(attrs.len(), 1, "{role}: one link: {attrs:?}");
+            assert_eq!(attrs[0].role, role);
+            assert_eq!(
+                koru_core::attributes::object_target(&attrs[0]).map(|(_, id)| id),
+                Some(target.as_str())
+            );
+            assert_eq!(attrs[0].label.as_deref(), Some(title));
+            let info = &e.body.row(id).unwrap().pills[&attrs[0].id];
+            assert_eq!(info.kind, PillKind::Object(glyph), "{role}");
+            assert_eq!(
+                info.entity.as_deref(),
+                Some(format!("{prefix}:{target}").as_str())
+            );
+            // A click asks the window to open it, as its own kind.
+            assert!(e.view.wants_assignment.is_none());
+            assert!(e.take_wants_chat().is_none());
+        }
+    }
+
     /// **`/dictate` asks for a dictation and takes its own text back out.**
     ///
     /// The row exists so somebody who cannot remember the chord can still
@@ -16627,6 +17206,42 @@ mod tests {
             Reference::of_link(&koru_link::node_link(node)),
             Some(Reference::Node(NodeId::from_uuid(node)))
         );
+    }
+
+    /// **A `koru://bot/…` link is a reference to its Bot** — what a Bot
+    /// object becomes in exported Markdown — and following one asks the
+    /// container for the Bot the way a Bot object does. A skill and a
+    /// command are things to send, not places to go, and stay refused.
+    #[test]
+    fn a_bot_link_is_a_reference_to_its_bot_and_asks_like_a_bot_object() {
+        use crate::view_state::{ObjectRef, Reference};
+
+        let bot = uuid::Uuid::new_v4();
+        assert_eq!(
+            Reference::of_link(&koru_link::bot_link(bot, "Chief of staff")),
+            Some(Reference::Bot(bot))
+        );
+        assert_eq!(
+            Reference::of_link(&format!("koru://bot/{bot}")),
+            Some(Reference::Bot(bot)),
+            "with no name in it too"
+        );
+        assert_eq!(
+            Reference::of_link(&koru_link::skill_link("review").unwrap()),
+            None
+        );
+        assert_eq!(
+            Reference::of_link(&koru_link::command_link("compact").unwrap()),
+            None
+        );
+
+        let (_, mut e, _, _) = editor_over_pill();
+        e.ask_open(Reference::Bot(bot), OpenWhere::SameTab);
+        assert_eq!(
+            e.take_wants_object_open(),
+            Some((ObjectRef::Bot(bot), OpenWhere::SameTab))
+        );
+        assert_eq!(e.take_wants_chat_open(), None, "never as a chat link");
     }
 
     #[test]

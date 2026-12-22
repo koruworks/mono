@@ -498,7 +498,7 @@ fn v10_managed_and_presented_capabilities_are_explicit() {
     // **v25 is strict conditional text steering** and **v26 is initial-only
     // managed input with retained replay**: both are managed-turn verbs a
     // terminal view never sends.
-    // **v27 is Koru Code** (`code`): project-scoped Git worktree management
+    // **v27 is Koru Projects** (`code`): project-scoped Git worktree management
     // routed through the backend's off-thread two-lane worker.
     // **v28 is the worktree creation's progress**: one more read behind the
     // same capability, asked while a creation runs.

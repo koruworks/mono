@@ -190,7 +190,7 @@ pub enum NavigatorMode {
     /// [`koru_chats_ui::ChatsSurface`]. Opening, starting and the question
     /// before a delete are reported as outcomes; the container answers them.
     Chats,
-    /// **Koru Code**: repositories, Git worktrees, agent chats, terminal
+    /// **Koru Projects**: repositories, Git worktrees, agent chats, terminal
     /// sessions, scheduled work and delegated runs (TECHNICAL.final C3).
     Code,
     /// What the workspace's delegated runs produced, and what they left in
@@ -849,6 +849,12 @@ pub struct ExploreView {
     agent_projects: Vec<ProjectSummary>,
     /// The device's sessions, pushed on every catalog event the same way.
     agent_sessions: Vec<SessionSummary>,
+    /// Whether the session host has said what projects, and what sessions,
+    /// there are. Until it has, an empty list is silence and not an answer:
+    /// a link to a project or a terminal is not dimmed on it
+    /// (ADR-000-objectlinks).
+    agent_projects_heard: bool,
+    agent_sessions_heard: bool,
     /// Bridged row key → the session it names. `Row::node` carries the
     /// session's UUID bytes (the same bridge the manifest rows use for
     /// `DocumentId`), and this map is how a press converts back without
@@ -903,7 +909,7 @@ pub struct ExploreView {
     /// sharing the set would forget every Agents fold on the next Documents
     /// rebuild.
     agent_collapsed: HashSet<NodeId>,
-    // --------------------------------------------------------- Koru Code
+    // --------------------------------------------------------- Koru Projects
     /// Per-project Git worktree listings pushed from `MainView::code`.
     code_worktrees: HashMap<ProjectId, koru_session_protocol::WorktreeListOutcome>,
     /// Projects whose Git remote resolves to a GitHub repository (drawn with
@@ -1664,6 +1670,7 @@ impl ExploreView {
     /// Stored whatever the mode, so switching to Agents shows the catalog the
     /// window already holds; rebuilt only when Agents is the mode showing.
     pub fn set_agent_sessions(&mut self, sessions: Vec<SessionSummary>) -> bool {
+        self.agent_sessions_heard = true;
         if self.agent_sessions == sessions {
             return false;
         }
@@ -1679,6 +1686,7 @@ impl ExploreView {
     ///
     /// [`set_agent_sessions`]: Self::set_agent_sessions
     pub fn set_agent_projects(&mut self, projects: Vec<ProjectSummary>) -> bool {
+        self.agent_projects_heard = true;
         if self.agent_projects == projects {
             return false;
         }
@@ -1690,7 +1698,7 @@ impl ExploreView {
         true
     }
 
-    /// Push fresh Koru Code worktree listings, statuses, live chat activity and
+    /// Push fresh Koru Projects worktree listings, statuses, live chat activity and
     /// row errors from `MainView::code`.
     pub fn set_code_projection_inputs(
         &mut self,
@@ -1800,6 +1808,27 @@ impl ExploreView {
     /// and what the session menu filters into live shells and agents.
     pub fn agent_sessions(&self) -> &[SessionSummary] {
         &self.agent_sessions
+    }
+
+    /// Whether the project list is an answer from the session host, rather
+    /// than the empty list a window starts with.
+    pub fn agent_projects_heard(&self) -> bool {
+        self.agent_projects_heard
+    }
+
+    /// The same for the session list.
+    pub fn agent_sessions_heard(&self) -> bool {
+        self.agent_sessions_heard
+    }
+
+    /// **The sessions this window's Runs own.** A Run's terminal is listed
+    /// under its Run and nowhere else in the navigator, and is not offered
+    /// to link (`crate::code::projection::terminal_to_go_to`).
+    pub fn run_claimed_sessions(&self) -> HashSet<SessionId> {
+        self.agent_runs
+            .iter()
+            .filter_map(|run| run.session)
+            .collect()
     }
 
     /// The catalog's summary for one session, if this window has heard of it —
@@ -3624,7 +3653,7 @@ impl ExploreView {
             }
         }
 
-        // Unassigned and Schedules sections are intentionally omitted in Koru Code;
+        // Unassigned and Schedules sections are intentionally omitted in Koru Projects;
         // the Code sidebar shows Projects (with the dashed "No projects yet" empty
         // card when none exist) and active Runs when present.
         let _ = projection.other_sessions;

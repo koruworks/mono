@@ -427,6 +427,17 @@ impl Editing for BuiltInDocument {
         }
         changed
     }
+
+    fn set_object_pills(
+        &mut self,
+        objects: &std::collections::HashMap<String, koru_editor::pillinfo::ObjectPresentation>,
+    ) -> bool {
+        let changed = self.editor.set_object_pills(objects);
+        if changed {
+            self.search.labels_changed();
+        }
+        changed
+    }
 }
 
 fn next_native_ime_owner() -> u64 {

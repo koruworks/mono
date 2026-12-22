@@ -2954,6 +2954,79 @@ and `Ctrl+Z` are a round trip. A run of deletes is one `Ctrl+Z` and the caret
 returns to where the run started; undoing a deleted *selection* puts it where
 the selection began.
 
+### A chat about a paragraph
+
+Type `/chat` in a paragraph or a list item and choose **Chat**: a new Koru AI
+chat opens in a tab in front, with the page attached and the paragraph quoted
+in the message box, ready for your question. The typed command is removed and
+nothing else on the page changes yet. `Alt+←` (`⌘[` on a Mac) takes you back
+to the page.
+
+**When you send the first message, the paragraph gets a link to the chat**: a
+sparkle and the first words of what you asked. Those words are stored in the
+page, so anyone who can read the page can read them; the rest of the
+conversation stays in the chat. If you send only the page and the passage,
+the link says *Chat*. Close the tab without sending, or switch it to another
+chat, and the page is left exactly as it was.
+
+`@` does the same from the picker. **New chat** is its first row — with
+nothing typed, `Enter` still picks the first Bot or page under it, and typing
+`@chat` lands on it. Type a chat's name and your chats are listed too, so you
+can link one that already exists. Private chats are not offered.
+
+On a device that has the chat, the link shows the chat's current title and
+follows a rename. Click it to open the chat in this tab, `Ctrl+click` for a
+tab in the background, `Alt+click` to choose where — the same as a document
+pill, and `Enter` opens it when it is ringed. With Koru AI off it says *Turn
+on Koru AI to open this chat.* A chat stays on the device it was made on: on
+another device the link keeps the words it was written with, is dimmed once
+Koru has checked, and says *This chat is on another device.* when you click
+it.
+
+Exported to Markdown, the link becomes an ordinary link to the chat.
+
+`/chat` is offered while Koru AI is on, in a paragraph or list item that
+already exists — not in a page's title, and not from the `+` in the margin.
+
+### Links to a Bot, a project and a terminal
+
+The same `@` picker links a paragraph to the other things you work with
+beside the page. Type `@` and part of a name:
+
+- **A project** (with Koru Projects on). Its link shows a folder and the
+  project's name. Click it and the sidebar turns to Projects with the
+  project's page in front — its main worktree, or the **New session** view
+  for a folder Git does not manage. Following a link never starts an agent,
+  even when the worktree has a task waiting.
+- **A terminal** that is running now: a shell, or an agent's terminal while
+  Agents is on. A terminal that belongs to a Run, or that is a chat's own
+  process, is not offered. Click the link to go to that terminal's tab. When
+  the session ends — and after Koru restarts, which ends every session — the
+  link reads *Session ended*, dimmed, and says *This terminal session has
+  ended.* when clicked.
+- **A Bot.** Highlight the Bot and type `#` — after typing part of its name,
+  or after arrowing to it — to list its conversations. The first row is
+  **Link to** and the Bot's name: `Enter` on it links the Bot itself, with
+  its face, and hands over no work. The rows under it are its conversations,
+  as before. Click the link to open the Bot's tab. A Bot that was archived or
+  deleted keeps its name and is dimmed, and says *This Bot is not available.*
+
+Projects, terminals and chats stay out of the list until what you type
+matches one, so `@` and `Enter` still picks the first Bot or page. A bare
+`@#` still lists this page's own headings.
+
+Each link stores a name beside what it points at, and that name is what
+another device, an older Koru and the phones show. On this device the link
+follows a rename. Projects and terminal sessions belong to the device they
+are on: elsewhere a project link says *This project is on another device.*
+With the feature switched off the link stays and says which switch opens it
+(*Turn on Koru Projects to open this project.*, *Turn on Agents to open this
+Bot.*, *Turn on Agents to open this terminal session.*).
+
+Exported to Markdown, a Bot link becomes an ordinary link to the Bot
+(`koru://bot/…`), which opens the Bot's tab when followed in Koru; a project
+and a terminal export as their names.
+
 ### The picker boxes
 
 The `Ctrl+Shift+L` link boxes are proper text inputs, and
@@ -7677,7 +7750,10 @@ see the Bots beside the menu, or press **`Ctrl+Shift+A`** (`⌘⇧A` on macOS)
 from a paragraph, selection, document title, or selected task. On a task,
 choose **Assign to @** to open the same list.
 Pick a Bot or choose **New bot** to create one. You can also type
-`@` in a paragraph and choose a Bot. Review the quoted
+`@` in a paragraph and choose a Bot, or type `/assign` in a paragraph or
+a list item and choose **Assign to @** from the slash menu: the typed
+command is removed and the same list opens for that line. The slash menu
+does not offer it on a document's title or from a row's **+**. Review the quoted
 text and add instructions if you want to. Work starts when you
 submit the dialog. Enter adds a new line. Ctrl+Enter submits.
 

@@ -141,6 +141,7 @@ mod dictation;
 mod doc_links;
 mod effort;
 mod file_citations;
+mod first_turn;
 mod footer;
 mod layout_cache;
 mod link_card;
@@ -189,6 +190,7 @@ pub use composer::{ChatComposer, ComposedMessage};
 pub use composer_plus::ComputerPickerKind;
 pub use composer_plus::WorkspaceImportRequest;
 pub use dictation::{DictationDownload, DictationPress, DictationShown};
+pub use first_turn::FirstTurn;
 /// What a host feeds the composer's `@` picker beside the pages
 /// ([`ChatSurface::set_mention_choices`]): the editor's own generic section.
 pub use koru_editor::components::entity_picker::{ExtraChoice, ExtraSection};
@@ -847,6 +849,17 @@ pub struct ChatSurface {
     /// message is sent, which makes the chat ([`ChatSurface::make_unmade_chat`]);
     /// so a chat nobody wrote in never reaches the Chats list.
     unmade_chat: Option<ChatId>,
+    /// **A chat this surface started that has had no message accepted yet.**
+    /// Not [`unmade_chat`](Self::unmade_chat): pasting a picture or attaching
+    /// a file makes the chat without sending anything, and a host that links
+    /// a page to the chat must wait for a message, not for the chat.
+    awaiting_first_turn: Option<ChatId>,
+    /// What the person typed in the message now on its way, while the chat is
+    /// still awaiting its first acceptance.
+    first_turn_words: Option<String>,
+    /// The one-shot a host takes: the first message of a chat this surface
+    /// started was accepted ([`ChatSurface::take_first_turn_accepted`]).
+    first_turn_accepted: Option<FirstTurn>,
     /// A picture pasted into a chat not made yet: the paste is read once the
     /// chat it is stored under exists.
     paste_after_create: Option<ChatId>,
@@ -1531,6 +1544,9 @@ impl ChatSurface {
             brought: Vec::new(),
             brought_said: false,
             unmade_chat: None,
+            awaiting_first_turn: None,
+            first_turn_words: None,
+            first_turn_accepted: None,
             paste_after_create: None,
             openai_key,
             openai_model,
@@ -1943,6 +1959,7 @@ impl ChatSurface {
         self.transcript = Some(chat);
         self.prime_skill_list();
         self.unmade_chat = Some(id);
+        self.await_first_turn(id);
         self.messages_dirty = true;
         id
     }
@@ -5603,6 +5620,9 @@ impl ChatSurface {
                 self.accept_mini_app_attempt(&accepted, host)
             }
             Update::Accepted(accepted) => {
+                // The first message of a chat started here: said once, to a
+                // host that was waiting to link something to the chat.
+                self.note_first_turn_accepted();
                 self.words_keeper = None;
                 self.bot_progress =
                     Some((accepted.attempt_id, bot_presentation::Progress::Waiting));
@@ -6441,6 +6461,7 @@ impl ChatSurface {
         self.transcript = Some(chat);
         self.prime_skill_list();
         self.unmade_chat = Some(id);
+        self.await_first_turn(id);
         self.messages_dirty = true;
     }
 
@@ -7028,6 +7049,7 @@ impl ChatSurface {
         }
         self.pending_question_anchor = None;
         self.clear_draft();
+        self.note_first_turn_words(chat_id);
         // Set aside whole rather than cleared: a send that does not go puts
         // the message back as it was, chips and undo included.
         let recalled_from = self.history_cursor.zip(self.history_entries.clone());
@@ -15910,7 +15932,7 @@ pub(crate) mod tests {
 
     /// The surface of a chat not made yet, on Claude: a reader, settings with
     /// the agent ready, and the pick made in the composer.
-    fn unmade_claude_chat() -> (
+    pub(crate) fn unmade_claude_chat() -> (
         ChatSurface,
         std::sync::mpsc::Receiver<Command>,
         std::sync::mpsc::SyncSender<Update>,
