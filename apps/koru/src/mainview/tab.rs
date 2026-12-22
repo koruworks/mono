@@ -1048,10 +1048,16 @@ impl TabView {
             // The run views animate nothing: they draw what a run is, and a
             // run changes when the worker says so, not on a timer.
             | Self::Run(_)
-            | Self::Result(_)
-            | Self::RoutineNote(_)
             | Self::Diff(_) => false,
-            // A file's text laid out a few blocks a frame, until it all is.
+            // **A page that scrolls says when it is moving.** A result and a
+            // routine's note are read as a page, and a page glides on a wheel
+            // notch and scrolls under a dragged selection. Each view already
+            // answered for its page; the tab answered `false` over it, and
+            // the glide waited for somebody else's frame.
+            Self::Result(r) => View::animating(r),
+            Self::RoutineNote(n) => View::animating(n.as_ref()),
+            // A file: its page in motion, or its text laid out a few blocks
+            // a frame until it all is.
             Self::Notepad(n) => View::animating(n),
             Self::NewTab(n) => View::animating(n.as_ref()),
             Self::AiChat(a) => View::animating(a),

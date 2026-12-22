@@ -15,6 +15,7 @@ use state::{ReadDecision, SaveState};
 pub use state::{ReadIntent, ReadTicket};
 pub use status::{Disconnect, Problem, action_label};
 
+use crate::result_document::ResultDocument;
 use koru_api_client::directory_roots::{DirectoryFile, DirectoryPath, DirectoryTarget};
 use koru_core::schema::WorkspaceDoc;
 use koru_draw::{ImageCache, geometry::Rect, scene, text::TextEngine, theme};
@@ -1244,16 +1245,31 @@ impl View for NotepadView {
             self.request_check();
         }
     }
-    /// **While the file's text is still being laid out**, a few blocks a
-    /// frame after the ones on screen: those frames are asked for here, and
-    /// it ends once every block is laid out.
+    /// **The frames nobody else asks for.**
+    ///
+    /// *A page in motion.* A notch of the wheel glides and a selection
+    /// dragged past the edge scrolls on, and both move only when a frame is
+    /// drawn. The page says when it is moving; this used to answer `false`
+    /// for every Markdown file, so a glide advanced only on the frame the
+    /// next notch happened to cause — a few milliseconds into a glide that
+    /// notch had just restarted. The page crawled while the wheel turned and
+    /// jumped on the next frame anything else caused.
+    ///
+    /// *A file's text still being laid out*, a few blocks a frame after the
+    /// ones on screen, until every block is.
+    ///
+    /// Both end on their own: the page by being drawn, which is what
+    /// advances it, and a pane that cannot be shown draws neither.
     fn animating(&self) -> bool {
-        self.formatted.is_none()
-            && !self.not_editable()
-            && self
-                .buffer
-                .as_ref()
-                .is_some_and(|b| b.editor.layout_pending())
+        if self.not_editable() {
+            return false;
+        }
+        if self.formatted.is_some() {
+            return self.page().is_some_and(ResultDocument::is_animating);
+        }
+        self.buffer
+            .as_ref()
+            .is_some_and(|b| b.editor.layout_pending())
     }
     fn adopt(&mut self, _ws: &WorkspaceDoc) {}
     fn reseat(&mut self, _ws: &WorkspaceDoc) {}

@@ -263,3 +263,77 @@ fn the_menu_sits_at_the_right_of_the_pages_column() {
     view.action(Action::ShowPlain);
     assert_eq!(view.menu_rect(), menu, "plain text keeps the page's column");
 }
+
+/// **A notch of the wheel travels, and the pane asks for the frames it
+/// travels in.**
+///
+/// The page glides to where a notch sends it, and it moves only when it is
+/// drawn. The pane used to answer *not animating* for every Markdown file,
+/// so the only frames a glide got were the ones the next notch caused — each
+/// a few milliseconds into a glide that notch had just restarted. The page
+/// crawled under a turning wheel and jumped on the next frame anything else
+/// caused.
+#[test]
+fn a_wheel_notch_on_the_page_asks_for_frames_until_it_lands() {
+    let text: String = (0..300)
+        .map(|line| format!("Paragraph {line}.\n\n"))
+        .collect();
+    let mut view = opened("long.md", &text);
+    serve_page(&mut view);
+    // The window's workspace, which the pane must not touch.
+    let window =
+        Workspace::new(WorkspaceDoc::create(koru_core::WorkspaceId::new(), "window").unwrap());
+    let images = ImageCache::new();
+    let frame = |view: &mut NotepadView| {
+        View::draw(
+            view,
+            &mut Scene::new(),
+            &window,
+            &images,
+            Affine::IDENTITY,
+            true,
+            (0.0, 0.0),
+        );
+    };
+    let scrolled = |view: &NotepadView| {
+        koru_editor::Editing::view(view.page().expect("the page").leaf()).scroll
+    };
+
+    frame(&mut view);
+    assert!(!View::animating(&view), "a page at rest asks for nothing");
+    let before = scrolled(&view);
+
+    View::scroll_by(&mut view, MouseScrollDelta::LineDelta(0.0, -1.0));
+    assert!(
+        View::animating(&view),
+        "the glide moves only when drawn, so the pane asks for its frames"
+    );
+
+    // Past the glide's length: the next frame is the one it lands on.
+    std::thread::sleep(std::time::Duration::from_millis(
+        koru_draw::tween::GLIDE_MS as u64 + 50,
+    ));
+    frame(&mut view);
+    assert!(scrolled(&view) > before, "the page arrived");
+    assert!(!View::animating(&view), "and asks for nothing more");
+}
+
+/// The text view has no glide: it asks for frames only while its text is
+/// still being laid out, as it did.
+#[test]
+fn the_text_view_asks_for_nothing_once_it_is_laid_out() {
+    let mut view = opened("notes.txt", "one\ntwo\n");
+    let window =
+        Workspace::new(WorkspaceDoc::create(koru_core::WorkspaceId::new(), "window").unwrap());
+    View::draw(
+        &mut view,
+        &mut Scene::new(),
+        &window,
+        &ImageCache::new(),
+        Affine::IDENTITY,
+        true,
+        (0.0, 0.0),
+    );
+    View::scroll_by(&mut view, MouseScrollDelta::LineDelta(0.0, -1.0));
+    assert!(!View::animating(&view));
+}
