@@ -2238,7 +2238,7 @@ impl LocalBackend {
             .into_iter()
             .find(|blob| blob.hash.as_str() == hash.0)
             .map(|blob| blob.size);
-        Ok(json!({
+        let mut file = json!({
             "file_id": entry.id.to_storage(),
             "name": entry.title,
             "mime": mime,
@@ -2248,7 +2248,13 @@ impl LocalBackend {
             // The file's one note as a document id, so `list_files`,
             // `search_files` and `get_file` reveal the link; null when none.
             "note_id": entry.note.map(|note| note.to_storage()),
-        }))
+        });
+        // Where it is kept, as a document says it: the Koru folder it is in,
+        // named by `list_documents`' `folders`; absent at the top.
+        if let Some(parent) = entry.parent {
+            file["parent"] = json!(parent.to_storage());
+        }
+        Ok(file)
     }
 
     /// Mark the document's history at `at`, a frontier the Store holds: the
@@ -14794,6 +14800,8 @@ mod tests {
             hits.push(a_search_hit(koru_core::explore::KIND_DOCUMENT));
             hits.push(a_search_hit(koru_core::explore::KIND_NOTE));
             hits.push(a_search_hit(koru_core::explore::KIND_FILE));
+            // A folder is named by `list_documents`; it has no nodes to find.
+            hits.push(a_search_hit(koru_core::explore::KIND_FOLDER));
             let mut workspace_hit = a_search_hit("");
             workspace_hit.document = None;
             hits.push(workspace_hit);

@@ -611,7 +611,7 @@ and as a test held them against real values. A failure is
 | `create_task_list` | `{ workspace_id, created, list: { list_id, name, color?, parent_list_id?, order? } }` |
 | `update_task_list` | `{ workspace_id, list: { list_id, name, color?, parent_list_id?, order? } }` |
 | `create_task` | the edit's `{ revision, history }` plus `task: { workspace_id, document_id, node_id, title, lifecycle, due?, priority?, list?, color?, today, tags }` |
-| `list_files`, `search_files` | `{ files: [file] }`, a file being `{ file_id, name, mime, size?, hash, root_node_id, note_id? }` |
+| `list_files`, `search_files` | `{ files: [file] }`, a file being `{ file_id, name, mime, size?, hash, root_node_id, note_id?, parent? }` |
 | `get_file` | a file |
 | `read_file` | `{ file, offset, length, total_bytes, eof, base64 }` |
 | `list_external_folders` | `{ folders: [{ folder_id, name, path, access }] }`, `access` being `read` or `read_write` |
@@ -1691,7 +1691,8 @@ Workspace files are reached through their own tools — `list_files`,
 workspace's Koru folders in `folders` ([Koru folders](#koru-folders)).
 `list_files` returns first-class
 workspace file metadata: `file_id`, `name`, `mime`, `size`, `hash`,
-`root_node_id`, and `note_id`. `search_files` applies a case-insensitive
+`root_node_id`, `note_id`, and `parent` for a file kept in a
+[Koru folder](#koru-folders). `search_files` applies a case-insensitive
 filename fragment and caps results at 200; `get_file` reads one metadata
 record. None returns file bytes.
 
@@ -1737,10 +1738,14 @@ is unchanged and still lists pages only, so nothing that read it reads
 differently. The two descriptions that say this added 149 bytes to the
 published list, inside every budget.
 
+A file says where it is kept the same way: `list_files`, `search_files` and
+`get_file` answer `parent`, the folder's `id`, for a file in a folder.
+
 A folder is not a document: `read_document` and `edit_document` refuse its
-id, as they refuse a file's. A new page goes into a folder by naming the
-folder's `id` as `create_document`'s `parent_document_id`. Making, renaming
-and moving folders stay with Koru's own windows.
+id, as they refuse a file's, and `search_documents` answers no hit for one.
+A new page goes into a folder by naming the folder's `id` as
+`create_document`'s `parent_document_id`. Making, renaming and moving
+folders stay with Koru's own windows.
 
 ## Folders on disk
 

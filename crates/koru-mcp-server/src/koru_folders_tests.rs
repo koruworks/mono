@@ -62,3 +62,86 @@ fn list_documents_names_the_workspace_folders_and_keeps_documents_as_pages() {
     assert_eq!(entry("documents", page)["parent"], research.to_storage());
     assert!(entry("documents", loose).get("parent").is_none());
 }
+
+/// **A file says which folder it is kept in**, as a document does, so the
+/// Library's tree is whole from the listings: `parent` is the folder's id,
+/// and absent for a file at the top.
+#[test]
+fn a_file_carries_the_folder_it_is_in() {
+    let store = MemoryStore::new();
+    let folder = store.add_document(koru_core::explore::KIND_FOLDER, "Scans", "");
+    let inside = store.add_file("receipt.png", "image/png");
+    let loose = store.add_file("logo.png", "image/png");
+    store
+        .entries
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry.id == inside)
+        .unwrap()
+        .parent = Some(folder);
+    let listed = store
+        .backend()
+        .invoke(
+            &RequestContext::local(),
+            "list_files",
+            json!({ "workspace_id": store.workspace().to_storage() }),
+        )
+        .unwrap();
+    let file = |id: StoreDocumentId| {
+        listed["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|file| file["file_id"] == id.to_storage())
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(file(inside)["parent"], folder.to_storage());
+    assert!(file(loose).get("parent").is_none());
+}
+
+/// **A folder is not a document.** It is listed, and its id is refused by
+/// the tools that read and change a document's nodes, with words that say
+/// what the id is not.
+#[test]
+fn a_folder_is_refused_where_a_document_is_read_or_edited() {
+    let store = MemoryStore::new();
+    let folder = store.add_document(koru_core::explore::KIND_FOLDER, "Research", "");
+    let backend = store.backend();
+    let workspace = store.workspace().to_storage();
+    for (tool, arguments) in [
+        (
+            "read_document",
+            json!({ "workspace_id": workspace, "document_id": folder.to_storage() }),
+        ),
+        (
+            "edit_document",
+            json!({
+                "workspace_id": workspace,
+                "document_id": folder.to_storage(),
+                "base_revision": "0",
+                "operations": [{
+                    "op": "insert",
+                    "parent_id": folder.to_storage(),
+                    "kind": "paragraph",
+                    "text": "x"
+                }],
+            }),
+        ),
+    ] {
+        let refused = backend
+            .invoke(&RequestContext::local(), tool, arguments)
+            .unwrap_err();
+        assert_eq!(
+            refused.code, "invalid_request",
+            "{tool}: {}",
+            refused.message
+        );
+        assert!(
+            refused.message.contains("not a page or a note"),
+            "{tool}: {}",
+            refused.message
+        );
+    }
+}
