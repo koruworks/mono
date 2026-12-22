@@ -71,7 +71,9 @@ pub const WRITE_NAMES: [&str; 4] = [WRITE, CREATE_FOLDER, RENAME, RECYCLE];
 /// The most bytes one read answers, as `read_file` caps a Koru file.
 const READ_CAP: usize = 1024 * 1024;
 const SEARCH_DEFAULT: u32 = 50;
-const SEARCH_CAP: u32 = 200;
+/// The gateway's own page limit. It was 200 here, and the gateway refused
+/// every search an agent asked for with a limit above 100.
+const SEARCH_CAP: u32 = 100;
 
 /// **What the folder tools ask of whoever holds the folders on disk.**
 ///
@@ -175,7 +177,7 @@ pub(crate) struct SearchRequest {
     pub workspace_id: String,
     /// Words to find in names and in the text of files.
     pub query: String,
-    /// At most 200. Defaults to 50.
+    /// At most 100. Defaults to 50.
     pub limit: Option<u32>,
 }
 

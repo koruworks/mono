@@ -63,6 +63,10 @@ pub use external_folders::{
     ExternalFolders, READ_NAMES as EXTERNAL_FOLDER_READ_TOOLS,
     WRITE_NAMES as EXTERNAL_FOLDER_WRITE_TOOLS,
 };
+/// What an [`ExternalFolders`] answers when it cannot do what was asked.
+pub use koru_api_client::directory_roots::{
+    PublicError as FolderError, PublicFailure as FolderFailure,
+};
 pub mod hosted;
 pub mod relay_session;
 pub mod relay_wire;
@@ -8058,7 +8062,7 @@ impl KoruMcp {
     }
     #[tool(
         title = "Search folders on disk",
-        description = "Search a workspace's folders on disk by name and file text. limit is at most 200 (default 50). Each hit has folder_id and path for read_external_file.",
+        description = "Search a workspace's folders on disk by name and file text. limit is at most 100 (default 50). Each hit has folder_id and path for read_external_file.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

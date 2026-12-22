@@ -17,8 +17,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::sync::Arc;
 
 mod catalog;
+mod in_process;
 mod mutations;
 pub mod search;
+pub use in_process::InProcessFolders;
 #[cfg(test)]
 mod tests;
 pub(crate) use catalog::{ROUTES, admission, extend_openapi};

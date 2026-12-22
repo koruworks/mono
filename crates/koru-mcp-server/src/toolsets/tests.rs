@@ -170,19 +170,20 @@ fn each_toolset_is_within_its_budget() {
     }
 }
 
-/// Complete Bot-default catalog (43 tools: 21 native workspace/chat/task tools
-/// + 20 engine tools + 2 gateway tools, including `operation_id` on narrowed
-/// native writes), measured per group and held under `BOT_DEFAULT_BUDGET`.
+/// Complete Bot-default catalog (51 tools: 21 native workspace/chat/task tools
+/// + 8 for folders on disk + 20 engine tools + 2 gateway tools, including
+/// `operation_id` on narrowed native writes), measured per group and held
+/// under `BOT_DEFAULT_BUDGET`.
 #[test]
 fn bot_default_catalog_is_within_its_budget() {
-    measure_bot_catalog(crate::native::native_tool_catalog(), 43, BOT_DEFAULT_BUDGET);
+    measure_bot_catalog(crate::native::native_tool_catalog(), 51, BOT_DEFAULT_BUDGET);
 }
 
 #[test]
 fn bot_global_catalog_is_measured_separately() {
     measure_bot_catalog(
         crate::native::global_bot_tool_catalog(),
-        53,
+        61,
         BOT_GLOBAL_BUDGET,
     );
 }
@@ -200,7 +201,7 @@ fn measure_bot_catalog(mut tools: Vec<crate::WorkspaceTool>, count: usize, budge
     operations.sort_unstable();
     assert_eq!(
         operations,
-        if count == 43 {
+        if count == 51 {
             vec!["create_document", "edit_document"]
         } else {
             vec![

@@ -5,8 +5,8 @@ mod native;
 pub mod pinned;
 pub use native::{
     NativePageEditScope, NativeStoreAuthority, PageProof, apply_page_edit, native_document_title,
-    native_page_store_backend, native_store_backend, native_task_store_backend, page_present,
-    prove_page_edit,
+    native_folder_store_backend, native_page_store_backend, native_store_backend,
+    native_task_store_backend, page_present, prove_page_edit,
 };
 
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use koru_ai_core::{
 };
 use koru_mcp_server::{
     EmbeddedSeedDocument, EmbeddedSeededDocument, EmbeddedStore, LocalBackend, RequestContext,
-    ToolError, WorkspaceToolExecutor, registry::koru_ai_store_catalog,
+    ToolError, WorkspaceToolExecutor, registry::koru_ai_store_catalog_for,
 };
 use koru_store_core::ids::{DocumentId, HistoryEntryId, WorkspaceId};
 use koru_store_core::model::{Blob, BlobHash, DocumentEntry, Scope, Workspace};
@@ -38,16 +38,46 @@ pub struct StoreToolAdapter {
     definitions: Vec<AiToolDefinition>,
     /// The same Store, for which profile owns a granted workspace.
     store: Arc<WorkerEmbeddedStore>,
+    /// Whether this host holds folders on disk, and so lists their tools.
+    disk_folders: bool,
 }
 
 impl StoreToolAdapter {
     pub fn new(client: StoreWorkerClient) -> Self {
+        Self::build(client, None)
+    }
+
+    /// **For a host that holds folders on disk**: a chat then lists, searches
+    /// and reads the folders of the workspaces it was granted, and changes
+    /// one whose owner set it to read and write. A host given no port lists
+    /// no folder tool, rather than one that can only answer "unavailable".
+    pub fn with_external_folders(
+        client: StoreWorkerClient,
+        folders: Arc<dyn koru_mcp_server::ExternalFolders>,
+    ) -> Self {
+        Self::build(client, Some(folders))
+    }
+
+    pub fn has_external_folders(&self) -> bool {
+        self.disk_folders
+    }
+
+    fn build(
+        client: StoreWorkerClient,
+        folders: Option<Arc<dyn koru_mcp_server::ExternalFolders>>,
+    ) -> Self {
         let store = Arc::new(WorkerEmbeddedStore { client });
-        let backend = Arc::new(LocalBackend::with_embedded(store.clone()));
+        let disk_folders = folders.is_some();
+        let backend = LocalBackend::with_embedded(store.clone());
+        let backend = Arc::new(match folders {
+            Some(folders) => backend.with_external_folders(folders),
+            None => backend,
+        });
         Self {
             store,
+            disk_folders,
             executor: WorkspaceToolExecutor::new(backend),
-            definitions: koru_ai_store_catalog()
+            definitions: koru_ai_store_catalog_for(disk_folders)
                 .into_iter()
                 .map(|tool| AiToolDefinition {
                     name: tool.name,

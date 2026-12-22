@@ -42,7 +42,8 @@ pub enum Toolset {
     Chat,
     /// Native Koru mini apps.
     MiniApps,
-    /// Folders on disk a workspace holds (*External folder…*), read-only.
+    /// Folders on disk a workspace holds (*External folder…*): read, and
+    /// written where a folder's owner set it to read and write.
     Folders,
     /// Bot routines, results and review cards.
     Routines,
@@ -175,8 +176,10 @@ impl Toolsets {
         Self { on }
     }
 
-    /// Default toolset selection for native Koru Bots (Q4/Q7): eight groups
-    /// enabled; `versions` and `mini-apps` stay off.
+    /// Default toolset selection for native Koru Bots (Q4/Q7): nine groups
+    /// enabled; `versions` and `mini-apps` stay off. `folders` joined on
+    /// 2026-12-22, when the user decided a Bot reaches the folders on disk
+    /// of the workspace it works in as an agent connected through MCP does.
     pub const fn bot_defaults() -> Self {
         Self {
             on: Toolset::Core.bit()
@@ -184,6 +187,7 @@ impl Toolsets {
                 | Toolset::Files.bit()
                 | Toolset::Tasks.bit()
                 | Toolset::Chat.bit()
+                | Toolset::Folders.bit()
                 | Toolset::Routines.bit()
                 | Toolset::Memory.bit()
                 | Toolset::Bots.bit(),
@@ -360,17 +364,19 @@ pub(crate) const REPLY_ENVELOPE_BYTES: usize = 100;
 #[cfg(test)]
 pub(crate) const VIEW_TOOLS_BUDGET: usize = 1_650;
 
-/// The complete Bot-default catalog (43 tools: 14 native workspace/chat reads +
-/// 2 narrowed native page writes + 5 scoped native task/list writes + 20 engine
-/// tools + 2 gateway tools, including `operation_id` on narrowed native page
-/// writes). Updated 2026-12-06 for standalone task and task-list tools (+~10%
-/// headroom).
+/// The complete Bot-default catalog (51 tools: 14 native workspace/chat reads +
+/// 2 narrowed native page writes + 5 scoped native task/list writes + 8 for
+/// folders on disk + 20 engine tools + 2 gateway tools, including
+/// `operation_id` on narrowed native page writes). Raised from 32,000 on
+/// 2026-12-22 for the folder tools (the user's decision that a Bot reaches a
+/// workspace's folders on disk); recorded in MCP.md.
 #[cfg(test)]
-pub(crate) const BOT_DEFAULT_BUDGET: usize = 32_000;
+pub(crate) const BOT_DEFAULT_BUDGET: usize = 37_000;
 
-/// Full page operations and the ten additional wide-task tools.
+/// Full page operations and the ten additional wide-task tools. Raised from
+/// 38,000 on 2026-12-22 for the same eight folder tools.
 #[cfg(test)]
-pub(crate) const BOT_GLOBAL_BUDGET: usize = 38_000;
+pub(crate) const BOT_GLOBAL_BUDGET: usize = 43_000;
 
 /// The whole reply with every toolset on: every toolset's budget, the view
 /// tools' and the envelope.

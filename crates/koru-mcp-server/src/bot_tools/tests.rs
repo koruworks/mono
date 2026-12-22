@@ -461,10 +461,10 @@ fn cross_consumer_catalogs_agree_on_common_tools_and_account_for_every_differenc
     assert_eq!(bot_only_vs_ext, expected_bot_only);
 
     // Every external-only tool vs Bot is explicitly accounted for:
-    // Rung-4 writes (5) + Versions (4) + MiniApps (3) + Views (3) + folders on
-    // disk (8) = 23 tools.
+    // Rung-4 writes (5) + Versions (4) + MiniApps (3) + Views (3) = 15 tools.
+    // The eight for folders on disk are a Bot's too since 2026-12-22.
     let ext_only_vs_bot: BTreeSet<&str> = external_names.difference(&bot_names).copied().collect();
-    assert_eq!(ext_only_vs_bot.len(), 23);
+    assert_eq!(ext_only_vs_bot.len(), 15);
     for name in &ext_only_vs_bot {
         let entry = registry::spec(name).unwrap();
         assert!(
@@ -511,8 +511,8 @@ fn waiting_cards_are_read_only_and_exclusive_to_global_bots() {
     let global = crate::native::global_bot_tool_catalog();
     let ordinary: BTreeSet<_> = regular.iter().map(|t| t.name.as_str()).collect();
     let all: BTreeSet<_> = global.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(ordinary.len(), 43);
-    assert_eq!(all.len(), 53);
+    assert_eq!(ordinary.len(), 51);
+    assert_eq!(all.len(), 61);
     assert!(ordinary.is_subset(&all));
     assert_eq!(
         all.difference(&ordinary).copied().collect::<Vec<_>>(),

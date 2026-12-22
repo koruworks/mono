@@ -449,8 +449,8 @@ group (maintainers, 2026-11-02).
 | `bots` | `list_bots`, `create_bot`, `message_bot`, `list_conversations`, `read_conversation` | 3,227 | 807 | 3,520 |
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
 | every external toolset on (52 tools) | the whole `tools/list` reply, envelope included | 51,634 | 12,909 | 56,005 |
-| native Bot default catalog (43 tools, including Room handoffs) | `core` (548), `docs` (6,453), `files` (1,377), `tasks` (6,899), `chat` (1,219), `routines` (6,991), `memory` (1,860), `bots` (4,567) | 29,914 | 7,479 | 32,000 |
-| native global Bot catalog (53 tools) | `core` (548), `docs` (10,755), `files` (1,877), `tasks` (6,899), `chat` (1,219), `routines` (6,924), `memory` (1,890), `bots` (5,210), `versions` (1,893) | 37,215 | 9,304 | 38,000 |
+| native Bot default catalog (51 tools, including Room handoffs) | `core` (548), `docs` (6,453), `files` (1,377), `tasks` (6,899), `chat` (1,219), `folders` (3,728), `routines` (6,991), `memory` (1,860), `bots` (4,567) | 33,642 | 8,411 | 37,000 |
+| native global Bot catalog (61 tools) | `core` (548), `docs` (10,755), `files` (1,877), `tasks` (6,899), `chat` (1,219), `folders` (3,728), `routines` (6,924), `memory` (1,890), `bots` (5,210), `versions` (1,893) | 40,943 | 10,236 | 43,000 |
 
 A toolset's bytes are its tools as published, one separator each; the reply
 adds about 45 bytes of envelope. Tokens are bytes over four. Measured
@@ -472,12 +472,22 @@ owner opens to it ([Folders on disk](#folders-on-disk)), and writing means
 the four things Koru's own folder menu does. The four new tools measure
 2,582 bytes together; the ceiling is the measured 4,770 plus about 10%.
 
+**Both native Bot catalogs were raised the same day**, the default from
+32,000 to 37,000 and the global from 38,000 to 43,000. The user decided that
+a Bot reaches a workspace's folders on disk under the same per-folder
+setting as an agent connected through MCP, so the eight `folders` tools
+joined both catalogs: 3,728 bytes as a Bot is sent them, about 930 tokens on
+every Bot turn. The default catalog measures 33,642 bytes and the global one
+40,943. Listing these tools only to a Bot whose workspace holds a folder
+would take the cost off every other Bot; the catalog is the same for every
+Bot of a kind today, so that is not built.
+
 The legacy external Bot task tools and their `bots.read`, `bots.run` and
 `bots.configure` scopes remain retired (since 2026-11-20). The unified registry
 serves both surfaces from one specification:
-- **Native Bots** receive 43 tools (`core`, `docs`, `files`, `tasks`, `chat`,
-  `routines`, `memory`, `bots`) over the private `bots_workspace` IPC boundary.
-  A global Bot receives 53, including all four `versions` tools. The current
+- **Native Bots** receive 51 tools (`core`, `docs`, `files`, `tasks`, `chat`,
+  `folders`, `routines`, `memory`, `bots`) over the private `bots_workspace`
+  IPC boundary. A global Bot receives 61, including all four `versions` tools. The current
   task limits what it can run. Mini-apps and `extract_to_document` remain
   unavailable to both.
 - **External MCP** runs inside the supervised `koru-agent --worker mcp` process
@@ -1735,7 +1745,7 @@ link is refused by Koru as it is for the person.
 - `list_external_folder` answers the entries directly inside: `name`,
   `path` (ready to pass back), `kind` and `bytes`.
 - `search_external_files` takes `workspace_id`, `query` and `limit` (at most
-  200, default 50) and searches names and file text in every folder of the
+  100, default 50) and searches names and file text in every folder of the
   workspace; each hit carries `folder_id` and `path` for
   `read_external_file`.
 - `read_external_file` reads up to 1 MiB from `offset` (default 0), as
@@ -1778,6 +1788,28 @@ and nothing else. An ordinary session of this user may ask for both. The
 second opens nothing by itself: the Agent takes a change only in a folder
 set to *Read and write*, and attaching a folder, detaching one and the
 setting itself stay with Koru's own windows.
+
+### Bots and Koru chats
+
+**One setting covers every caller.** A Bot — a Routine's Bot included — and
+a Koru chat have the same eight tools and meet the same *MCP access*: they
+read any folder of a workspace they may work in, and change one only when
+its owner set it to *Read and write*.
+
+They run inside the Koru Agent, so they reach the folders in process,
+through the handlers the routes run and as a caller holding the same two
+scopes the bridge asks for. Which workspace a call may name is decided
+before that, as for every other tool: a Koru chat by the workspaces it was
+granted, a Bot by its Task. A Bot's own access setting limits the pages it
+edits and says nothing about folders: for a folder, its *MCP access* is the
+one setting that counts.
+
+A Bot is told why a change was refused. Where the folder or the file said
+no and nothing changed — `folder_read_only`, `changed_on_disk`,
+`already_exists`, `not_found` and the like — the answer is
+`{"status": "refused", "code", "message"}` rather than a bare failure, so
+the Bot can tell its person what to change. A Koru chat reads the same
+message in the tool's error.
 
 ## Indexed document search
 
