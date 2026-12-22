@@ -2208,6 +2208,31 @@ impl MainView {
             return true;
         }
 
+        self.spawn_worktree_session_discovery(&wt, path);
+        true
+    }
+
+    /// Drop cached discovered worktree sessions (for example, after accounts
+    /// are added, removed, or renamed) and refresh any active Worktree
+    /// Overview tab in the background without disturbing open menus or focus.
+    pub(super) fn invalidate_code_worktree_sessions(&mut self) {
+        self.code.worktree_sessions_cache.clear();
+        let active_target = match &self.tabs().active_tab().view {
+            TabView::CodeWorktree(view) => {
+                Some((view.project_id(), view.worktree_path().to_owned()))
+            }
+            _ => None,
+        };
+        if let Some((project_id, path)) = active_target
+            && let Some(wt) = self.code.find_worktree(project_id, &path).cloned()
+            && !wt.missing
+        {
+            self.spawn_worktree_session_discovery(&wt, path);
+        }
+    }
+
+    fn spawn_worktree_session_discovery(&mut self, wt: &WorktreeSummary, path: String) {
+        let ci = platform_case_insensitive();
         let recorded_chat_id = wt
             .koru
             .as_ref()
@@ -2252,7 +2277,6 @@ impl MainView {
         let wake = self.agent.wake_proxy();
         self.code
             .spawn_session_discovery(path, Vec::new(), koru_chats, gateway, wake);
-        true
     }
 
     /// Open right-click context menu on a worktree row.
