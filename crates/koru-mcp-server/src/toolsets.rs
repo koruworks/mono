@@ -334,10 +334,11 @@ pub(crate) const BUDGETS: [(Toolset, usize); 11] = [
     // 11,738 bytes measured 2026-11-20, after the document mini apps; preserve
     // normative oneOf branches. The raise is recorded in MCP.md's Toolsets table.
     (Toolset::MiniApps, 12_900),
-    // Four read-only tools over folders on disk: 2,188 bytes measured
-    // 2026-12-03 with all three hints, budgeted at that plus about 10%.
+    // Eight tools over folders on disk, four that read and four that change
+    // a folder its owner opened to writing: 4,770 bytes measured 2026-12-22,
+    // budgeted at that plus about 10%. It was 2,410 for the four that read.
     // Recorded in MCP.md.
-    (Toolset::Folders, 2_410),
+    (Toolset::Folders, 5_250),
     // Measured 2026-12-03 for the supervised M3 external Person Bot surface
     // (`routines`: 512, `memory`: 999, `bots`: 3,201; +<=10% headroom each).
     (Toolset::Routines, 560),

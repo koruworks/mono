@@ -541,6 +541,45 @@ pub const REGISTRY: &[ToolSpec] = &[
         safety: READ_SAFETY,
         bot_supported: false,
     },
+    // The four that change something on disk. A caller needs the edit scope
+    // and the workspace to ask; whether the folder takes the change is its
+    // owner's setting, which the gateway checks.
+    ToolSpec {
+        name: crate::external_folders::WRITE,
+        group: Toolset::Folders,
+        callers: Callers::PersonOnly,
+        family: HandlerFamily::DiskFolders,
+        policy: EDIT_ONE,
+        safety: DESTRUCTIVE_NON_IDEMPOTENT,
+        bot_supported: false,
+    },
+    ToolSpec {
+        name: crate::external_folders::CREATE_FOLDER,
+        group: Toolset::Folders,
+        callers: Callers::PersonOnly,
+        family: HandlerFamily::DiskFolders,
+        policy: EDIT_ONE,
+        safety: CREATE_NON_IDEMPOTENT,
+        bot_supported: false,
+    },
+    ToolSpec {
+        name: crate::external_folders::RENAME,
+        group: Toolset::Folders,
+        callers: Callers::PersonOnly,
+        family: HandlerFamily::DiskFolders,
+        policy: EDIT_ONE,
+        safety: CREATE_NON_IDEMPOTENT,
+        bot_supported: false,
+    },
+    ToolSpec {
+        name: crate::external_folders::RECYCLE,
+        group: Toolset::Folders,
+        callers: Callers::PersonOnly,
+        family: HandlerFamily::DiskFolders,
+        policy: EDIT_ONE,
+        safety: DESTRUCTIVE_NON_IDEMPOTENT,
+        bot_supported: false,
+    },
     // ── versions ────────────────────────────────────────────────────────────
     ToolSpec {
         name: "save_document_version",

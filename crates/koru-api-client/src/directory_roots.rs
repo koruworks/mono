@@ -3,8 +3,8 @@
 //! Blocking first-party local file operations. Call off the window thread.
 use crate::Client;
 pub use koru_api_wire::directory_roots::*;
-pub use koru_store_client::http::PublicError;
 use koru_store_client::http::RetryPolicy;
+pub use koru_store_client::http::{PublicError, PublicFailure};
 
 pub struct DirectoryRootsClient<'a> {
     client: &'a Client,

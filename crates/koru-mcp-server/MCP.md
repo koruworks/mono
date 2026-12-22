@@ -170,7 +170,9 @@ leaves a link behind; `save_document_version`, `list_document_versions`,
 `list_files`, `search_files`, `get_file`, `read_file` and `ensure_file_note`
 are files; `list_external_folders`, `list_external_folder`,
 `search_external_files` and `read_external_file` read the folders on disk a
-workspace holds ([Folders on disk](#folders-on-disk)); `list_chats`,
+workspace holds, and `write_external_file`, `create_external_folder`,
+`rename_external_entry` and `recycle_external_entry` change one its owner
+opened to writing ([Folders on disk](#folders-on-disk)); `list_chats`,
 `search_chats` and `read_chat` read Koru AI chats.
 The sections below have every rule. Before relying on a feature, read its
 section: [Creating a complete document](#creating-a-complete-document),
@@ -328,6 +330,9 @@ The tool surface is:
 - `list_external_folders`, `list_external_folder`, `search_external_files`,
   and `read_external_file` for read-only access to the folders on disk a
   workspace holds; and
+- `write_external_file`, `create_external_folder`, `rename_external_entry`,
+  and `recycle_external_entry` for changes in a folder on disk whose owner
+  set its MCP access to *Read and write*; and
 - `create_task_document_app`, `find_task_app_lists`, and
   `update_task_document_app` for a live native Koru chat host, under its
   expiring per-message permission; and
@@ -438,12 +443,12 @@ group (maintainers, 2026-11-02).
 | `tasks` | `list_tasks`, `list_task_lists`, `create_task`, `update_task`, `delete_task`, `create_task_list`, `update_task_list` | 7,810 | 1,953 | 8,600 |
 | `chat` | `list_chats`, `search_chats`, `read_chat` | 1,555 | 389 | 1,710 |
 | `mini-apps` | `create_task_document_app`, `find_task_app_lists`, `update_task_document_app` | 11,810 | 2,953 | 12,900 |
-| `folders` | `list_external_folders`, `list_external_folder`, `search_external_files`, `read_external_file` | 2,188 | 547 | 2,410 |
+| `folders` | `list_external_folders`, `list_external_folder`, `search_external_files`, `read_external_file`, `write_external_file`, `create_external_folder`, `rename_external_entry`, `recycle_external_entry` | 4,770 | 1,193 | 5,250 |
 | `routines` | `list_routines` (external Person — read-only) | 512 | 128 | 560 |
 | `memory` | `read_bot_memory`, `list_seen` (external Person — read-only) | 999 | 250 | 1,095 |
 | `bots` | `list_bots`, `create_bot`, `message_bot`, `list_conversations`, `read_conversation` | 3,227 | 807 | 3,520 |
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
-| every external toolset on (48 tools) | the whole `tools/list` reply, envelope included | 49,052 | 12,263 | 53,165 |
+| every external toolset on (52 tools) | the whole `tools/list` reply, envelope included | 51,634 | 12,909 | 56,005 |
 | native Bot default catalog (43 tools, including Room handoffs) | `core` (548), `docs` (6,453), `files` (1,377), `tasks` (6,899), `chat` (1,219), `routines` (6,991), `memory` (1,860), `bots` (4,567) | 29,914 | 7,479 | 32,000 |
 | native global Bot catalog (53 tools) | `core` (548), `docs` (10,755), `files` (1,877), `tasks` (6,899), `chat` (1,219), `routines` (6,924), `memory` (1,890), `bots` (5,210), `versions` (1,893) | 37,215 | 9,304 | 38,000 |
 
@@ -459,6 +464,13 @@ and `bot_global_catalog_is_measured_separately`. Raising
 one is a decision recorded here. Both native rows were measured on
 2026-12-17 with the actual required operation ids, two in the default
 catalog and four in the global one. Both remain within the existing limit.
+
+**`folders` was raised from 2,410 to 5,250 on 2026-12-22**, and the whole
+list with it from 53,165 to 56,005. The toolset went from four tools that
+read to eight: the user decided that an agent may also write in a folder its
+owner opens to it ([Folders on disk](#folders-on-disk)), and writing means
+the four things Koru's own folder menu does. The four new tools measure
+2,582 bytes together; the ceiling is the measured 4,770 plus about 10%.
 
 The legacy external Bot task tools and their `bots.read`, `bots.run` and
 `bots.configure` scopes remain retired (since 2026-11-20). The unified registry
@@ -591,10 +603,14 @@ and as a test held them against real values. A failure is
 | `list_files`, `search_files` | `{ files: [file] }`, a file being `{ file_id, name, mime, size?, hash, root_node_id, note_id? }` |
 | `get_file` | a file |
 | `read_file` | `{ file, offset, length, total_bytes, eof, base64 }` |
-| `list_external_folders` | `{ folders: [{ folder_id, name, path }] }` |
+| `list_external_folders` | `{ folders: [{ folder_id, name, path, access }] }`, `access` being `read` or `read_write` |
 | `list_external_folder` | `{ entries: [{ name, path, kind, bytes }] }`, `kind` being `folder`, `file` or `link` |
 | `search_external_files` | `{ hits: [{ folder_id, path, name, kind, folder, snippet }] }` |
-| `read_external_file` | `{ folder_id, path, offset, length, total_bytes, eof }` plus `text` when those bytes are UTF-8, else `base64` |
+| `read_external_file` | `{ folder_id, path, offset, length, total_bytes, eof, fingerprint }` plus `text` when those bytes are UTF-8, else `base64` |
+| `write_external_file` | `{ folder_id, path, created, bytes, fingerprint }` |
+| `create_external_folder` | `{ folder_id, path, kind }` |
+| `rename_external_entry` | `{ folder_id, from, path, kind }`, `path` being where the item is now |
+| `recycle_external_entry` | `{ folder_id, path, kind, moved_to }`, `moved_to` being `recycle_bin` |
 | `read_document`, `create_document` | `{ document_id, root_node_id, revision, schema_version, nodes }` — `nodes` in preorder, each with identity, parent, ordinal, depth, kind, typed metadata and typed content; a `code` node whose language is `mermaid` also carries `diagram` ([Diagrams](#diagrams)). `create_document` adds `created?` ([New node ids](#new-node-ids)) |
 | `add_image` | the edit's `{ revision, history }` plus `{ node_id, created?, hash, mime, width, height, size }` |
 | `ensure_file_note` | `{ note_id, created }` |
@@ -1691,16 +1707,23 @@ filesystem path.
 ## Folders on disk
 
 A workspace can hold folders on this computer (in Koru, *External folder…*).
-They are **readable, never writable, through MCP**: `list_external_folders`,
-`list_external_folder`, `search_external_files` and `read_external_file`
-list, search and read them, and nothing creates, saves, renames or deletes
-on disk. They are the `folders` toolset, on by default. A hosted Koru has no
-disk; its answer is `external_folders_unavailable`.
+They are **readable through MCP, and writable only where their owner says
+so**. Each folder has its own *MCP access*, set from the folder's menu in
+Koru: *Read*, where every folder starts, or *Read and write*. The setting is
+the person's alone; no tool changes it.
+
+`list_external_folders`, `list_external_folder`, `search_external_files` and
+`read_external_file` list, search and read any folder of the workspace.
+`write_external_file`, `create_external_folder`, `rename_external_entry` and
+`recycle_external_entry` change a folder whose access is `read_write`; in any
+other they answer `folder_read_only` and nothing on disk changes. Nothing
+deletes permanently. They are the `folders` toolset, on by default. A hosted
+Koru has no disk; its answer is `external_folders_unavailable`.
 
 `list_external_folders` takes `workspace_id` and answers the folders that
-workspace holds and can reach now: `folder_id`, `name` and `path`, the
-folder's place on this computer. A folder whose disk is missing or not yet
-allowed is left out.
+workspace holds and can reach now: `folder_id`, `name`, `path` — the
+folder's place on this computer — and `access`, `read` or `read_write`. A
+folder whose disk is missing or not yet allowed is left out.
 
 Every other tool names a place as `folder_id` plus `path`, **relative to the
 folder with `/` between names**; an empty or absent `path` is the folder
@@ -1717,11 +1740,44 @@ link is refused by Koru as it is for the person.
   `read_external_file`.
 - `read_external_file` reads up to 1 MiB from `offset` (default 0), as
   `read_file` does; it answers `text` when those bytes are UTF-8 and
-  `base64` otherwise. Continue from `offset + length` until `eof`.
+  `base64` otherwise. Continue from `offset + length` until `eof`. Its
+  `fingerprint` names the whole file as it was read, whatever part the call
+  answered.
 
-The bridge reads through the Koru Agent on its own connection, which asks
-only for `directory_roots.read`; an ordinary session of this user may ask
-for that scope, and only Koru's own windows may write.
+The four that change something take a `path` that names an item inside the
+folder; the attached folder itself is not created, renamed or moved from
+here.
+
+- `write_external_file` takes `text`, the whole file as UTF-8, at most 1 MiB
+  and 20,000 lines. **A file that exists is saved only over what was read.**
+  Without `fingerprint` the call creates a new file, and a name that is
+  taken is `already_exists`. With the `fingerprint` that `read_external_file`
+  answered it saves over that file, and a file changed since then is
+  `changed_on_disk`: read it again and decide again. The answer carries the
+  new `fingerprint`, which the next save takes. The folder the file goes in
+  must exist.
+- `create_external_folder` makes an empty folder at `path`. Its parent must
+  exist, and a name that is taken is `already_exists`.
+- `rename_external_entry` takes `new_name`, one name with no `/` in it. The
+  item stays in the folder it is in and never replaces another; to put a
+  file somewhere else, write it there and recycle the old one.
+- `recycle_external_entry` moves a file or a folder, with what is in it, to
+  the operating system's Recycle Bin, where the person can restore it.
+
+A change that may have happened is not tried twice: when the answer to one
+of these four is lost, the tool reports the failure, and listing the folder
+again says what is there.
+
+Creating a folder, renaming and the Recycle Bin are available where Koru
+itself offers them for a folder on disk, which is Windows today; elsewhere
+they answer `capability_unavailable`.
+
+The bridge reaches the folders through the Koru Agent on a connection of its
+own, which asks for `directory_roots.read` and `directory_roots.agent_write`
+and nothing else. An ordinary session of this user may ask for both. The
+second opens nothing by itself: the Agent takes a change only in a folder
+set to *Read and write*, and attaching a folder, detaching one and the
+setting itself stay with Koru's own windows.
 
 ## Indexed document search
 

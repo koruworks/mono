@@ -462,9 +462,9 @@ fn cross_consumer_catalogs_agree_on_common_tools_and_account_for_every_differenc
 
     // Every external-only tool vs Bot is explicitly accounted for:
     // Rung-4 writes (5) + Versions (4) + MiniApps (3) + Views (3) + folders on
-    // disk (4) = 19 tools.
+    // disk (8) = 23 tools.
     let ext_only_vs_bot: BTreeSet<&str> = external_names.difference(&bot_names).copied().collect();
-    assert_eq!(ext_only_vs_bot.len(), 19);
+    assert_eq!(ext_only_vs_bot.len(), 23);
     for name in &ext_only_vs_bot {
         let entry = registry::spec(name).unwrap();
         assert!(
