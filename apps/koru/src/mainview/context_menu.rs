@@ -304,6 +304,16 @@ pub enum MenuAction {
     DirectoryRemoveHint,
     DirectoryRemove,
     DirectoryMutationUnavailable,
+    /// **What Bots and agents may do in this attached folder**, carrying
+    /// whether it is open to writing now (the user, 2026-12-22: "MCP access
+    /// -> read | read and write"). Opens the two choices; the one in force
+    /// is named at the row's end, so the answer is read without opening it.
+    DirectoryMcpAccess(bool),
+    /// One of the two: read, or read and write.
+    DirectoryMcpAccessIs {
+        write: bool,
+        selected: bool,
+    },
     /// Parent of the Import list in the Files menu.
     ImportAs,
     /// One registered import format's row, carrying the format's stable id.
@@ -797,6 +807,19 @@ thread_local! {
 /// Record the look the menu about to open belongs to.
 pub fn set_terminal_look_snapshot(look: (Option<String>, Option<String>)) {
     TERMINAL_LOOK.with(|cell| *cell.borrow_mut() = look);
+}
+
+/// The name of a folder's access for Bots and agents.
+fn directory_access_value(write: bool) -> &'static str {
+    use koru_i18n::{Key, t};
+    t(
+        crate::format::lang(),
+        if write {
+            Key::DirectoryMcpAccessReadWrite
+        } else {
+            Key::DirectoryMcpAccessRead
+        },
+    )
 }
 
 fn chat_filter_value(unread: bool) -> &'static str {
@@ -1474,6 +1497,14 @@ impl MenuAction {
             MenuAction::ChatUnread { unread, .. } => {
                 return Cow::Borrowed(chat_filter_value(unread));
             }
+            // Spoken whole: the row and the choice in force.
+            MenuAction::DirectoryMcpAccess(write) => {
+                let name = koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryMcpAccess);
+                return Cow::Owned(format!("{name}, {}", directory_access_value(write)));
+            }
+            MenuAction::DirectoryMcpAccessIs { write, .. } => {
+                return Cow::Borrowed(directory_access_value(write));
+            }
             MenuAction::ShowBotBubble(key) => {
                 return Cow::Owned(crate::bots::roster::threads::published_label(key));
             }
@@ -1934,6 +1965,8 @@ impl MenuAction {
             MenuAction::DirectoryReveal => Some(koru_draw::icons::FOLDER),
             MenuAction::DirectoryRemove => Some(koru_draw::icons::LINK_SIMPLE_BREAK),
             MenuAction::DirectoryRecycle => Some(koru_draw::icons::TRASH),
+            // Who the setting is about: Bots and agents.
+            MenuAction::DirectoryMcpAccess(_) => Some(koru_draw::icons::ROBOT),
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
             MenuAction::ChatList(koru_i18n::Key::InboxSearch)
@@ -2292,6 +2325,7 @@ impl koru_ui::MenuItem for MenuAction {
             Self::FloatChat(koru_i18n::Key::FloatChatOn) => Some(true),
             Self::BotArchived(on) => Some(*on),
             Self::ChatUnread { selected, .. } => Some(*selected),
+            Self::DirectoryMcpAccessIs { selected, .. } => Some(*selected),
             Self::ThreadPick(pick) => pick.selected,
             Self::TerminalThemeIs(token) => {
                 Some(TERMINAL_LOOK.with(|look| look.borrow().0.as_deref() == *token))
@@ -2310,6 +2344,13 @@ impl koru_ui::MenuItem for MenuAction {
             return Cow::Borrowed(koru_i18n::t(
                 crate::format::lang(),
                 koru_i18n::Key::TerminalDetailStatus,
+            ));
+        }
+        // Drawn as its name, with the choice in force at the row's end.
+        if matches!(self, MenuAction::DirectoryMcpAccess(_)) {
+            return Cow::Borrowed(koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::DirectoryMcpAccess,
             ));
         }
         (*self).label()
@@ -2394,6 +2435,9 @@ impl koru_ui::MenuItem for MenuAction {
         }
         if let Self::ChatStatus(unread) = self {
             return Some(chat_filter_value(*unread).to_owned());
+        }
+        if let Self::DirectoryMcpAccess(write) = self {
+            return Some(directory_access_value(*write).to_owned());
         }
         if matches!(self, MenuAction::HeaderBranch) {
             return Some("dev".into());
@@ -3096,12 +3140,18 @@ pub fn session_items() -> Vec<MenuAction> {
 /// `mutations` is whether this connection can create and rename on disk:
 /// `Some(false)` says so in a line of its own, `None` (not yet known) offers
 /// nothing and says nothing.
+///
+/// `access` is the attached folder's own setting for Bots and agents —
+/// `Some(true)` when they may write in it — and `None` for an entry inside
+/// one, which has no setting of its own. It is the folder's whether or not
+/// its disk can be reached now, so it is offered either way.
 pub fn directory_entry_items(
     reveal: bool,
     root: bool,
     directory: bool,
     available: bool,
     mutations: Option<bool>,
+    access: Option<bool>,
 ) -> Vec<MenuAction> {
     let mut items = Vec::new();
     if reveal {
@@ -3122,6 +3172,9 @@ pub fn directory_entry_items(
         }
     } else if mutations == Some(false) {
         items.push(MenuAction::DirectoryMutationUnavailable);
+    }
+    if let Some(write) = access.filter(|_| root) {
+        items.extend([MenuAction::Divider, MenuAction::DirectoryMcpAccess(write)]);
     }
     if root {
         items.extend([
@@ -3576,6 +3629,17 @@ pub fn submenu(self_: MenuAction) -> Option<Vec<MenuAction>> {
                 .map(|unread| MenuAction::ChatUnread {
                     unread,
                     selected: unread == current,
+                })
+                .collect(),
+        );
+    }
+    if let MenuAction::DirectoryMcpAccess(current) = self_ {
+        return Some(
+            [false, true]
+                .into_iter()
+                .map(|write| MenuAction::DirectoryMcpAccessIs {
+                    write,
+                    selected: write == current,
                 })
                 .collect(),
         );

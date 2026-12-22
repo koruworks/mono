@@ -84,6 +84,12 @@ pub enum Key {
     DirectoryRemoveHint,
     DirectoryRemovalBusy,
     DirectoryRootRemoved,
+    /// What Bots and agents may do in an attached folder: the row in the
+    /// folder's menu, its two choices, and the title when a choice fails.
+    DirectoryMcpAccess,
+    DirectoryMcpAccessRead,
+    DirectoryMcpAccessReadWrite,
+    DirectoryMcpAccessFailed,
     // ------------------------------------------------------------- shared
     Language,
     Back,
@@ -6804,7 +6810,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 5062] = [
+    pub const ALL: [Key; 5066] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -6822,6 +6828,10 @@ impl Key {
         Key::DirectoryRemoveHint,
         Key::DirectoryRemovalBusy,
         Key::DirectoryRootRemoved,
+        Key::DirectoryMcpAccess,
+        Key::DirectoryMcpAccessRead,
+        Key::DirectoryMcpAccessReadWrite,
+        Key::DirectoryMcpAccessFailed,
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -11897,6 +11907,10 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::DirectoryRemoveHint, en: "Files stay on this device", es: "Los archivos permanecen en este dispositivo", pt_br: "Os arquivos permanecem neste dispositivo", de: "Dateien bleiben auf diesem Gerät", fr: "Les fichiers restent sur cet appareil", ar: "تبقى الملفات على هذا الجهاز", zh_hans: "文件仍保留在此设备上", ja: "ファイルはこのデバイスに残ります" },
     Row { key: Key::DirectoryRemovalBusy, en: "A folder is being removed. Try again when it finishes.", es: "Se está quitando una carpeta. Vuelve a intentarlo cuando termine.", pt_br: "Uma pasta está sendo removida. Tente novamente quando terminar.", de: "Ein Ordner wird entfernt. Versuche es danach erneut.", fr: "Un dossier est en cours de retrait. Réessayez ensuite.", ar: "تجري إزالة مجلد. حاول مجددًا عند الانتهاء.", zh_hans: "正在移除文件夹。完成后请重试。", ja: "フォルダーを削除中です。完了後にもう一度お試しください。" },
     Row { key: Key::DirectoryRootRemoved, en: "This folder was removed from the workspace. Your edits are still here; use Save a copy to keep them.", es: "Esta carpeta se quitó del espacio de trabajo. Tus cambios siguen aquí; usa Guardar una copia para conservarlos.", pt_br: "Esta pasta foi removida do espaço de trabalho. Suas alterações continuam aqui; use Salvar uma cópia para mantê-las.", de: "Dieser Ordner wurde aus dem Arbeitsbereich entfernt. Deine Änderungen sind noch vorhanden; speichere eine Kopie, um sie zu behalten.", fr: "Ce dossier a été retiré de l’espace de travail. Vos modifications sont conservées ici ; utilisez Enregistrer une copie pour les garder.", ar: "أُزيل هذا المجلد من مساحة العمل. ما زالت تعديلاتك هنا؛ استخدم حفظ نسخة للاحتفاظ بها.", zh_hans: "此文件夹已从工作区移除。您的编辑仍在此处；请使用“保存副本”保留它们。", ja: "このフォルダーはワークスペースから削除されました。編集内容は残っています。「コピーを保存」で保持してください。" },
+    Row { key: Key::DirectoryMcpAccess, en: "MCP access", es: "Acceso MCP", pt_br: "Acesso MCP", de: "MCP-Zugriff", fr: "Accès MCP", ar: "وصول MCP", zh_hans: "MCP 访问权限", ja: "MCP アクセス" },
+    Row { key: Key::DirectoryMcpAccessRead, en: "Read", es: "Lectura", pt_br: "Leitura", de: "Lesen", fr: "Lecture", ar: "قراءة", zh_hans: "只读", ja: "読み取り" },
+    Row { key: Key::DirectoryMcpAccessReadWrite, en: "Read and write", es: "Lectura y escritura", pt_br: "Leitura e gravação", de: "Lesen und Schreiben", fr: "Lecture et écriture", ar: "قراءة وكتابة", zh_hans: "读写", ja: "読み取りと書き込み" },
+    Row { key: Key::DirectoryMcpAccessFailed, en: "Could not change MCP access", es: "No se pudo cambiar el acceso MCP", pt_br: "Não foi possível alterar o acesso MCP", de: "Der MCP-Zugriff konnte nicht geändert werden", fr: "Impossible de modifier l’accès MCP", ar: "تعذّر تغيير وصول MCP", zh_hans: "无法更改 MCP 访问权限", ja: "MCP アクセスを変更できませんでした" },
     // --------------------------------------------------------------- shared
     Row {
         key: Key::Language,

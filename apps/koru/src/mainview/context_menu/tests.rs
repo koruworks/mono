@@ -1862,19 +1862,19 @@ fn every_built_menu() -> Vec<(&'static str, Vec<MenuAction>)> {
         ("a session", session_items()),
         (
             "a folder on disk",
-            directory_entry_items(true, false, true, true, Some(true)),
+            directory_entry_items(true, false, true, true, Some(true), None),
         ),
         (
             "a file on disk",
-            directory_entry_items(true, false, false, true, Some(true)),
+            directory_entry_items(true, false, false, true, Some(true), None),
         ),
         (
             "an attached folder",
-            directory_entry_items(true, true, true, true, Some(true)),
+            directory_entry_items(true, true, true, true, Some(true), Some(false)),
         ),
         (
             "an attached folder that cannot be changed",
-            directory_entry_items(true, true, true, true, Some(false)),
+            directory_entry_items(true, true, true, true, Some(false), Some(true)),
         ),
         ("the Library's +", library_add_items(true)),
         ("a trashed item", trashed_items()),

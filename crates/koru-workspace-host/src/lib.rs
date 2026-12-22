@@ -1278,6 +1278,15 @@ pub trait View {
     ) {
     }
 
+    /// The attached folders as a change the host made left them — a
+    /// folder's access, set from its menu. Every window is told, so each
+    /// shows the same choice and holds the registry's current revision.
+    fn directory_roots_changed(
+        &mut self,
+        _snapshot: &koru_api_client::directory_roots::DirectoryRootsSnapshot,
+    ) {
+    }
+
     /// Whether this view is a tab container (the thing a popped-out document
     /// restores *into*). Default `false`. The shell asks so a "restore as tab"
     /// request reaches a container rather than another document window.
@@ -3194,6 +3203,13 @@ pub enum PaneRequest {
         root: koru_api_client::directory_roots::DirectoryRootId,
         expected_revision: u64,
     },
+    /// What Bots and agents may do in an attached folder, chosen from its
+    /// menu. The host makes the change and tells every window the result.
+    SetDirectoryRootAccess {
+        workspace: WorkspaceId,
+        root: koru_api_client::directory_roots::DirectoryRootId,
+        access: koru_api_client::directory_roots::DirectoryMcpAccess,
+    },
     ResumeRuntimeTransition(RuntimeTransition),
     CancelRuntimeTransition(RuntimeTransition),
     /// Send an account operation to Agent; no IPC or browser work runs in a view.
@@ -3847,6 +3863,7 @@ impl PaneRequest {
             Self::Switch(..) => "request.switch_workspace",
             Self::ResumeRuntimeTransition(..) => "request.resume_runtime_transition",
             Self::RemoveDirectoryRoot { .. } => "request.remove_directory_root",
+            Self::SetDirectoryRootAccess { .. } => "request.set_directory_root_access",
             Self::CancelRuntimeTransition(..) => "request.cancel_runtime_transition",
             Self::OpenInNewWindow(..) => "request.new_window",
             Self::NewWorkspace { .. } => "request.new_workspace",

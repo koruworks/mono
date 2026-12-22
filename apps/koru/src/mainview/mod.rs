@@ -15806,6 +15806,13 @@ impl View for MainView {
         self.finish_root_removal(operation, root, snapshot);
     }
 
+    fn directory_roots_changed(
+        &mut self,
+        snapshot: &koru_api_client::directory_roots::DirectoryRootsSnapshot,
+    ) {
+        self.apply_directory_roots_snapshot(snapshot.clone());
+    }
+
     /// Only the Library's `+` › *External folder…* asks for a disk folder,
     /// and it asks from inside a workspace: the folder attaches there.
     fn directory_root_chosen(&mut self, path: std::path::PathBuf) -> bool {

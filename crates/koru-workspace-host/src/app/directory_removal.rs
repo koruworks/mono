@@ -77,7 +77,10 @@ impl<H: Host> App<H> {
         root: DirectoryRootId,
         revision: u64,
     ) {
-        if self.directory_removal.running() || self.directory_mutations.running() {
+        if self.directory_removal.running()
+            || self.directory_mutations.running()
+            || self.directory_access.running()
+        {
             self.report_and_foreground(
                 source,
                 ErrorReport::new(

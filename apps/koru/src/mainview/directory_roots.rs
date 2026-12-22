@@ -5,9 +5,10 @@
 use super::*;
 use crate::panes::directory_tree::{Action, Row};
 use koru_api_client::directory_roots::{
-    AttachDirectory, DirectoryEntryKind, DirectoryListing, DirectoryPath, DirectoryRootId,
-    DirectoryRootState, DirectoryRootStatus, DirectoryRootsSnapshot, DirectoryTarget, READ_SCOPE,
-    ResolveDirectory, ResolvedDirectory, WRITE_SCOPE,
+    AttachDirectory, DirectoryEntryKind, DirectoryListing, DirectoryMcpAccess, DirectoryPath,
+    DirectoryRoot, DirectoryRootId, DirectoryRootState, DirectoryRootStatus,
+    DirectoryRootsSnapshot, DirectoryTarget, READ_SCOPE, ResolveDirectory, ResolvedDirectory,
+    WRITE_SCOPE,
 };
 use koru_ui::menu::{Menu, MenuItem};
 use koru_workspace_host::ErrorReport;
@@ -286,10 +287,16 @@ impl DirectoryUi {
         }
         if let Some(previous) = &self.snapshot {
             for old in &previous.roots {
-                let preserved = snapshot
-                    .roots
-                    .iter()
-                    .any(|new| new.root == old.root && new.status == DirectoryRootStatus::Active);
+                // The same folder, still active. What Bots and agents may do
+                // in it is a setting on the folder, not a different folder:
+                // changing it keeps the tree open and its listings in hand.
+                let preserved = snapshot.roots.iter().any(|new| {
+                    new.status == DirectoryRootStatus::Active
+                        && DirectoryRoot {
+                            mcp_access: old.root.mcp_access,
+                            ..new.root.clone()
+                        } == old.root
+                });
                 if !preserved {
                     let id = old.root.id;
                     self.generations.invalidate_root(id);
@@ -1314,6 +1321,7 @@ impl MainView {
             is_directory,
             available,
             self.directory_mutations.supported,
+            is_root.then(|| binding.root.mcp_access.allows_writing()),
         );
         let subject = super::context_menu::MenuSubject::DirectoryEntry {
             target: item,
@@ -1365,9 +1373,36 @@ impl MainView {
                     expected_revision: revision,
                 });
             }
+            // The choice already in force asks for nothing.
+            MenuAction::DirectoryMcpAccessIs { selected: true, .. } => {}
+            MenuAction::DirectoryMcpAccessIs { write, .. } => {
+                let Some(workspace) = self.current_workspace() else {
+                    return false;
+                };
+                self.ask_pane(PaneRequest::SetDirectoryRootAccess {
+                    workspace,
+                    root: target.root,
+                    access: if write {
+                        DirectoryMcpAccess::ReadWrite
+                    } else {
+                        DirectoryMcpAccess::Read
+                    },
+                });
+            }
             _ => return false,
         }
         true
+    }
+
+    /// **The attached folders as a change the host made left them**: a
+    /// folder's access, set from its menu in this window or another. The
+    /// tree is the same tree; the next menu shows the new choice, and the
+    /// next change is asked against the revision the registry is at.
+    pub(super) fn apply_directory_roots_snapshot(&mut self, snapshot: DirectoryRootsSnapshot) {
+        let ticket = self.directory_ui.generations.issue(RequestKind::External);
+        if self.directory_ui.install_snapshot(&ticket, snapshot) {
+            self.refresh_directory_tree();
+        }
     }
 
     pub(super) fn directory_context_key(

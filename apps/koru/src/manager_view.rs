@@ -3406,6 +3406,7 @@ impl View for ManagerView {
         fn prepare_directory_rename(&mut self, operation:u64, source:&koru_api_client::directory_roots::DirectoryTarget, subtree:bool, capture:bool) -> bool;
         fn directory_mutation_finished(&mut self, operation:u64, request:&koru_workspace_host::directory_roots::rename::MutationRequest, result:&Result<koru_workspace_host::directory_roots::rename::MutationResult,koru_workspace_host::directory_roots::rename::MutationFailure>);
         fn finish_directory_removal(&mut self, operation: u64, root: koru_api_client::directory_roots::DirectoryRootId, snapshot: Option<koru_api_client::directory_roots::DirectoryRootsSnapshot>);
+        fn directory_roots_changed(&mut self, snapshot: &koru_api_client::directory_roots::DirectoryRootsSnapshot);
         fn directory_root_chosen(&mut self, path: std::path::PathBuf) -> bool;
         fn directory_copy_chosen(&mut self, tab:u64, request:u64, path:Option<std::path::PathBuf>) -> bool;
         fn directory_workspace_created(&mut self, intent:u64, workspace: Result<koru_core::WorkspaceId, String>, path: std::path::PathBuf) -> bool;

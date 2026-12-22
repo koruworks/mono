@@ -8,6 +8,7 @@
 
 mod child_document;
 mod delegate_folder;
+mod directory_access;
 mod directory_mutations;
 mod directory_navigation;
 mod directory_removal;
@@ -2986,6 +2987,7 @@ struct App<H: Host> {
     pending_runtime_transition: Option<crate::RuntimeTransition>,
     directory_removal: directory_removal::State,
     directory_mutations: directory_mutations::State,
+    directory_access: directory_access::State,
     pending_connected_profile_creation: Option<PendingConnectedProfileCreation>,
     embedded_profile_restore_tx: mpsc::Sender<EmbeddedProfileRestore>,
     embedded_profile_restore_rx: mpsc::Receiver<EmbeddedProfileRestore>,
@@ -7009,6 +7011,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             pending_runtime_transition: None,
             directory_removal: directory_removal::State::default(),
             directory_mutations: directory_mutations::State::default(),
+            directory_access: directory_access::State::default(),
             pending_connected_profile_creation: None,
             embedded_profile_restore_tx,
             embedded_profile_restore_rx,
@@ -11108,6 +11111,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
             } => {
                 self.request_directory_removal(source, workspace, root, expected_revision);
             }
+            PaneRequest::SetDirectoryRootAccess {
+                workspace,
+                root,
+                access,
+            } => self.set_directory_root_access(source, workspace, root, access),
             PaneRequest::MutateDirectoryEntry(request) => self.mutate_directory_entry(request),
             PaneRequest::ResumeRuntimeTransition(target) => {
                 self.resume_runtime_transition(target, event_loop)
@@ -23732,6 +23740,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             self.poll_settings();
             self.poll_directory_removal();
             self.poll_directory_mutations(event_loop);
+            self.poll_directory_access();
         }
         // After the poll, whichever way it returned: an answer that changed
         // nothing still ends the wait, or a default-configured install would
@@ -23965,7 +23974,10 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         );
         earliest.offer(self.image_loader.retry_due(), "images");
         earliest.offer(background, "background");
-        if self.directory_removal.running() || self.directory_mutations.running() {
+        if self.directory_removal.running()
+            || self.directory_mutations.running()
+            || self.directory_access.running()
+        {
             earliest.offer(Some(now + Duration::from_millis(30)), "directory");
         }
         // The hold cap and the finalisation timeout, and nothing else.

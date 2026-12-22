@@ -60,7 +60,11 @@ fn root_menu_is_keyboard_accessible_and_emits_only_typed_removal() {
     if koru_workspace_host::reveal::is_supported() {
         expected.push(MenuAction::DirectoryReveal);
     }
+    // Between them, what Bots and agents may do in the folder: its own
+    // setting, offered whether or not its disk can be reached now.
     expected.extend([
+        MenuAction::Divider,
+        MenuAction::DirectoryMcpAccess(false),
         MenuAction::Divider,
         MenuAction::DirectoryRemoveHint,
         MenuAction::DirectoryRemove,
@@ -86,6 +90,118 @@ fn root_menu_is_keyboard_accessible_and_emits_only_typed_removal() {
     assert!(view.run_menu_action_for_test(subject, MenuAction::DirectoryRemove));
     assert!(
         matches!(view.pane_requests.pop_back(), Some(PaneRequest::RemoveDirectoryRoot { root: id, expected_revision: 7, .. }) if id == root.root.id)
+    );
+}
+
+/// **An attached folder says what Bots and agents may do in it, and its
+/// person changes that from its menu** (the user, 2026-12-22: "MCP access ->
+/// read | read and write"). The row names the choice in force; its two
+/// choices check that one; taking the other asks the host for the change and
+/// taking the one in force asks for nothing. The answer changes the setting
+/// and nothing else about the folder the window is showing.
+#[test]
+fn an_attached_folder_offers_its_access_for_bots_and_agents() {
+    use crate::mainview::context_menu::{self, MenuAction};
+    use koru_api_client::directory_roots::DirectoryMcpAccess;
+    use koru_ui::MenuItem as _;
+    let (mut view, _) = crate::mainview::harness::container();
+    let workspace = view.current_workspace().unwrap();
+    let mut root = state();
+    root.root.workspace = store_id(workspace);
+    let id = root.root.id;
+    let item = target(id, Path::new(""));
+    view.directory_ui.snapshot = Some(DirectoryRootsSnapshot {
+        revision: 3,
+        roots: vec![root.clone()],
+    });
+    view.refresh_directory_tree();
+    let label = |key| koru_i18n::t(crate::format::lang(), key);
+
+    // Every folder starts read only, and its row says so without opening.
+    view.open_directory_entry_menu(item.clone(), (1., 1.));
+    let menu = view.menu.take().expect("the folder's menu");
+    let row = MenuAction::DirectoryMcpAccess(false);
+    assert!(menu.items().contains(&row));
+    assert_eq!(
+        MenuItem::label(&row),
+        label(koru_i18n::Key::DirectoryMcpAccess)
+    );
+    assert_eq!(
+        MenuItem::shortcut(&row).as_deref(),
+        Some(label(koru_i18n::Key::DirectoryMcpAccessRead))
+    );
+    assert!(MenuItem::has_submenu(&row));
+    let choices = context_menu::submenu(row).unwrap();
+    assert_eq!(
+        choices,
+        [
+            MenuAction::DirectoryMcpAccessIs {
+                write: false,
+                selected: true
+            },
+            MenuAction::DirectoryMcpAccessIs {
+                write: true,
+                selected: false
+            },
+        ]
+    );
+    assert_eq!(
+        choices
+            .iter()
+            .map(|choice| (choice.label().into_owned(), MenuItem::checked(choice)))
+            .collect::<Vec<_>>(),
+        [
+            (
+                label(koru_i18n::Key::DirectoryMcpAccessRead).to_owned(),
+                Some(true)
+            ),
+            (
+                label(koru_i18n::Key::DirectoryMcpAccessReadWrite).to_owned(),
+                Some(false)
+            ),
+        ]
+    );
+
+    // The choice in force asks for nothing; the other asks the host.
+    assert!(view.run_menu_action_for_test(menu.subject.clone(), choices[0]));
+    assert!(view.pane_requests.is_empty());
+    assert!(view.run_menu_action_for_test(menu.subject.clone(), choices[1]));
+    assert_eq!(
+        view.pane_requests.pop_back(),
+        Some(PaneRequest::SetDirectoryRootAccess {
+            workspace,
+            root: id,
+            access: DirectoryMcpAccess::ReadWrite,
+        })
+    );
+
+    // The host's answer: the same folder, open to writing. The window keeps
+    // what it was showing of it and its next menu says the new choice.
+    view.directory_ui.expanded.push(item.clone());
+    root.root.mcp_access = DirectoryMcpAccess::ReadWrite;
+    view.apply_directory_roots_snapshot(DirectoryRootsSnapshot {
+        revision: 4,
+        roots: vec![root],
+    });
+    assert!(view.directory_ui.expanded.contains(&item));
+    view.open_directory_entry_menu(item.clone(), (1., 1.));
+    let menu = view.menu.take().expect("the folder's menu");
+    assert!(menu.items().contains(&MenuAction::DirectoryMcpAccess(true)));
+    assert_eq!(
+        MenuItem::shortcut(&MenuAction::DirectoryMcpAccess(true)).as_deref(),
+        Some(label(koru_i18n::Key::DirectoryMcpAccessReadWrite))
+    );
+    let MenuSubject::DirectoryEntry { revision, .. } = menu.subject else {
+        panic!("an external folder's menu");
+    };
+    assert_eq!(revision, 4, "a later removal is asked at the new revision");
+
+    // An entry inside the folder has no setting of its own.
+    view.directory_mutations.supported = Some(true);
+    assert!(
+        !context_menu::directory_entry_items(true, false, true, true, Some(true), None)
+            .iter()
+            .any(|row| matches!(row, MenuAction::DirectoryMcpAccess(_)))
     );
 }
 
