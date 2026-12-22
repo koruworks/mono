@@ -81,7 +81,7 @@ pub(super) enum ColumnPlace {
     /// An AI chat, in the Chats view (AGENTUX I5): `Ctrl+Shift+E` in a chat
     /// tab shows the list with that chat selected and the keyboard on it.
     Chat(koru_ai_ui::ChatId),
-    /// A terminal session or project chat connected to a Koru Code project:
+    /// A terminal session or project chat connected to a Koru Projects project:
     /// `Ctrl+Shift+E` switches to the Code view, expands the project/worktree,
     /// and selects the row in the Code tree.
     CodeItem {
@@ -359,7 +359,6 @@ impl MainView {
     pub(super) fn set_ai_width(&mut self, w: f32) -> bool {
         let moved = self.ai_panel.set_full(w.clamp(AI_MIN_W, AI_MAX_W));
         if moved {
-            self.assignment_slot.resized();
             self.resolve_regions();
         }
         moved
@@ -867,7 +866,7 @@ impl MainView {
     }
 
     /// Resolve a tab's non-document place in the explore column, preferring
-    /// Koru Code for sessions and chats connected to a project.
+    /// Koru Projects for sessions and chats connected to a project.
     fn column_place(&self, view: &TabView) -> Option<ColumnPlace> {
         if let Some((project, worktree_path, session)) = self.code_place_of_tab(view) {
             return Some(ColumnPlace::CodeItem {
@@ -1176,7 +1175,6 @@ impl MainView {
             return false;
         }
         if opening {
-            self.close_assignment_pane();
             self.context.set_immediately(false);
             self.ai_panel.set_immediately(false);
             self.ai_focused = false;
@@ -1192,9 +1190,6 @@ impl MainView {
     }
 
     pub(super) fn toggle_ai(&mut self) -> bool {
-        if self.close_assignment_pane() {
-            return true;
-        }
         // The one door the pane opens by; a build that hides Koru AI has no
         // pane to open (koru-features).
         if !koru_features::ai() {
@@ -1209,7 +1204,8 @@ impl MainView {
             self.ai_chat.clear_context_document_dismissal();
         }
         let open = self.ai_panel.toggle(now);
-        self.ai_chat.offer_mini_apps(open);
+        self.ai_chat
+            .offer_mini_apps(koru_features::mini_apps() && open);
         self.ai_focused = open;
         if open {
             self.ai_chat.activate();
@@ -1557,7 +1553,7 @@ impl MainView {
                 // (see the icon chain in `draw`), so its width has to agree.
                 let has_icon =
                     t.strip_shows_icon() || t.document.is_some_and(|d| note_documents.contains(&d));
-                (pinned, has_icon, t.show_title, t.label.clone())
+                (pinned, has_icon, t.show_title, t.strip_label().to_owned())
             })
             .collect();
         let widths: Vec<f32> = tab_data

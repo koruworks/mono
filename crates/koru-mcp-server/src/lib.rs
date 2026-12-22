@@ -94,7 +94,7 @@ mod tool_pages;
 mod toolsets;
 pub use image_upload::{
     DocumentClaims, ImageBlobStore, ImageUploadGrant, ImageUploads, UploadScope, VerifiedImage,
-    bind_loopback, spawn_upload_server,
+    bind_loopback, grant_json, spawn_owned_upload_server, spawn_upload_server,
 };
 pub use registry::{
     CallerKind, Callers, CatalogSelection, HandlerFamilies, HandlerFamily, ToolSpec,
@@ -5402,6 +5402,17 @@ impl<'a> TagSpec<'a> {
 #[schemars(inline)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum InitialOperation {
+    // Only the wide Bot parser constructs this variant, after validating
+    // the corresponding EditOperation. The Person vocabulary is unchanged.
+    #[serde(skip_deserializing)]
+    #[schemars(skip)]
+    BotTag {
+        node_id: String,
+        expected: String,
+        tag: Option<String>,
+        tag_id: Option<String>,
+        remove: bool,
+    },
     /// Insert a fresh text-shaped block. `parent_id` names the supplied
     /// document root or a node inserted earlier in this batch, by UUID or by
     /// local name; `node_id` is a UUID, a local name or absent, as the edit.
@@ -6622,6 +6633,32 @@ fn apply_initial_ops(
 
     for operation in operations {
         let edit = match operation {
+            InitialOperation::BotTag {
+                node_id,
+                expected,
+                tag,
+                tag_id,
+                remove,
+            } => {
+                if !available.contains(&node(node_id)?) {
+                    return Err(ToolError::invalid("seed tag target must already exist"));
+                }
+                if *remove {
+                    EditOperation::RemoveTag {
+                        node_id: node_id.clone(),
+                        expected: expected.clone(),
+                        tag: tag.clone(),
+                        tag_id: tag_id.clone(),
+                    }
+                } else {
+                    EditOperation::AddTag {
+                        node_id: node_id.clone(),
+                        expected: expected.clone(),
+                        tag: tag.clone(),
+                        tag_id: tag_id.clone(),
+                    }
+                }
+            }
             InitialOperation::Insert {
                 node_id,
                 parent_id,
@@ -7595,6 +7632,12 @@ pub struct KoruMcp {
 }
 impl KoruMcp {
     fn mini_app_call(&self, name: &str, arguments: Value) -> CallToolResult {
+        if !koru_features::mini_apps() {
+            return CallToolResult::structured_error(json!({
+                "code": "mini_app_unavailable",
+                "message": "Mini-apps are disabled in this build.",
+            }));
+        }
         if let Some(refusal) = self.toolsets.refusal(name) {
             return refusal;
         }
@@ -8259,7 +8302,7 @@ impl ServerHandler for KoruMcp {
             ));
         }
         if let Some(spec) = registry::spec(&request.name)
-            && !self.families.contains(spec.family)
+            && (!self.families.contains(spec.family) || !spec.callers.allows(CallerKind::Person))
         {
             return Ok(rmcp::model::CallToolResponse::Complete(
                 CallToolResult::structured_error(json!({
@@ -8423,11 +8466,13 @@ impl ServerHandler for KoruMcp {
     ) -> Result<rmcp::model::ListToolsResult, ErrorData> {
         let cursor = request.and_then(|request| request.cursor);
         let mut tools = self.tool_router.list_all();
-        tools.extend(
-            mini_apps::tools()
-                .into_iter()
-                .filter(|tool| self.toolsets.refusal(&tool.name).is_none()),
-        );
+        if koru_features::mini_apps() {
+            tools.extend(
+                mini_apps::tools()
+                    .into_iter()
+                    .filter(|tool| self.toolsets.refusal(&tool.name).is_none()),
+            );
+        }
         // The view tools, each listed while the tool it is listed with is.
         // Kept in the router's order, by name, so the pages stay the same
         // pages.

@@ -1461,6 +1461,7 @@ const DRAWING_RECORDS: [Entry; 19] = [
                         literal("Mention"),
                         literal("Bot"),
                         literal("Assignment"),
+                        literal("Object"),
                     ],
                 )],
                 Story::NoStoryYet,

@@ -235,6 +235,40 @@ fn the_heading_band_names_the_app() {
     assert_eq!(v.heading_title_rect(shut).w, 0.0, "no band, no title");
 }
 
+#[test]
+fn bots_heading_stays_aligned_with_the_library_when_the_roster_loads() {
+    use crate::bots::roster::inbox;
+    use koru_draw::el::Name;
+    let _theme = crate::tests::lock_theme();
+    let mut v = ExploreView::new();
+    let a = Rect::new(48., 0., 256., 600.);
+    v.current = Some(WorkspaceId::new());
+    v.mode = NavigatorMode::Library;
+    let library = v.heading_title_rect(a);
+    v.mode = NavigatorMode::Bots;
+    let title = NavigatorMode::Bots.label();
+    assert_ne!(title, NavigatorMode::Chats.label());
+    let check = |node: &koru_draw::el::Node| {
+        assert!(matches!(node.label.as_ref(), Some(Name::Text(label)) if label == title));
+        assert_eq!(node.rect.x, library.x);
+        assert_eq!(node.rect.centre().1, library.centre().1);
+    };
+    v.with_heading_frame(a, |frame| {
+        check(frame.node(heading_elements::TITLE).unwrap())
+    });
+    v.bots.inbox_fixture(
+        koru_store_core::ids::WorkspaceId::new(),
+        vec![],
+        vec![],
+        vec![],
+        0,
+    );
+    v.bots
+        .with_input_frame(v.above_footer(a), v.rows_top(a), |_, frame| {
+            check(frame.node(inbox::TITLE).unwrap());
+        });
+}
+
 /// **The actions menu is a menu's width, under its `…`** (the review's note):
 /// its right edge is the button's, and it does not grow with the pane.
 #[test]
@@ -4956,6 +4990,7 @@ fn a_session(name: &str, project: Option<ProjectId>, created_at_ms: i64) -> Sess
         handover: Default::default(),
         model: None,
         origin: Default::default(),
+        raw_working: false,
         created_at_ms,
     }
 }
@@ -6219,7 +6254,7 @@ fn schedules_are_omitted_from_the_code_sidebar() {
     assert_eq!(
         labels,
         Vec::<(&str, u16)>::new(),
-        "Schedules section is not shown in Koru Code sidebar"
+        "Schedules section is not shown in Koru Projects sidebar"
     );
 }
 
@@ -6559,7 +6594,7 @@ fn socials_mode_requests_its_shared_tab_and_has_no_library_footer() {
     assert!(std::rc::Rc::ptr_eq(&shared, &view.ensure_socials(None)));
 }
 
-/// **Code is hidden on stable (`code: false`) even when agents are on**, and
+/// **Projects is hidden with `code: false` even when agents are on**, and
 /// requires both `agents` and `code`; Artifacts stays behind `agent_views`.
 #[test]
 fn agents_on_alone_keeps_the_agents_and_artifacts_views_hidden() {
@@ -6585,12 +6620,12 @@ fn agents_on_alone_keeps_the_agents_and_artifacts_views_hidden() {
         view.show_agents();
         assert_eq!(view.navigator_mode(), NavigatorMode::Library);
     });
-    let nightly_code = Features {
+    let agents_and_code = Features {
         agents: true,
         code: true,
         ..Features::ALL_OFF
     };
-    koru_features::testing::with(nightly_code, || {
+    koru_features::testing::with(agents_and_code, || {
         assert!(NavigatorMode::Code.shown_in_product());
         assert!(!NavigatorMode::Artifacts.shown_in_product());
         let mut view = ExploreView::new();

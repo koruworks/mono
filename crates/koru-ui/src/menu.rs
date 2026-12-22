@@ -127,7 +127,7 @@ pub trait MenuItem {
     fn shortcut(&self) -> Option<String> {
         None
     }
-    /// A `›` where a chord would be: there is more behind this row.
+    /// A `›` at the end of the row. A supplied hint sits before it.
     fn has_submenu(&self) -> bool {
         false
     }
@@ -295,8 +295,10 @@ fn controls_width(controls: &[Control]) -> f32 {
 /// panel.
 pub const MIN_W: f32 = 148.0;
 pub const MAX_W: f32 = 300.0;
-/// Air either side of a row's contents.
-pub const ROW_PAD_X: f32 = 10.0;
+/// Air either side of a row's contents — shared across both iconized and
+/// text-only menus so every popover wears one horizontal rhythm (matching
+/// [`ActionRow`]).
+pub const ROW_PAD_X: f32 = 12.0;
 
 fn row_pad(item: &impl MenuItem) -> f32 {
     if item.padded_action() {
@@ -304,6 +306,72 @@ fn row_pad(item: &impl MenuItem) -> f32 {
     } else {
         ROW_PAD_X
     }
+}
+
+/// Shared leading rail `(slot_w, gutter_w)` for `items`: when `show_icons` is
+/// true and any row carries an icon, brand mark, swatch or reserved lead,
+/// every row in the menu aligns its label past the same `gutter_w` and centers
+/// its leading visual inside `slot_w`. When no row carries a leading visual —
+/// or when `show_icons` is false — both are `0.0`.
+fn lead_metrics<T: MenuItem>(engine: &mut TextEngine, items: &[T], show_icons: bool) -> (f32, f32) {
+    if !show_icons {
+        return (0.0, 0.0);
+    }
+    let mut slot_w: f32 = 0.0;
+    let mut gutter_w: f32 = 0.0;
+    for item in items
+        .iter()
+        .filter(|item| !item.divider() && item.card().is_none())
+    {
+        let (slot, gap) = if item.brand_icon().is_some() {
+            (row_icon(item), icon_gap(item))
+        } else if let Some(glyph) = leading(item) {
+            let w = engine
+                .icon_layout(glyph, row_icon(item))
+                .width()
+                .max(row_icon(item));
+            (w, icon_gap(item))
+        } else if item.swatch().is_some() {
+            (SWATCH, 8.0)
+        } else if item.reserved_lead() > 0.0 {
+            (item.reserved_lead(), 8.0)
+        } else {
+            (0.0, 0.0)
+        };
+        if slot > 0.0 {
+            slot_w = slot_w.max(slot);
+            gutter_w = gutter_w.max(slot + gap);
+        }
+    }
+    (slot_w, gutter_w)
+}
+
+/// Font-free counterpart to [`lead_metrics`] for [`Menu::at_width`].
+fn lead_metrics_fallback<T: MenuItem>(items: &[T], show_icons: bool) -> (f32, f32) {
+    if !show_icons {
+        return (0.0, 0.0);
+    }
+    let mut slot_w: f32 = 0.0;
+    let mut gutter_w: f32 = 0.0;
+    for item in items
+        .iter()
+        .filter(|item| !item.divider() && item.card().is_none())
+    {
+        let (slot, gap) = if item.brand_icon().is_some() || leading(item).is_some() {
+            (row_icon(item), icon_gap(item))
+        } else if item.swatch().is_some() {
+            (SWATCH, 8.0)
+        } else if item.reserved_lead() > 0.0 {
+            (item.reserved_lead(), 8.0)
+        } else {
+            (0.0, 0.0)
+        };
+        if slot > 0.0 {
+            slot_w = slot_w.max(slot);
+            gutter_w = gutter_w.max(slot + gap);
+        }
+    }
+    (slot_w, gutter_w)
 }
 
 fn row_icon(item: &impl MenuItem) -> f32 {
@@ -411,6 +479,11 @@ fn check_lane<T: MenuItem>(engine: &mut TextEngine, item: &T) -> f32 {
 /// Public so a host can ask the same question about its own rows — the menu
 /// measures them itself at open time.
 pub fn measure_width<T: MenuItem>(engine: &mut TextEngine, items: &[T]) -> f32 {
+    measure_width_for(engine, items, true)
+}
+
+fn measure_width_for<T: MenuItem>(engine: &mut TextEngine, items: &[T], show_icons: bool) -> f32 {
+    let (_, lead_gutter) = lead_metrics(engine, items, show_icons);
     let mut widest: f32 = 0.0;
     for item in items.iter().filter(|item| !item.divider()) {
         // A card asks for room, not for its text's width: its text wraps to
@@ -438,15 +511,8 @@ pub fn measure_width<T: MenuItem>(engine: &mut TextEngine, items: &[T]) -> f32 {
                 SHORTCUT_GAP
             } + controls_width(&controls);
         }
-        if item.brand_icon().is_some() {
-            // A brand mark fills a CAPTION_ICON square.
-            w += row_icon(item) + icon_gap(item);
-        } else if let Some(glyph) = leading(item) {
-            w += engine.icon_layout(glyph, row_icon(item)).width() + icon_gap(item);
-        } else if item.swatch().is_some() {
-            w += SWATCH + 8.0;
-        } else if item.reserved_lead() > 0.0 {
-            w += item.reserved_lead() + 8.0;
+        if !(item.label().is_empty() && !controls.is_empty()) {
+            w += lead_gutter;
         }
         w += trailing_width(engine, item);
         widest = widest.max(w);
@@ -463,18 +529,29 @@ fn trailing_width<T: MenuItem>(engine: &mut TextEngine, item: &T) -> f32 {
 
 /// [`trailing_width`] without the check lane.
 fn trailing_content_width<T: MenuItem>(engine: &mut TextEngine, item: &T) -> f32 {
-    if item.has_submenu() {
-        SHORTCUT_GAP
-            + engine
-                .icon_layout(koru_draw::icons::CARET_RIGHT, theme::CAPTION_ICON)
-                .width()
-    } else if let Some(chord) = item.shortcut() {
-        SHORTCUT_GAP + engine.simple_layout(&chord, theme::role::hint()).width()
-    } else if let Some(glyph) = item.trailing_icon() {
-        SHORTCUT_GAP + engine.icon_layout(glyph, theme::CAPTION_ICON).width()
+    let hint = item.shortcut();
+    let caret = if item.has_submenu() {
+        let gap = if hint.is_some() {
+            ROW_PAD_X
+        } else {
+            SHORTCUT_GAP
+        };
+        gap + engine
+            .icon_layout(koru_draw::icons::CARET_RIGHT, theme::CAPTION_ICON)
+            .width()
     } else {
         0.0
-    }
+    };
+    caret
+        + if let Some(chord) = hint {
+            SHORTCUT_GAP + engine.simple_layout(&chord, theme::role::hint()).width()
+        } else if caret == 0.0
+            && let Some(glyph) = item.trailing_icon()
+        {
+            SHORTCUT_GAP + engine.icon_layout(glyph, theme::CAPTION_ICON).width()
+        } else {
+            0.0
+        }
 }
 
 /// A row's label, in its own face when it names one.
@@ -612,6 +689,16 @@ pub struct Menu<T: MenuItem> {
     pub control_hover: Option<(usize, usize)>,
     /// Measured from the items at open time. See [`measure_width`].
     width: f32,
+    /// Whether rows draw their leading icon/brand/swatch slot. Text-only
+    /// contextual menus set this `false` so every label aligns on one left
+    /// rail without hiding shared item metadata from other menus.
+    show_icons: bool,
+    /// Shared leading visual column width (`0.0` when text-only or no row has
+    /// a leading icon/brand/swatch/reserved slot).
+    lead_slot: f32,
+    /// Shared leading gutter width (`lead_slot + gap`) reserved ahead of every
+    /// row's label in an iconized menu so labels never staircase.
+    lead_gutter: f32,
     /// Fixed when the menu opened — see the module docs.
     items: Vec<T>,
     /// One per item, in step with `items`. See [`RowMetrics`].
@@ -631,9 +718,33 @@ impl<T: MenuItem> Menu<T> {
         items: Vec<T>,
         align: Anchor,
     ) -> Self {
+        Self::build(engine, anchor, items, align, true)
+    }
+
+    /// A text-only menu: leading icons, brand marks, swatches and reserved
+    /// lead slots are omitted from both measurement and painting so every row
+    /// starts on one clean vertical rail. Right-hand shortcuts, submenu carets
+    /// and toggle checks remain intact.
+    pub fn text_only(
+        engine: &mut TextEngine,
+        anchor: (f32, f32),
+        items: Vec<T>,
+        align: Anchor,
+    ) -> Self {
+        Self::build(engine, anchor, items, align, false)
+    }
+
+    fn build(
+        engine: &mut TextEngine,
+        anchor: (f32, f32),
+        items: Vec<T>,
+        align: Anchor,
+        show_icons: bool,
+    ) -> Self {
         // Measured now, for the reason the items are fixed now: the panel
         // must not resize under the pointer because something else changed.
-        let width = measure_width(engine, &items);
+        let (lead_slot, lead_gutter) = lead_metrics(engine, &items, show_icons);
+        let width = measure_width_for(engine, &items, show_icons);
         let rows = measure_rows(engine, &items, width);
         Self {
             anchor,
@@ -641,6 +752,9 @@ impl<T: MenuItem> Menu<T> {
             hover: None,
             control_hover: None,
             width,
+            show_icons,
+            lead_slot,
+            lead_gutter,
             items,
             rows,
         }
@@ -655,7 +769,29 @@ impl<T: MenuItem> Menu<T> {
         items: Vec<T>,
         viewport: (f32, f32),
     ) -> Self {
-        let width = measure_width(engine, &items);
+        Self::build_submenu(engine, parent, items, viewport, true)
+    }
+
+    /// A text-only flyout beside its parent row — see [`Self::text_only`] and
+    /// [`Self::as_submenu`].
+    pub fn as_submenu_text_only(
+        engine: &mut TextEngine,
+        parent: Rect,
+        items: Vec<T>,
+        viewport: (f32, f32),
+    ) -> Self {
+        Self::build_submenu(engine, parent, items, viewport, false)
+    }
+
+    fn build_submenu(
+        engine: &mut TextEngine,
+        parent: Rect,
+        items: Vec<T>,
+        viewport: (f32, f32),
+        show_icons: bool,
+    ) -> Self {
+        let (lead_slot, lead_gutter) = lead_metrics(engine, &items, show_icons);
+        let width = measure_width_for(engine, &items, show_icons);
         let rows = measure_rows(engine, &items, width);
         let right_x = parent.x + parent.w;
         let fits_right = right_x + width <= viewport.0 - EDGE_MARGIN;
@@ -670,6 +806,9 @@ impl<T: MenuItem> Menu<T> {
             hover: None,
             control_hover: None,
             width,
+            show_icons,
+            lead_slot,
+            lead_gutter,
             items,
             rows,
         }
@@ -684,6 +823,7 @@ impl<T: MenuItem> Menu<T> {
     /// rather than `cfg(test)` because the hosts' test suites live in their
     /// own crates, where this crate's `cfg(test)` never fires.
     pub fn at_width(anchor: (f32, f32), items: Vec<T>, align: Anchor, width: f32) -> Self {
+        let (lead_slot, lead_gutter) = lead_metrics_fallback(&items, true);
         let rows = fallback_rows(&items);
         Self {
             anchor,
@@ -691,9 +831,24 @@ impl<T: MenuItem> Menu<T> {
             hover: None,
             control_hover: None,
             width,
+            show_icons: true,
+            lead_slot,
+            lead_gutter,
             items,
             rows,
         }
+    }
+
+    /// Whether this menu draws leading icons (false for [`Self::text_only`]
+    /// and [`Self::as_submenu_text_only`]).
+    pub fn shows_icons(&self) -> bool {
+        self.show_icons
+    }
+
+    /// The shared leading gutter width reserved ahead of every row's label
+    /// (`0.0` when text-only or when no row carries a leading visual).
+    pub fn lead_gutter(&self) -> f32 {
+        self.lead_gutter
     }
 
     /// Where this menu was anchored. For tests — the point of an anchor is
@@ -821,6 +976,9 @@ impl<T: MenuItem> Menu<T> {
     /// for the host to paint into after [`Menu::draw`]. `None` for a row
     /// that reserves none or leads with something of the menu's own.
     pub fn lead_rect(&self, viewport: (f32, f32), item: usize) -> Option<Rect> {
+        if !self.show_icons {
+            return None;
+        }
         let row = self.items.get(item)?;
         let side = row.reserved_lead();
         if side <= 0.0
@@ -831,7 +989,10 @@ impl<T: MenuItem> Menu<T> {
             return None;
         }
         let r = self.item_rect(viewport, item);
-        let x = r.x + row_pad(row) + row.indent() as f32 * INDENT;
+        let x = r.x
+            + row_pad(row)
+            + row.indent() as f32 * INDENT
+            + (self.lead_slot - side).max(0.0) * 0.5;
         Some(Rect::new(x, r.y + (r.h - side) * 0.5, side, side))
     }
 
@@ -1383,7 +1544,7 @@ impl<T: MenuItem> Menu<T> {
     ) {
         let p = self.panel(viewport);
         let pal = theme::p();
-        let inspection = inspection::menu(root, p, self.align, &association);
+        let inspection = inspection::menu(root, p, self.align, self.show_icons, &association);
 
         // Shadow, body, border — the recipe every floating surface shares, and
         // it lives in `scene` rather than here because two panels open at once
@@ -1407,6 +1568,7 @@ impl<T: MenuItem> Menu<T> {
                 i,
                 enabled.get(i).copied().unwrap_or(false),
                 self.hover == Some(i),
+                self.show_icons,
                 &association,
             );
             if item.divider() {
@@ -1441,12 +1603,8 @@ impl<T: MenuItem> Menu<T> {
                 continue;
             }
             if self.hover == Some(i) && on {
-                let inset = if item.padded_action() { PAD } else { 4.0 };
-                let radius = if item.padded_action() {
-                    ActionRow::RADIUS.px(theme::Profile::Desktop, r.w, r.h)
-                } else {
-                    5.0
-                };
+                let inset = PAD;
+                let radius = ActionRow::RADIUS.px(theme::Profile::Desktop, r.w, r.h);
                 scene::fill(
                     scene,
                     root,
@@ -1460,88 +1618,89 @@ impl<T: MenuItem> Menu<T> {
                 (true, true) => pal.close_hover,
                 (true, false) => pal.text,
             };
-            // A row with a leading slot — its own icon — draws it first, then
-            // the label indented past it. A nested row indents its whole
-            // leading edge one [`INDENT`] per level.
-            let mut text_x = p.x + row_pad(item) + item.indent() as f32 * INDENT;
-            if leading(item).is_none()
-                && let Some(token) = item.swatch()
-            {
-                // The rail's swatch, at the row's scale and the same accent
-                // token: the square in the sidebar and the square in the
-                // picker are one list.
-                let fill = token
-                    .and_then(theme::accent_tone)
-                    .map(|tone| tone.swatch)
-                    .unwrap_or(pal.text_dim);
-                let _swatch = inspection::swatch(
-                    root,
-                    Rect::new(text_x, r.y + (r.h - SWATCH) * 0.5, SWATCH, SWATCH),
-                    token,
-                );
-                scene::fill(
-                    scene,
-                    root,
-                    fill,
-                    &scene::rrect(
-                        text_x,
-                        r.y + (r.h - SWATCH) * 0.5,
-                        SWATCH,
-                        SWATCH,
-                        SWATCH * 0.25,
-                    ),
-                );
-                text_x += SWATCH + 8.0;
-            } else if leading(item).is_none()
-                && item.brand_icon().is_none()
-                && item.reserved_lead() > 0.0
-            {
-                // The host paints this square (`Menu::lead_rect`).
-                text_x += item.reserved_lead() + 8.0;
-            }
-            if let Some(brand) = item.brand_icon() {
-                let side = row_icon(item);
-                let _brand = inspection::brand(
-                    root,
-                    Rect::new(text_x, r.y + (r.h - side) * 0.5, side, side),
-                    brand,
-                );
-                scene::draw_brand_icon(
-                    scene,
-                    root,
-                    Rect::new(text_x, r.y + (r.h - side) * 0.5, side, side),
-                    colour,
-                    brand,
-                );
-                text_x += side + icon_gap(item);
-            } else if let Some(glyph) = leading(item) {
-                let icon = if item.filled_icon() {
-                    engine.icon_layout_filled(glyph, row_icon(item))
-                } else {
-                    engine.icon_layout(glyph, row_icon(item))
-                };
-                let icon_ink = item.icon_accent().and_then(theme::accent_tone).map_or(
-                    if item.padded_action() {
-                        pal.text_dim
+            let pad = row_pad(item);
+            // Every row in an iconized menu aligns its label past the shared
+            // `lead_gutter` so mixed rows never staircase. Text-only menus
+            // omit all leading visuals (`lead_gutter == 0.0`) and align labels
+            // directly on `p.x + pad`.
+            let lead_x = p.x + pad + item.indent() as f32 * INDENT;
+            let text_x = if self.show_icons && self.lead_gutter > 0.0 {
+                if leading(item).is_none()
+                    && item.brand_icon().is_none()
+                    && let Some(token) = item.swatch()
+                {
+                    // The rail's swatch, at the row's scale and the same accent
+                    // token: the square in the sidebar and the square in the
+                    // picker are one list.
+                    let fill = token
+                        .and_then(theme::accent_tone)
+                        .map(|tone| tone.swatch)
+                        .unwrap_or(pal.text_dim);
+                    let sx = lead_x + (self.lead_slot - SWATCH).max(0.0) * 0.5;
+                    let _swatch = inspection::swatch(
+                        root,
+                        Rect::new(sx, r.y + (r.h - SWATCH) * 0.5, SWATCH, SWATCH),
+                        token,
+                    );
+                    scene::fill(
+                        scene,
+                        root,
+                        fill,
+                        &scene::rrect(
+                            sx,
+                            r.y + (r.h - SWATCH) * 0.5,
+                            SWATCH,
+                            SWATCH,
+                            SWATCH * 0.25,
+                        ),
+                    );
+                } else if let Some(brand) = item.brand_icon() {
+                    let side = row_icon(item);
+                    let bx = lead_x + (self.lead_slot - side).max(0.0) * 0.5;
+                    let _brand = inspection::brand(
+                        root,
+                        Rect::new(bx, r.y + (r.h - side) * 0.5, side, side),
+                        brand,
+                    );
+                    scene::draw_brand_icon(
+                        scene,
+                        root,
+                        Rect::new(bx, r.y + (r.h - side) * 0.5, side, side),
+                        colour,
+                        brand,
+                    );
+                } else if let Some(glyph) = leading(item) {
+                    let icon = if item.filled_icon() {
+                        engine.icon_layout_filled(glyph, row_icon(item))
                     } else {
-                        colour
-                    },
-                    |tone| tone.swatch,
-                );
-                scene::draw_layout(
-                    scene,
-                    root,
-                    &icon,
-                    text_x,
-                    scene::centre_y_in(&icon, r),
-                    Some(icon_ink),
-                );
-                text_x += icon.width() + icon_gap(item);
-            }
+                        engine.icon_layout(glyph, row_icon(item))
+                    };
+                    let icon_ink = item.icon_accent().and_then(theme::accent_tone).map_or(
+                        if on && item.destructive() {
+                            pal.close_hover
+                        } else {
+                            pal.text_dim
+                        },
+                        |tone| tone.swatch,
+                    );
+                    let ix = lead_x + (self.lead_slot - icon.width()).max(0.0) * 0.5;
+                    scene::draw_layout(
+                        scene,
+                        root,
+                        &icon,
+                        ix,
+                        scene::centre_y_in(&icon, r),
+                        Some(icon_ink),
+                    );
+                }
+                lead_x + self.lead_gutter
+            } else {
+                lead_x
+            };
             // **A label past the menu's ceiling ends in an ellipsis inside
             // its row** — a chat named after its first message, a document's
             // long title — rather than running out of the panel.
-            let mut room = p.x + p.w - row_pad(item) - trailing_width(engine, item) - text_x;
+            let mut room = p.x + p.w - pad - trailing_width(engine, item) - text_x;
             let control_width = self
                 .segmented(viewport, i)
                 .map_or_else(|| controls_width(&item.controls()), |s| s.bounds.w);
@@ -1605,23 +1764,22 @@ impl<T: MenuItem> Menu<T> {
                     scene,
                     root,
                     &check,
-                    p.x + p.w - check.width() - ROW_PAD_X,
+                    p.x + p.w - check.width() - pad,
                     scene::centre_y_in(&check, r),
                     Some(colour),
                 );
             }
             let end = p.x + p.w
-                - row_pad(item)
+                - pad
                 - check_w
                 - if control_width > 0.0 {
                     control_width + 8.0
                 } else {
                     0.0
                 };
-            // A row that opens a submenu wears a `›` where a chord would be:
-            // the chord column is where "there is more to this row" already
-            // lives, and a second column for one row would be a column.
-            if item.has_submenu() {
+            // A submenu can show the current choice beside its caret.
+            let has_submenu = item.has_submenu();
+            let end = if has_submenu {
                 let caret = engine.icon_layout(koru_draw::icons::CARET_RIGHT, theme::CAPTION_ICON);
                 scene::draw_layout(
                     scene,
@@ -1631,7 +1789,11 @@ impl<T: MenuItem> Menu<T> {
                     scene::centre_y_in(&caret, r),
                     Some(colour),
                 );
-            } else if let Some(chord) = item.shortcut() {
+                end - caret.width() - ROW_PAD_X
+            } else {
+                end
+            };
+            if let Some(chord) = item.shortcut() {
                 let hint = match item.font_stack() {
                     Some(stack) => engine.simple_layout_in(&chord, theme::role::hint(), stack),
                     None => engine.simple_layout(&chord, theme::role::hint()),
@@ -1648,7 +1810,7 @@ impl<T: MenuItem> Menu<T> {
                     "theme::role::hint()",
                     pal.text_dim,
                 );
-            } else if let Some(glyph) = item.trailing_icon() {
+            } else if !has_submenu && let Some(glyph) = item.trailing_icon() {
                 // Where a chord would be, and as quiet as one: the row leaves
                 // the app, and the glyph says so without shouting.
                 let icon = engine.icon_layout(glyph, theme::CAPTION_ICON);
@@ -1667,7 +1829,7 @@ impl<T: MenuItem> Menu<T> {
                     root,
                     pal.accent,
                     &scene::circle(
-                        p.x + p.w - ROW_PAD_X - UNREAD_DOT * 0.5,
+                        p.x + p.w - pad - UNREAD_DOT * 0.5,
                         r.y + r.h * 0.5,
                         UNREAD_DOT * 0.5,
                     ),

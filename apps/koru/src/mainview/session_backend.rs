@@ -247,7 +247,7 @@ impl MainView {
     }
 
     /// Launch a built-in shell or agent profile inside an explicit working
-    /// directory (used by Koru Code worktree context menus).
+    /// directory (used by Koru Projects worktree context menus).
     pub(super) fn open_session_tab_for_profile_in(
         &mut self,
         index: usize,
@@ -429,6 +429,7 @@ impl MainView {
         };
         let tab = Tab::session(view, &label);
         let id = tab.id;
+        self.record_jump();
         match split {
             Some(side) => self.split_with(tab, side),
             None => {
@@ -515,6 +516,13 @@ impl MainView {
     }
 
     fn open_session_tab(&mut self, session: SessionId, watching: bool) -> bool {
+        // Standing still is not a jump (matching `open_ai_chat_tab_at`).
+        if matches!(
+            &self.tabs().active_tab().view,
+            TabView::Session(view) if view.session == Some(session)
+        ) {
+            return true;
+        }
         let showing = self.session_tab_for(session).and_then(|tab_id| {
             self.panes.iter_groups().find_map(|(path, group)| {
                 group
@@ -525,12 +533,17 @@ impl MainView {
             })
         });
         if let Some((path, index)) = showing {
-            // Focus, never duplicate: one window holds one controller, and a
-            // second tab on the same session would be two claims on it.
+            // Record the jump *before* changing pane focus so cross-pane
+            // jumps remember the tab we came from, and focus never duplicates
+            // a session tab.
+            self.record_jump();
             self.panes.set_focus(path);
-            self.select(index);
+            let _ = self.select(index);
+            self.ensure_tab_visible(index);
+            let _ = self.settle_session_tabs();
             return true;
         }
+        self.record_jump();
         // Owned before the mutable builder borrow: the label and the stable
         // profile key both come from the catalog summary when it is known, so
         // a navigator-opened tab carries the key its later capture needs.
@@ -904,7 +917,7 @@ impl MainView {
     /// gives it up, and a non-session active tab means the window holds none.
     /// Edge-triggered on the active tab's identity, so a failed attach is
     /// presented once rather than retried every pass.
-    fn settle_session_tabs(&mut self) -> bool {
+    pub(super) fn settle_session_tabs(&mut self) -> bool {
         // The active flag on every session surface — R2's inactive-tab rule.
         // Each group's own active tab is the flag's answer for the surfaces
         // in that group.
@@ -1341,6 +1354,7 @@ impl MainView {
                 // The Agents navigator projects this same catalog — one push,
                 // on the same wake, so the tree and the tabs cannot disagree
                 // about which sessions exist.
+                let sessions_changed = self.explore.agent_sessions() != sessions.as_slice();
                 let mut changed = self.explore.set_agent_sessions(sessions.clone());
                 let mut gone = Vec::new();
                 for (_, group) in self.panes.iter_groups_mut() {
@@ -1395,6 +1409,11 @@ impl MainView {
                                     view.surface.managed_state = summary.managed;
                                     changed = true;
                                 }
+                                let next_state =
+                                    crate::code::worktree_view::session_state_of(summary);
+                                if view.set_session_state(next_state) {
+                                    changed = true;
+                                }
                             }
                             // The row says the process exited or failed, or the
                             // row is gone entirely: a **confirmed** end, and a
@@ -1408,6 +1427,9 @@ impl MainView {
                 }
                 let closed = self.close_gone_session_tabs(&gone);
                 self.on_code_sessions_updated(&sessions);
+                if sessions_changed || closed {
+                    changed |= self.sync_code_surfaces();
+                }
                 changed | closed
             }
             // The project registry, for the Code navigator's groups. Names
@@ -1890,7 +1912,9 @@ impl MainView {
                     }
                     gone.push(tab_id);
                 }
-                changed | self.close_gone_session_tabs(&gone)
+                let closed = self.close_gone_session_tabs(&gone);
+                let synced = self.sync_code_surfaces();
+                changed | closed | synced
             }
             BackendEvent::Backpressure => {
                 if let Some(view) = self.active_session_view() {
@@ -2017,6 +2041,7 @@ impl MainView {
             view.session = Some(session_id);
         }
         view.resume_fallback = None;
+        let cleared_done = view.clear_done_state();
         if raw {
             // The surface arms its own sized-snapshot wait and answers the
             // grid the first acceptable snapshot must arrive at; the backend
@@ -2031,7 +2056,7 @@ impl MainView {
                     .resumed_external_sessions
                     .insert(session_id, (profile, external_id));
             }
-            return false;
+            return cleared_done;
         }
         view.surface.clear_raw_switch();
         view.surface.session = Some(session_id);

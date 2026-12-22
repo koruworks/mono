@@ -318,13 +318,18 @@ pub const VARS: &[EnvVar] = &[
         "koru.exe (internal session recording)",
     ),
     switch_var(
+        name::KORU_BOTS_DEBUG,
+        "Logs desktop Bots listeners, workspace ids, revisions, read timings, page counts and discarded answers. No names or conversation content.",
+        "koru.exe",
+    ),
+    switch_var(
         name::KORU_SEARCH_DEBUG,
         "Search routing and result-open diagnostics, to stderr and a capped per-process file in %TEMP%.",
         "koru.exe",
     ),
     switch_var(
         name::KORU_CODE_DEBUG,
-        "Log routine Koru Code Git invocations in the session host as argument shapes and durations, without paths, branch names, or task text.",
+        "Log routine Koru Projects Git invocations in the session host as argument shapes and durations, without paths, branch names, or task text.",
         "koru-agent --worker sessions",
     ),
     switch_var(
@@ -610,7 +615,7 @@ pub const VARS: &[EnvVar] = &[
     ),
     switch_var(
         name::KORU_ENABLE_CODE,
-        "Shows Koru Code (the Projects rail view, its projects, Git worktrees, worktree sessions, worktree headers and its files pane), which also needs KORU_ENABLE_AGENTS on. On by default on nightly and local internal/dev builds, off on stable and beta; a release can bake it on or off for koru-release, and a set value overrides the baked one at run time.",
+        "Shows Koru Projects (the Projects rail view, its projects, Git worktrees, worktree sessions, worktree headers and its files pane), which also needs KORU_ENABLE_AGENTS on. On by default in every channel; a release can bake it on or off for koru-release, and a set value overrides the baked one at run time.",
         "koru.exe (product surfaces)",
     ),
     switch_var(
@@ -637,6 +642,11 @@ pub const VARS: &[EnvVar] = &[
         name::KORU_ENABLE_SOCIALS,
         "Shows Socials: the Socials view on the rail, New social post and the Socials tab, and starts the Agent's Socials publisher (off, nothing publishes; scheduled posts wait). Off by default; a release bakes it on by setting it for koru-release, and a set value overrides the baked one at run time.",
         "koru.exe (product surfaces), koru-agent.exe (the Socials publisher)",
+    ),
+    switch_var(
+        name::KORU_ENABLE_MINI_APPS,
+        "Enables mini-apps: offering mini-app tools in chat, opening or refining native mini-app tabs, reopening saved mini-app artifacts, rail pins, and exposing mini-app tools in the AI and MCP servers. Off by default; a release bakes it on by setting it for koru-release, and a set value overrides the baked one at run time.",
+        "koru.exe (product surfaces), koru-ai-server, koru-mcp-server",
     ),
     // -------------------------------------------- behaviour / test switches
     switch_var(
@@ -1052,9 +1062,11 @@ pub mod name {
     pub const KORU_ENABLE_REMINDERS: &str = "KORU_ENABLE_REMINDERS";
     pub const KORU_ENABLE_CANVAS: &str = "KORU_ENABLE_CANVAS";
     pub const KORU_ENABLE_SOCIALS: &str = "KORU_ENABLE_SOCIALS";
+    pub const KORU_ENABLE_MINI_APPS: &str = "KORU_ENABLE_MINI_APPS";
     pub const KORU_INPUT_DEBUG: &str = "KORU_INPUT_DEBUG";
     pub const KORU_RECORDING_DEBUG: &str = "KORU_RECORDING_DEBUG";
     pub const KORU_WORKER_OWNS_GROUP: &str = "KORU_WORKER_OWNS_GROUP";
+    pub const KORU_BOTS_DEBUG: &str = "KORU_BOTS_DEBUG";
     pub const KORU_SEARCH_DEBUG: &str = "KORU_SEARCH_DEBUG";
     pub const KORU_CODE_DEBUG: &str = "KORU_CODE_DEBUG";
     pub const KORU_READ_DEBUG: &str = "KORU_READ_DEBUG";

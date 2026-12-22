@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod directed;
 mod instructions;
 
 #[derive(Clone, Copy)]
@@ -42,6 +43,11 @@ struct Plan {
 }
 #[derive(Default)]
 struct Records {
+    folders: Vec<std::path::PathBuf>,
+    page: Option<(Uuid, String)>,
+    files: std::collections::BTreeMap<std::path::PathBuf, String>,
+    observed: Vec<Option<String>>,
+    private_history: std::collections::BTreeMap<String, String>,
     skills: Vec<Vec<String>>,
     attachment_counts: Vec<usize>,
     plans: VecDeque<Plan>,
@@ -63,6 +69,7 @@ impl ProviderWake for Wake {
 impl ManagedProviderFactory for Factory {
     fn create(&self, request: ManagedProviderRequest) -> Result<ManagedProvider, ProviderFailure> {
         let mut records = self.0.lock().unwrap();
+        records.folders.push(request.working_directory.clone());
         records.credentials.push(
             request
                 .delegation
@@ -78,6 +85,7 @@ impl ManagedProviderFactory for Factory {
                 records: self.0.clone(),
                 plan,
                 hashes: vec![],
+                folder: request.working_directory,
                 history: Uuid::new_v4().to_string(),
                 events: VecDeque::new(),
                 last_tool_bytes: None,
@@ -89,6 +97,7 @@ impl ManagedProviderFactory for Factory {
     }
 }
 struct Agent {
+    folder: std::path::PathBuf,
     records: Arc<Mutex<Records>>,
     plan: Plan,
     hashes: Vec<[u8; 32]>,
@@ -178,6 +187,24 @@ impl AgentControl for Agent {
                 .entry(self.history.clone())
                 .or_default()
                 .push(*blake3::hash(input.text.as_bytes()).as_bytes());
+            if let Some((workspace, page)) = records.page.clone() {
+                let observed = records
+                    .files
+                    .get(&self.folder)
+                    .or_else(|| records.private_history.get(&self.history))
+                    .cloned();
+                records.observed.push(observed);
+                // A fake tool result is kept only by the agent. It is
+                // deliberately never put in its public answer.
+                if input
+                    .text
+                    .contains("This task may work in the current profile")
+                {
+                    assert!(!workspace.is_nil());
+                    records.files.insert(self.folder.clone(), page.clone());
+                    records.private_history.insert(self.history.clone(), page);
+                }
+            }
             records.inputs.push(input.text);
         }
         self.events.push_back(AgentEvent::TurnStarted {
@@ -360,6 +387,8 @@ impl AgentControl for Agent {
 }
 
 struct TestPort {
+    profile: Mutex<Option<crate::membership::ProfileWorkspaces>>,
+    task: Mutex<Option<crate::reach::Task>>,
     instructions: Mutex<koru_delegate_preamble::Resolved>,
     assigned: Mutex<Option<koru_delegate_preamble::Resolved>>,
     db: Mutex<Database>,
@@ -414,14 +443,49 @@ impl Port for TestPort {
             files,
         })
     }
-    fn context(&self, _: Uuid) -> Result<Context, Error> {
+    fn limited_directory(&self, workspace: Uuid) -> Result<std::path::PathBuf, Error> {
+        Ok(crate::folders::limited_path(
+            &directed::root(),
+            self.bot,
+            workspace,
+        ))
+    }
+    fn context(&self, thread: Uuid) -> Result<Context, Error> {
         let text = self
             .context
             .lock()
             .unwrap()
             .clone()
             .ok_or(Error::NotAllowed)?;
+        if let Some(proof) = self.profile.lock().unwrap().as_ref() {
+            let mut db = self.db.lock().unwrap();
+            let sources = db.launch_sources(
+                crate::authority::Worker {
+                    bot: self.bot,
+                    incarnation: self.worker,
+                },
+                thread,
+                9,
+                Some(proof),
+            )?;
+            *self.task.lock().unwrap() = match sources.launch {
+                Some(crate::reach::Launch::Start { task, .. }) => task,
+                _ => None,
+            };
+            return Ok(Context {
+                launch: sources.launch,
+                limit: None,
+                role: Some(Page { id: self.bot, text }),
+                knowledge: vec![],
+                memory: sources.memory.map(|id| Page {
+                    id,
+                    text: "private-home-memory".into(),
+                }),
+            });
+        }
         Ok(Context {
+            launch: None,
+            limit: None,
             role: Some(Page { id: self.bot, text }),
             knowledge: vec![],
             memory: None,
@@ -461,7 +525,9 @@ impl Port for TestPort {
             Some(&session),
             "claim must use the engine-issued incarnation"
         );
-        let delivery = self.db.lock().unwrap().claim_messages(
+        let proof = self.profile.lock().unwrap().clone();
+        let expected = *self.task.lock().unwrap();
+        let delivery = self.db.lock().unwrap().claim_with_provenance(
             self.bot,
             thread,
             self.worker,
@@ -469,6 +535,11 @@ impl Port for TestPort {
             resume,
             budget,
             10,
+            None,
+            crate::reach::Access {
+                proof: proof.as_ref(),
+                expected,
+            },
         )?;
         if let Some(delivery) = &delivery {
             self.offers.lock().unwrap().push(delivery.clone());
@@ -591,6 +662,8 @@ impl Fixture {
         db.connection.execute("INSERT INTO participants(thread,participant,kind) VALUES (?1,'person','person'),(?1,?2,'bot')",rusqlite::params![thread.to_string(),bot.to_string()]).unwrap();
         let f = Self {
             port: Arc::new(TestPort {
+                profile: Mutex::new(None),
+                task: Mutex::new(None),
                 instructions: Mutex::new(koru_delegate_preamble::session::bundled()),
                 assigned: Mutex::new(None),
                 db: Mutex::new(db),

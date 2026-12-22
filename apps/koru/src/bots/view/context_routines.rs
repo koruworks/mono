@@ -1086,7 +1086,7 @@ impl BotView {
                 let Some(seed) = self.routines.timing_seed() else {
                     return false;
                 };
-                self.routine_timing_request = Some(seed);
+                self.routine_timing_request = Some(Box::new(seed));
                 true
             }
             Action::Review(occurrence) => {
@@ -1153,7 +1153,7 @@ impl BotView {
     /// The Routine whose timing dialog was asked for, taken once: the window
     /// opens it.
     pub(crate) fn take_routine_timing_request(&mut self) -> Option<control::TimingSeed> {
-        self.routine_timing_request.take()
+        self.routine_timing_request.take().map(|seed| *seed)
     }
     /// **Save in the timing dialog**: one command, or the sentence for why
     /// nothing was sent.

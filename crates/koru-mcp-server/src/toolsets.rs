@@ -236,16 +236,16 @@ impl Toolsets {
 
     /// The toolsets that are on, in [`Toolset::ALL`]'s order.
     pub fn enabled(self) -> impl Iterator<Item = Toolset> {
-        Toolset::ALL
-            .into_iter()
-            .filter(move |set| self.contains(*set))
+        Toolset::ALL.into_iter().filter(move |set| {
+            self.contains(*set) && (*set != Toolset::MiniApps || koru_features::mini_apps())
+        })
     }
 
     /// The toolsets that are off.
     pub fn disabled(self) -> impl Iterator<Item = Toolset> {
-        Toolset::ALL
-            .into_iter()
-            .filter(move |set| !self.contains(*set))
+        Toolset::ALL.into_iter().filter(move |set| {
+            !self.contains(*set) && (*set != Toolset::MiniApps || koru_features::mini_apps())
+        })
     }
 
     /// Why `tool` is not served, when its toolset is off: a tool result with
@@ -256,7 +256,16 @@ impl Toolsets {
     /// tool this bridge serves and for a name that is no tool at all, which the
     /// router answers as it always has.
     pub fn refusal(self, tool: &str) -> Option<CallToolResult> {
-        let set = Toolset::of(tool).filter(|set| !self.contains(*set))?;
+        let set = Toolset::of(tool)?;
+        if set == Toolset::MiniApps && !koru_features::mini_apps() {
+            return Some(CallToolResult::structured_error(json!({
+                "code": "mini_app_unavailable",
+                "message": "Mini-apps are disabled in this build.",
+            })));
+        }
+        if self.contains(set) {
+            return None;
+        }
         let mut wanted: Vec<&str> = self
             .enabled()
             .filter(|on| *on != Toolset::Core)
@@ -283,10 +292,10 @@ impl Toolsets {
     /// What the server instructions and the contract's table of contents add
     /// when some toolsets are off; nothing when every one is on.
     pub fn note(self) -> Option<String> {
-        if self.is_all() {
+        let off: Vec<&str> = self.disabled().map(Toolset::name).collect();
+        if off.is_empty() {
             return None;
         }
-        let off: Vec<&str> = self.disabled().map(Toolset::name).collect();
         Some(format!(
             "This bridge serves the toolsets {self}; {} {} off, so their tools are not listed \
              and a section about them describes tools this bridge does not serve.",
@@ -357,6 +366,10 @@ pub(crate) const VIEW_TOOLS_BUDGET: usize = 1_650;
 /// headroom).
 #[cfg(test)]
 pub(crate) const BOT_DEFAULT_BUDGET: usize = 32_000;
+
+/// Full page operations and the ten additional wide-task tools.
+#[cfg(test)]
+pub(crate) const BOT_GLOBAL_BUDGET: usize = 38_000;
 
 /// The whole reply with every toolset on: every toolset's budget, the view
 /// tools' and the envelope.

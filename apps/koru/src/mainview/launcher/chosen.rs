@@ -327,7 +327,7 @@ impl MainView {
     /// another like it.
     fn reopen_terminal(&mut self, key: &str, folder: Option<String>) -> bool {
         let running = self
-            .running_sessions()
+            .running_sessions(None)
             .find(|session| {
                 crate::terminal_prefs::agent_key(&session.profile) == key
                     && (folder.is_none() || folder == session.working_directory)

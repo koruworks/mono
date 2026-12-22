@@ -194,6 +194,7 @@ impl MainView {
                 TabView::Library(_) => "library",
                 TabView::Tasks(_) => "tasks",
                 TabView::Settings(_) => "settings",
+                TabView::BotQueue(_) => "bot_queue",
                 TabView::BotMetrics(_) => "bot_metrics",
                 TabView::Feedback(_) => "feedback",
                 TabView::CodeHome(_) => "code-home",
@@ -298,6 +299,9 @@ impl MainView {
         if blockers.is_blocking() {
             return blockers.editable();
         }
+        if self.page_has_focus() {
+            return EditableTarget::None;
+        }
         if self.profile_wait_visible() {
             return EditableTarget::None;
         }
@@ -307,9 +311,6 @@ impl MainView {
         // The AI composer, which sits below every chord and above the tab — the
         // same place `MainView::key` routes it.
         if self.ai_visible() && self.ai_focused {
-            if self.assignment_slot.blocks_composer() {
-                return EditableTarget::None;
-            }
             return EditableTarget::Field(FieldId::Ai);
         }
         match &self.tabs().active_tab().view {
@@ -330,6 +331,7 @@ impl MainView {
             | TabView::Library(_)
             | TabView::Reminders(_)
             | TabView::Diff(_)
+            | TabView::BotQueue(_)
             | TabView::BotMetrics(_)
             | TabView::Feedback(_)
             | TabView::CodeHome(_)
@@ -373,6 +375,7 @@ pub(crate) struct LiveDictation {
     /// its surface owns its keys — so it has no [`EditableTarget`] of its
     /// own, and the dictation is addressed here instead.
     pub(crate) chat_tab: bool,
+    pub(crate) page: Option<uuid::Uuid>,
 }
 
 impl MainView {
@@ -397,11 +400,14 @@ impl MainView {
             let target = self.editable_target();
             // A chat tab's composer, where nothing else takes the words.
             let chat_tab = target == EditableTarget::None && self.chat_tab_takes_dictation();
-            if !chat_tab && !Self::accepts_dictation(target) {
+            let page = self.page_dictation_target();
+            if page.is_none() && !chat_tab && !Self::accepts_dictation(target) {
                 return false;
             }
             let tab = self.tabs().active();
-            let opened = if chat_tab {
+            let opened = if let Some(id) = page {
+                self.dictate_page(id, action)
+            } else if chat_tab {
                 self.dictate_chat_tab(tab, action)
             } else {
                 self.deliver_to(ws, target, tab, action)
@@ -412,6 +418,7 @@ impl MainView {
                     target,
                     tab,
                     chat_tab,
+                    page,
                 });
             }
             return opened;
@@ -422,9 +429,12 @@ impl MainView {
         if action.generation() != live.generation {
             return false;
         }
-        let (target, tab, chat_tab) = (live.target, live.tab, live.chat_tab);
+        let (target, tab, chat_tab, page) = (live.target, live.tab, live.chat_tab, live.page);
         if action.closes() {
             self.dictation = None;
+        }
+        if let Some(id) = page {
+            return self.dictate_page(id, action);
         }
         if chat_tab {
             return self.dictate_chat_tab(tab, action);

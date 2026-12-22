@@ -228,6 +228,7 @@ fn a_test_build_shows_everything_and_an_override_is_per_thread() {
                 && !cloud_sync()
                 && !canvas()
                 && !socials()
+                && !mini_apps()
         );
         // Nested overrides restore the outer one.
         testing::with(
@@ -245,26 +246,37 @@ fn a_test_build_shows_everything_and_an_override_is_per_thread() {
 }
 
 #[test]
-fn code_is_enabled_on_nightly_and_internal_and_hidden_on_stable_and_beta() {
-    for on in [
-        None,
-        Some("nightly"),
-        Some("NIGHTLY"),
-        Some(" nightly "),
-        Some("internal"),
-        Some("dev"),
-    ] {
-        assert!(channel_enables_code(on), "{on:?} enables Code");
+fn mini_apps_are_off_by_default_and_overridable_in_both_directions() {
+    if option_env!("KORU_ENABLE_MINI_APPS").is_none() {
+        assert!(
+            !Features::BAKED.mini_apps,
+            "mini-apps are hidden when unset"
+        );
     }
-    for off in [
-        Some("stable"),
-        Some("STABLE"),
-        Some(" stable "),
-        Some("beta"),
-        Some(""),
-        Some("unknown"),
-    ] {
-        assert!(!channel_enables_code(off), "{off:?} hides Code");
+    let enabled = Features::resolve(Features::ALL_OFF, |name| {
+        (name == env::KORU_ENABLE_MINI_APPS).then(|| "1".to_owned())
+    });
+    assert!(enabled.mini_apps);
+    let disabled = Features::resolve(Features::ALL_ON, |name| {
+        (name == env::KORU_ENABLE_MINI_APPS).then(|| "0".to_owned())
+    });
+    assert!(!disabled.mini_apps);
+    testing::with(disabled, || assert!(!mini_apps()));
+}
+
+#[test]
+fn projects_ship_in_every_channel_and_one_switch_turns_them_off() {
+    // No channel decides any more: the default for an unset switch is on,
+    // exactly as for agents, Tasks and Koru AI, and a set value still wins.
+    assert!(switch_value_or(None, true), "unset: Projects ship");
+    for off in ["0", "false", "no", "off", ""] {
+        assert!(
+            !switch_value_or(Some(off), true),
+            "KORU_ENABLE_CODE={off:?} hides Projects"
+        );
+    }
+    if option_env!("KORU_ENABLE_CODE").is_none() {
+        assert!(ENABLE_CODE, "Projects ship when the switch is unset");
     }
     // Needs agents on as well.
     let code_alone = Features {
@@ -279,7 +291,7 @@ fn code_is_enabled_on_nightly_and_internal_and_hidden_on_stable_and_beta() {
     testing::with(agents_alone, || {
         assert!(
             agents() && !code(),
-            "agents alone keeps Code hidden (stable)"
+            "agents alone keeps Projects hidden (KORU_ENABLE_CODE=0)"
         )
     });
     let both = Features {
@@ -290,24 +302,24 @@ fn code_is_enabled_on_nightly_and_internal_and_hidden_on_stable_and_beta() {
     testing::with(both, || assert!(code()));
 
     // Runtime override works in both directions.
-    let stable_baked = Features {
+    let baked_off = Features {
         agents: true,
         code: false,
         ..Features::ALL_OFF
     };
     assert!(
-        Features::resolve(stable_baked, |n| {
+        Features::resolve(baked_off, |n| {
             (n == env::KORU_ENABLE_CODE).then(|| "1".to_owned())
         })
         .code
     );
-    let nightly_baked = Features {
+    let baked_on = Features {
         agents: true,
         code: true,
         ..Features::ALL_OFF
     };
     assert!(
-        !Features::resolve(nightly_baked, |n| {
+        !Features::resolve(baked_on, |n| {
             (n == env::KORU_ENABLE_CODE).then(|| "0".to_owned())
         })
         .code
@@ -318,6 +330,6 @@ fn code_is_enabled_on_nightly_and_internal_and_hidden_on_stable_and_beta() {
 fn the_summary_names_every_flag() {
     assert_eq!(
         Features::ALL_OFF.to_string(),
-        "cloud_sync=off agents=off agent_views=off code=off tasks=off ai=off reminders=off canvas=off socials=off"
+        "cloud_sync=off agents=off agent_views=off code=off tasks=off ai=off reminders=off canvas=off socials=off mini_apps=off"
     );
 }

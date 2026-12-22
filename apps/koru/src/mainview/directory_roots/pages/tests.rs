@@ -582,8 +582,8 @@ fn a_disk_folder_is_offered_to_at_remembered_once_mentioned_and_opened_from_its_
     assert_eq!(
         picker
             .extras
-            .choices
             .iter()
+            .flat_map(|section| section.choices.iter())
             .filter(|choice| choice.folder.is_some())
             .map(|choice| choice.id.clone())
             .collect::<Vec<_>>(),

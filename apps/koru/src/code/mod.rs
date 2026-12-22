@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Feature-owned window state and UI for **Koru Code** (TECHNICAL.final §5).
+//! Feature-owned window state and UI for **Koru Projects** (TECHNICAL.final §5).
 //!
 //! Coordinates:
 //! - worktree listings and on-demand status per project, fed by `koru-session-backend`;
@@ -133,6 +133,12 @@ pub struct ManualSendFinished {
     pub result: Result<(), String>,
 }
 
+/// How soon after a creation is asked for the host is first asked how far
+/// it has got: long enough that a creation over in a blink asks nothing.
+const CREATE_POLL_FIRST: std::time::Duration = std::time::Duration::from_millis(250);
+/// The pause between one progress answer and the next question.
+const CREATE_POLL_EVERY: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// How long cached discovered worktree sessions stay fresh before triggering a
 /// background refresh on the next click.
 pub const WORKTREE_SESSIONS_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
@@ -152,7 +158,7 @@ pub struct SessionDiscoveryFinished {
     pub stats: SessionDiscoveryStats,
 }
 
-/// Window-owned state for Koru Code, held by `MainView`.
+/// Window-owned state for Koru Projects, held by `MainView`.
 pub struct CodeState {
     pub worktrees: HashMap<ProjectId, WorktreeListOutcome>,
     pub statuses: HashMap<String, WorktreeStatus>,
@@ -187,12 +193,22 @@ pub struct CodeState {
     /// Standalone request ids mapped to what triggered them.
     pub pending_create_req: Option<u64>,
     pub pending_create_launch: Option<PendingWorktreeLaunch>,
+    /// The creation in flight, to ask the host how far it has got.
+    create_target: Option<(ProjectId, String)>,
+    /// The progress question that has not been answered yet.
+    create_poll_req: Option<u64>,
+    /// When the next progress question is due.
+    create_poll_at: Option<Instant>,
     pub pending_check_req: Option<u64>,
     pub pending_remove_req: Option<u64>,
     pub pending_rename_worktree: Option<String>,
     /// A project whose folder was just opened: its page is shown as soon as
     /// Git has said what the folder holds.
     pub opening_project: Option<ProjectId>,
+    /// That project was asked for by a link in a page, not by opening its
+    /// folder: its page is shown, and nothing is started on it
+    /// (ADR-000-objectlinks).
+    pub opening_from_link: bool,
     start_agent_rx: Option<mpsc::Receiver<StartAgentFinished>>,
     manual_send_rx: Option<mpsc::Receiver<ManualSendFinished>>,
     session_discovery_rx: Option<mpsc::Receiver<SessionDiscoveryFinished>>,
@@ -215,10 +231,14 @@ impl Default for CodeState {
             row_errors: HashMap::new(),
             remove_dialog: None,
             opening_project: None,
+            opening_from_link: false,
             worktree_sessions_cache: HashMap::new(),
             resumed_external_sessions: HashMap::new(),
             pending_create_req: None,
             pending_create_launch: None,
+            create_target: None,
+            create_poll_req: None,
+            create_poll_at: None,
             pending_check_req: None,
             pending_remove_req: None,
             pending_rename_worktree: None,
@@ -312,6 +332,10 @@ impl CodeState {
     ) {
         let req_id = self.refresh.alloc_standalone_id();
         self.pending_create_req = Some(req_id);
+        self.create_target = Some((project, name.clone()));
+        // A question still out from a creation just retried is left to be
+        // answered: it is asked by name, so its answer is about this one.
+        self.create_poll_at = Some(Instant::now() + CREATE_POLL_FIRST);
         sender.code_request(
             req_id,
             CodeRequest::CreateWorktree {
@@ -322,6 +346,40 @@ impl CodeState {
                 start,
             },
         );
+    }
+
+    /// Whether a creation has been asked for and not answered.
+    pub fn create_in_flight(&self) -> bool {
+        self.pending_create_req.is_some()
+    }
+
+    /// When the host is next due to be asked how far the creation has got.
+    /// `None` when none is running or a question is already out.
+    pub fn create_poll_deadline(&self) -> Option<Instant> {
+        if self.pending_create_req.is_none() || self.create_poll_req.is_some() {
+            return None;
+        }
+        self.create_poll_at
+    }
+
+    /// Ask the host how far the creation has got, when it is time to.
+    ///
+    /// **One question at a time**, the next one only after the last was
+    /// answered: an answer counts the files in the new folder, and a host
+    /// slow to count must never have a queue of counts behind it.
+    pub fn poll_create_progress(&mut self, sender: &InteractionSender, now: Instant) {
+        let Some(due) = self.create_poll_deadline() else {
+            return;
+        };
+        let Some((project, name)) = self.create_target.clone() else {
+            return;
+        };
+        if now < due {
+            return;
+        }
+        let req_id = self.refresh.alloc_standalone_id();
+        self.create_poll_req = Some(req_id);
+        sender.code_request(req_id, CodeRequest::CreateProgress { project, name });
     }
 
     /// Dispatch a read-only `CheckRemoval` request and open the Remove dialog in loading state.
@@ -579,7 +637,7 @@ impl CodeState {
     }
 
     /// Find the session header data for a chat tab, if that chat belongs to any
-    /// worktree's recorded chat (C1, §5) or a Koru Code project folder.
+    /// worktree's recorded chat (C1, §5) or a Koru Projects project folder.
     pub fn header_for_chat(
         &self,
         chat_id: &str,
@@ -691,9 +749,26 @@ impl CodeState {
         sender: Option<&InteractionSender>,
         known_projects: &[ProjectId],
     ) -> CodeEventAction {
+        // A progress answer for the creation in flight. One that arrives
+        // after the creation's own answer has nothing left to describe.
+        if self.create_poll_req == Some(request_id) {
+            self.create_poll_req = None;
+            self.create_poll_at = Some(Instant::now() + CREATE_POLL_EVERY);
+            return match result {
+                Ok(CodeResponse::CreateProgress { progress, .. })
+                    if self.pending_create_req.is_some() =>
+                {
+                    CodeEventAction::CreateProgress { progress }
+                }
+                _ => CodeEventAction::None,
+            };
+        }
+
         // Check standalone mutation requests first.
         if self.pending_create_req == Some(request_id) {
             self.pending_create_req = None;
+            self.create_target = None;
+            self.create_poll_at = None;
             let launch = self.pending_create_launch.take();
             match result {
                 Ok(CodeResponse::WorktreeCreated { project, created }) => {
@@ -857,6 +932,10 @@ pub enum CodeEventAction {
     },
     CreateFailed {
         message: String,
+    },
+    /// How far the creation in flight has got, for the page that shows it.
+    CreateProgress {
+        progress: Option<koru_session_protocol::WorktreeCreateProgress>,
     },
 }
 

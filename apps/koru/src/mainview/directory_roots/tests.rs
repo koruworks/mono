@@ -49,6 +49,9 @@ fn root_menu_is_keyboard_accessible_and_emits_only_typed_removal() {
         panic!("an external folder's menu");
     };
     assert_eq!((target, revision), (item.clone(), 7));
+    // Drawn as a Koru folder's right-click menu is: words on one left edge,
+    // no leading marks.
+    assert!(!menu.shows_icons());
     // *Show in Explorer* first, with no line for the path: the path is its
     // tooltip (the user's 2026-12-03 note). Removal is last, below a
     // hairline, under the line that says the files stay.

@@ -962,7 +962,9 @@ fn draw_entity_panel(
                 Some(theme::p().text),
             );
         }
-        if threads.shown.is_empty() {
+        // Under the rows — which is under *Link to {Bot}* when nothing else
+        // is listed — the line that says where the conversations stand.
+        if threads.status_row() {
             let text = threads.error.as_deref().unwrap_or_else(|| {
                 koru_i18n::t(
                     koru_i18n::current(),
@@ -973,7 +975,16 @@ fn draw_entity_panel(
                     },
                 )
             });
-            draw_entity_status(scene, root, engine, px, rows_y, pw, text);
+            let under = threads.shown.len().saturating_sub(picker.first) as f32;
+            draw_entity_status(
+                scene,
+                root,
+                engine,
+                px,
+                rows_y + under * theme::ROW_H,
+                pw,
+                text,
+            );
         }
         if let Some(thumb) = scrollbar {
             draw_entity_scrollbar(scene, root, px, py, thumb);
@@ -1057,8 +1068,20 @@ fn draw_entity_panel(
     // as one list. With no section this is the document list alone.
     let lead = picker.lead();
     let extras = picker.extra_shown.clone();
-    let extra_label = picker.extras.label.clone();
-    let extra_icon = picker.extras.icon.unwrap_or(icons::DOCUMENT);
+    // Each row wears its own section's kind word and glyph.
+    let sections: Vec<(String, char)> = (0..lead)
+        .map(|row| {
+            picker
+                .section_of(row)
+                .map(|section| {
+                    (
+                        section.label.clone(),
+                        section.icon.unwrap_or(icons::DOCUMENT),
+                    )
+                })
+                .unwrap_or_else(|| (String::new(), icons::DOCUMENT))
+        })
+        .collect();
     let listed = lead + hits.len();
     for i in 0..listed.saturating_sub(first).min(doc_capacity) {
         let index = first + i;
@@ -1073,6 +1096,11 @@ fn draw_entity_panel(
                 |_| {},
             );
             draw_row_bg(scene, root, px, ry, pw, on);
+            let (extra_label, extra_icon) = sections
+                .get(index)
+                .map_or(("", icons::DOCUMENT), |(label, icon)| {
+                    (label.as_str(), *icon)
+                });
             // A folder of the host's wears the folder mark in its own color
             // and says where it is kept; any other row is its section's.
             let (icon, icon_color, label) = match &choice.folder {
@@ -1081,7 +1109,7 @@ fn draw_entity_panel(
                     folder.tint.color().unwrap_or(theme::p().row_hint),
                     folder.label.as_str(),
                 ),
-                None => (extra_icon, theme::p().row_hint, extra_label.as_str()),
+                None => (extra_icon, theme::p().row_hint, extra_label),
             };
             let glyph = engine.icon_layout(icon, 15.0);
             draw_layout(scene, root, &glyph, px + 10.0, ry + 7.0, Some(icon_color));

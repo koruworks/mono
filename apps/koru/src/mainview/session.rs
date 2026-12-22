@@ -140,6 +140,7 @@ impl MainView {
                     TabView::Settings(s) => View::restore(s, workspace, settings),
                     // Home keeps no per-document prefs; it is fed each frame.
                     TabView::Home(_) | TabView::NewTab(_) => {}
+                    TabView::BotQueue(f) => View::restore(f.as_mut(), workspace, settings),
                     TabView::BotMetrics(f) => View::restore(f.as_mut(), workspace, settings),
                     TabView::Notepad(_) => {}
                     TabView::Feedback(f) => View::restore(f, workspace, settings),
@@ -262,6 +263,7 @@ impl MainView {
                     | TabView::RoutineNote(_)
                     | TabView::Ocr(_) => {}
                     TabView::Canvas(c) => View::capture(c, settings),
+                    TabView::BotQueue(f) => View::capture(f.as_ref(), settings),
                     TabView::BotMetrics(f) => View::capture(f.as_ref(), settings),
                     TabView::Feedback(f) => View::capture(f, settings),
                     TabView::CodeHome(_) | TabView::CodeWorktree(_) | TabView::CodeFile(_) => {}
@@ -758,6 +760,7 @@ impl MainView {
             // As a main tab they come back as Welcome (`saved_main_tabs`);
             // pinned, they are not written.
             TabView::Settings(_)
+            | TabView::BotQueue(_)
             | TabView::BotMetrics(_)
             | TabView::Feedback(_)
             | TabView::CodeHome(_)
@@ -870,6 +873,7 @@ impl MainView {
                     matches!(
                         t.view,
                         TabView::Settings(_)
+                            | TabView::BotQueue(_)
                             | TabView::BotMetrics(_)
                             | TabView::Feedback(_)
                             | TabView::CodeHome(_)

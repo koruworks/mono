@@ -204,7 +204,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 serde.workspace = true
 serde_json.workspace = true
 # Read-only discovery of local external CLI agent sessions (Codex / Antigravity)
-# for Koru Code's worktree session picker.
+# for Koru Projects's worktree session picker.
 rusqlite.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -230,6 +230,9 @@ windows = { version = "0.62.2", features = [
 # because finding `rc.exe` is sixty lines nobody should own twice.
 [build-dependencies]
 koru-winres = { path = "../../crates/koru-winres" }
+image = { version = "0.25", default-features = false, features = ["ico"] }
+kurbo.workspace = true
+serde_json.workspace = true
 
 [features]
 # The element layer's fixture theme in the running app, for the preview

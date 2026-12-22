@@ -42,6 +42,9 @@ pub(crate) struct MessageLayout {
     /// Pictures, files, and folders sent with a message, drawn as one-line
     /// pills under its text with widths measured during layout.
     pub attachments: Vec<Tile>,
+    /// OS display scale (`>= 1.0`) used to size image previews without
+    /// upscaling past 1:1 physical pixels on HiDPI displays.
+    pub display_scale: f32,
 }
 
 impl MessageLayout {
@@ -57,6 +60,7 @@ impl MessageLayout {
             &self.attachments,
             self.wrap_width,
             !self.is_external_sender(),
+            self.display_scale,
         )
         .1
     }
@@ -119,6 +123,7 @@ impl MessageLayout {
 pub(crate) struct BlockLayout {
     pub id: MessageBlockId,
     pub markdown: String,
+    pub working_folder: Option<String>,
     pub wrap_width: f32,
     pub text: String,
     pub layout: Layout<Brush>,
@@ -220,6 +225,7 @@ pub(crate) struct MessageInput {
     pub role: ChatRole,
     pub state: MessageState,
     pub markdown: String,
+    pub working_folder: Option<String>,
     pub display: String,
     pub links: Vec<koru_markdown::LinkSpan>,
     pub wrap_width: f32,
@@ -251,16 +257,22 @@ pub(crate) fn reconcile(
     engine: &mut TextEngine,
     old: Vec<MessageLayout>,
     inputs: Vec<MessageInput>,
-    render: impl FnMut(&mut TextEngine, MessageBlockId, &str, f32) -> BlockLayout,
+    mut render: impl FnMut(&mut TextEngine, MessageBlockId, &str, f32) -> BlockLayout,
 ) -> (Vec<MessageLayout>, RebuildStats) {
-    reconcile_with_faces(engine, old, inputs, render, &HashMap::new())
+    reconcile_with_faces(
+        engine,
+        old,
+        inputs,
+        |engine, id, markdown, _, width| render(engine, id, markdown, width),
+        &HashMap::new(),
+    )
 }
 
 pub(crate) fn reconcile_with_faces(
     engine: &mut TextEngine,
     old: Vec<MessageLayout>,
     inputs: Vec<MessageInput>,
-    mut render: impl FnMut(&mut TextEngine, MessageBlockId, &str, f32) -> BlockLayout,
+    mut render: impl FnMut(&mut TextEngine, MessageBlockId, &str, Option<&str>, f32) -> BlockLayout,
     faces: &HashMap<uuid::Uuid, u8>,
 ) -> (Vec<MessageLayout>, RebuildStats) {
     let mut old = old
@@ -294,13 +306,21 @@ pub(crate) fn reconcile_with_faces(
         let mut blocks = Vec::with_capacity(input.blocks.len());
         for (id, markdown) in &input.blocks {
             if let Some(block) = prior_blocks.remove(id).filter(|block| {
-                block.markdown == *markdown && (block.wrap_width - input.wrap_width).abs() <= 0.5
+                block.markdown == *markdown
+                    && block.working_folder == input.working_folder
+                    && (block.wrap_width - input.wrap_width).abs() <= 0.5
             }) {
                 stats.blocks_reused += 1;
                 blocks.push(block);
             } else {
                 stats.blocks_laid_out += 1;
-                blocks.push(render(engine, *id, markdown, input.wrap_width));
+                blocks.push(render(
+                    engine,
+                    *id,
+                    markdown,
+                    input.working_folder.as_deref(),
+                    input.wrap_width,
+                ));
             }
         }
         stats.messages_laid_out += 1;
@@ -344,6 +364,7 @@ pub(crate) fn reconcile_with_faces(
             sources,
             blocks,
             attachments: input.attachments,
+            display_scale: 1.0,
         });
     }
     (output, stats)
@@ -404,6 +425,9 @@ pub(crate) fn display_layout_with_faces(
                     .accent as usize]
                         .ink
                 }
+                Ok(koru_link::KoruLink::Skill { .. } | koru_link::KoruLink::Command { .. }) => {
+                    theme::p().document.fg
+                }
                 _ => theme::p().accent,
             }),
             strikethrough: false,
@@ -445,6 +469,7 @@ fn reusable(message: &MessageLayout, input: &MessageInput) -> bool {
             .all(|(old, (id, markdown))| {
                 old.id == *id
                     && old.markdown == *markdown
+                    && old.working_folder == input.working_folder
                     && (old.wrap_width - input.wrap_width).abs() <= 0.5
             })
 }

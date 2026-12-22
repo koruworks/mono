@@ -21,7 +21,7 @@ use koru_editor::SplitSide;
 use koru_i18n::{Key as Word, t};
 use koru_search_ui::{Command, Create, Disposition, NewDefaults, NewItem};
 use koru_session_profiles::built_in_profiles;
-use koru_session_protocol::{ProcessState, ProfileKind, SessionSummary};
+use koru_session_protocol::{ProfileKind, SessionSummary};
 use koru_workspace_host::tasks::TaskCommand;
 use koru_workspace_host::{PaneRequest, SearchTargetDisposition, View};
 
@@ -46,6 +46,9 @@ const ARRIVE_WITHIN: Duration = Duration::from_secs(30);
 pub(super) struct Launched {
     /// Asks for another window, each with what it opens on.
     windows: Vec<Option<Seat>>,
+    pub(super) chats: Option<super::chats_window::Open>,
+    pub(super) floating: bool,
+    pub(super) float_request: Option<(WorkspaceId, koru_workspace_host::FloatCommand)>,
     /// Choices this window cannot act on yet, in the order they came.
     waiting: Vec<Waiting>,
     /// What was pasted and is on its way to the Store.
@@ -206,7 +209,7 @@ impl MainView {
 
     fn launcher_feed(&self, workspace: Option<WorkspaceId>) -> Feed {
         let mut places: Vec<_> = self
-            .running_sessions()
+            .running_sessions(None)
             .map(|session| {
                 let glyph = match session_kind(session) {
                     ProfileKind::Agent => koru_draw::icons::CODE,
@@ -296,15 +299,20 @@ impl MainView {
             .collect()
     }
 
-    /// The shells and agents running for this window to go to. A chat's own
-    /// process is its chat.
-    fn running_sessions(&self) -> impl Iterator<Item = &SessionSummary> {
-        self.explore.agent_sessions().iter().filter(|session| {
-            session.origin.chat().is_none()
-                && matches!(
-                    session.process,
-                    ProcessState::Starting | ProcessState::Running
-                )
+    /// The shells and agents running for this window to go to: the
+    /// terminals the Projects navigator would list
+    /// ([`terminal_to_go_to`](crate::code::projection::terminal_to_go_to)),
+    /// an agent's only while Agents is on. A chat's own process is its chat.
+    ///
+    /// `run_claimed` leaves out the sessions those Runs own. The launcher
+    /// passes `None` and lists them, as it always has; the `@` picker passes
+    /// the window's Runs, as the navigator does.
+    pub(super) fn running_sessions<'a>(
+        &'a self,
+        run_claimed: Option<&'a std::collections::HashSet<koru_session_protocol::SessionId>>,
+    ) -> impl Iterator<Item = &'a SessionSummary> {
+        self.explore.agent_sessions().iter().filter(move |session| {
+            crate::code::projection::terminal_to_go_to(session, run_claimed)
                 && (session_kind(session) != ProfileKind::Agent || koru_features::agents())
         })
     }

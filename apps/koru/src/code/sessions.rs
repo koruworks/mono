@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Discovery and caching of resumable sessions and conversations inside a
-//! Koru Code worktree.
+//! Koru Projects worktree.
 //!
 //! Combines:
 //! - live Koru terminal sessions running in that worktree,
@@ -9,6 +9,11 @@
 //! - external CLI sessions on disk in that worktree (Claude Code, Codex,
 //!   Antigravity, and OpenCode), cached by file `(mtime, len)` and per worktree
 //!   with structured timing logs under `koru::code_sessions`.
+
+// A test build never reads the developer's home directory (see
+// `discover_worktree_sessions`), so the readers below have no caller there.
+// The ordinary build still reports any of them that goes unused.
+#![cfg_attr(test, allow(dead_code))]
 
 use std::collections::HashMap;
 use std::fs::File;

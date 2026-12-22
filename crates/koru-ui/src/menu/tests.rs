@@ -237,6 +237,29 @@ fn step_skips_disabled_rows() {
 /// not — nothing moves when the state flips under an open menu — and leads
 /// with nothing, so its label lines up with every other row's.
 #[test]
+fn submenu_value_and_caret_both_contribute_to_width() {
+    struct Filter(bool);
+    impl MenuItem for Filter {
+        fn label(&self) -> Cow<'_, str> {
+            "Status".into()
+        }
+        fn has_submenu(&self) -> bool {
+            true
+        }
+        fn shortcut(&self) -> Option<String> {
+            self.0.then(|| "Only unread".to_owned())
+        }
+    }
+    let mut engine = TextEngine::new();
+    let caret = trailing_width(&mut engine, &Filter(false));
+    let both = trailing_width(&mut engine, &Filter(true));
+    let value = engine
+        .simple_layout("Only unread", theme::role::hint())
+        .width();
+    assert!(caret > 0. && both >= caret + value);
+}
+
+#[test]
 fn a_toggle_row_reserves_its_check_lane_at_the_end_either_way() {
     let mut engine = TextEngine::new();
     let set = Row::Toggle("Keyboard hints", true);
@@ -492,4 +515,132 @@ fn a_strip_spreads_its_buttons_across_the_row() {
     m.step(&enabled, 1);
     m.step(&enabled, 1);
     assert_eq!(m.hover, Some(2), "straight past the strip");
+}
+
+#[test]
+fn text_only_menu_omits_leading_icons_and_reserved_lead_slots() {
+    #[derive(Clone)]
+    struct IconRow {
+        label: &'static str,
+        icon: Option<char>,
+        reserved: f32,
+        checked: Option<bool>,
+    }
+
+    impl MenuItem for IconRow {
+        fn label(&self) -> Cow<'_, str> {
+            self.label.into()
+        }
+        fn icon(&self) -> Option<char> {
+            self.icon
+        }
+        fn reserved_lead(&self) -> f32 {
+            self.reserved
+        }
+        fn checked(&self) -> Option<bool> {
+            self.checked
+        }
+    }
+
+    let rows = vec![
+        IconRow {
+            label: "Move to new window with a long label",
+            icon: Some(koru_draw::icons::POP_OUT),
+            reserved: 0.0,
+            checked: Some(true),
+        },
+        IconRow {
+            label: "Plain row",
+            icon: None,
+            reserved: 18.0,
+            checked: None,
+        },
+    ];
+    let mut engine = TextEngine::new();
+    let with_icons = Menu::aligned(&mut engine, (40.0, 40.0), rows.clone(), Anchor::Cursor);
+    let text_only = Menu::text_only(&mut engine, (40.0, 40.0), rows.clone(), Anchor::Cursor);
+    assert!(with_icons.shows_icons());
+    assert!(!text_only.shows_icons());
+    assert!(
+        text_only.panel(VIEWPORT).w < with_icons.panel(VIEWPORT).w,
+        "text-only menu omits leading icon width ({} vs {})",
+        text_only.panel(VIEWPORT).w,
+        with_icons.panel(VIEWPORT).w,
+    );
+    assert!(with_icons.lead_rect(VIEWPORT, 1).is_some());
+    assert!(text_only.lead_rect(VIEWPORT, 1).is_none());
+
+    let sub = Menu::as_submenu_text_only(
+        &mut engine,
+        text_only.item_rect(VIEWPORT, 0),
+        rows.clone(),
+        VIEWPORT,
+    );
+    assert!(!sub.shows_icons());
+    assert_eq!(text_only.lead_gutter(), 0.0);
+    assert!(with_icons.lead_gutter() > 0.0);
+}
+
+#[test]
+fn iconized_menu_aligns_iconless_rows_on_a_shared_gutter() {
+    #[derive(Clone)]
+    struct MixedRow(&'static str, Option<char>);
+    impl MenuItem for MixedRow {
+        fn label(&self) -> Cow<'_, str> {
+            self.0.into()
+        }
+        fn icon(&self) -> Option<char> {
+            self.1
+        }
+    }
+    let mut engine = TextEngine::new();
+    let mixed = Menu::new(
+        &mut engine,
+        (40.0, 40.0),
+        vec![
+            MixedRow("Attach file", Some(koru_draw::icons::PAPERCLIP)),
+            MixedRow("Plain follow-up row with a longer label", None),
+        ],
+    );
+    let plain_only = Menu::new(
+        &mut engine,
+        (40.0, 40.0),
+        vec![
+            MixedRow("Attach file", None),
+            MixedRow("Plain follow-up row with a longer label", None),
+        ],
+    );
+    assert!(mixed.lead_gutter() > 0.0);
+    assert_eq!(plain_only.lead_gutter(), 0.0);
+    assert!(
+        mixed.panel(VIEWPORT).w > plain_only.panel(VIEWPORT).w,
+        "shared icon gutter widens the menu for the longest iconless row too ({} vs {})",
+        mixed.panel(VIEWPORT).w,
+        plain_only.panel(VIEWPORT).w,
+    );
+    // Verify both rows draw their labels at the exact same x coordinate via inspection.
+    let frame = koru_draw::inspect::Frame::begin(
+        1,
+        Affine::IDENTITY,
+        scene::rect(0.0, 0.0, VIEWPORT.0, VIEWPORT.1),
+    );
+    mixed.draw(
+        &mut Scene::new(),
+        Affine::IDENTITY,
+        &mut engine,
+        VIEWPORT,
+        &[true, true],
+    );
+    let snapshot = frame.finish();
+    let xs: Vec<f64> = snapshot
+        .records
+        .iter()
+        .filter(|r| r.name == "Menu label")
+        .map(|r| r.rect().x0)
+        .collect();
+    assert_eq!(xs.len(), 2);
+    assert!(
+        (xs[0] - xs[1]).abs() < 0.01,
+        "labels in an iconized menu must share one left rail: {xs:?}"
+    );
 }

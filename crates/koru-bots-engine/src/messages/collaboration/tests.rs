@@ -98,6 +98,7 @@ impl Fixture {
     }
     fn identity(&self, d: &Delivery, bot: Uuid, thread: Uuid) -> Resolution {
         Resolution {
+            task: None,
             scope: self.person.owner.clone(),
             bot,
             thread,
@@ -485,6 +486,7 @@ fn delete_forever_keeps_a_shared_conversation_until_its_last_bot_goes() {
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: f.person.owner.clone(),
             sender: f.person.sender.clone(),
             command: person::Command::Read {

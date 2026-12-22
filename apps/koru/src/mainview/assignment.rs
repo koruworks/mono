@@ -4,8 +4,8 @@
 //! Listing, draft attachment work and activation are separate operations.
 //! Only a matching Accepted response authorizes writing the origin pill.
 
+pub(super) mod chat;
 pub(super) mod menu;
-pub(super) mod pane;
 mod panel;
 mod work;
 
@@ -126,7 +126,7 @@ impl Assignments {
 }
 
 impl MainView {
-    fn assignment_home(&self) -> Option<WorkspaceId> {
+    pub(super) fn assignment_home(&self) -> Option<WorkspaceId> {
         self.tabs()
             .active_tab()
             .home_workspace()
@@ -243,31 +243,37 @@ impl MainView {
         true
     }
 
-    /// Feed the `@` picker what only the window knows: the workspace's Bots,
-    /// and the folders kept on disk. One feed, because the picker holds one
-    /// host section.
+    /// **Feed the `@` picker everything the window can link to**: the *New
+    /// chat* row, this workspace's Bots, the window's chats, its projects and
+    /// terminals (ADR-000-objectlinks), and the folders kept on disk, in that
+    /// order. Each section is fed only while its product is on, so a picker
+    /// with Bots off and Koru AI on still offers chats, and the other way
+    /// round; a folder on disk is offered wherever one is attached.
     pub(super) fn sync_assignment_picker(&mut self) -> bool {
         // First, so a mention made on the keystroke that closed the picker
         // is kept whatever follows.
         let kept = self.keep_folder_mentions();
-        let open = self.active_editing_leaf_ref().is_some_and(|leaf| {
-            !leaf.view().read_only
-                && matches!(&leaf.view().overlay, Overlay::Entity(picker) if !picker.move_mode && !picker.link_mode)
-        });
-        if !open {
+        if !self.object_picker_open() {
             self.assignments.picker_open = false;
             self.assignments.threads = None;
             return kept;
         }
-        let bots = self.sync_bot_mentions();
-        let mut section = bots.unwrap_or_default();
-        section
-            .choices
-            .extend(self.directory_files.mention_choices.iter().cloned());
+        let (new_chat, chats) = self.chat_picker_sections();
+        let bots = self.assignment_picker_section();
+        let (projects, terminals) = self.place_picker_sections();
+        let folders = self.folder_picker_section();
+        let sections: Vec<ExtraSection> = new_chat
+            .into_iter()
+            .chain(bots)
+            .chain(chats)
+            .chain(projects)
+            .chain(terminals)
+            .chain(folders)
+            .collect();
         let Some(leaf) = self.active_editing_leaf() else {
             return kept;
         };
-        let changed = leaf.set_entity_extras(section) | kept;
+        let changed = leaf.set_entity_extras(sections) | kept;
         if !koru_features::bots() {
             return changed;
         }
@@ -288,10 +294,10 @@ impl MainView {
         changed
     }
 
-    /// The Bots of the workspace the document in front belongs to, as the
-    /// `@` picker's section. `None` where Bots are not part of this build,
-    /// or the document has no home to ask.
-    fn sync_bot_mentions(&mut self) -> Option<ExtraSection> {
+    /// This workspace's Bots as a picker section, loading the roster once
+    /// per opening. `None` with Bots off, or before the window knows which
+    /// workspace the page belongs to.
+    fn assignment_picker_section(&mut self) -> Option<ExtraSection> {
         if !koru_features::bots() {
             return None;
         }
@@ -333,6 +339,7 @@ impl MainView {
                     folder: None,
                 })
                 .collect(),
+            ..Default::default()
         })
     }
 
@@ -340,6 +347,7 @@ impl MainView {
         if !koru_features::bots()
             || self.profile_wait_visible()
             || self.bots_empty_visible()
+            || self.page_has_focus()
             || (self.ai_visible() && self.ai_focused)
             || ((self.sidebar.is_open() || self.explore_preview) && self.explore.has_focus())
             || self.assignments.open()
@@ -548,6 +556,13 @@ impl MainView {
                     result
                 });
                 if let Ok(Some(thread)) = result {
+                    // Remember zero even if the first reply lands after shutdown.
+                    // Replaying an assignment never lowers an existing mark.
+                    super::chat_status::reply_unread(
+                        koru_ai_core::ChatId::from_uuid(thread),
+                        0,
+                        true,
+                    );
                     let open_room = modal.draft.bots.len() > 1;
                     self.pending_assignment_pills.push(AssignmentPill {
                         remove: None,
@@ -563,7 +578,7 @@ impl MainView {
                     });
                     self.assignments.modal = None;
                     if open_room {
-                        self.open_assignment_pane(koru_ai_core::ChatId::from_uuid(thread));
+                        self.open_assignment_chat(koru_ai_core::ChatId::from_uuid(thread));
                     }
                 } else {
                     modal.error = result.err();

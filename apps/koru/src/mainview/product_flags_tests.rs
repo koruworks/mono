@@ -284,17 +284,19 @@ fn assignments_ship_with_bots_while_reruns_require_agent_views() {
     );
 }
 
-/// **Koru Code is hidden on stable (`code: false`) while agents, Chats and
-/// Bots stay on**: the Code rail icon disappears, restoring `"code"` or
-/// `"agents"` falls back to Documents, every Code tab/worktree door refuses,
-/// and Code-only menu actions are hidden while agent/chat/bot actions remain.
+/// **`KORU_ENABLE_CODE=0` hides Koru Projects (`code: false`) while agents,
+/// Chats and Bots stay on**: the Projects rail icon disappears, restoring
+/// `"code"` or `"agents"` falls back to Documents, every project tab/worktree
+/// door refuses, and Projects-only menu actions are hidden while
+/// agent/chat/bot actions remain. No channel ships this way any more; the
+/// switch is what is left of it.
 #[test]
-fn code_is_hidden_on_stable_while_agents_chats_and_bots_stay() {
-    let stable = Features {
+fn projects_switched_off_hide_while_agents_chats_and_bots_stay() {
+    let projects_off = Features {
         code: false,
         ..Features::ALL_ON
     };
-    testing::with(stable, || {
+    testing::with(projects_off, || {
         assert!(!NavigatorMode::Code.shown_in_product());
         assert!(NavigatorMode::Chats.shown_in_product());
         assert!(NavigatorMode::Bots.shown_in_product());
@@ -308,7 +310,7 @@ fn code_is_hidden_on_stable_while_agents_chats_and_bots_stay() {
             assert_eq!(
                 restored.explore.navigator_mode(),
                 NavigatorMode::Library,
-                "saved {saved_mode:?} must fall back to Documents when Code is hidden"
+                "saved {saved_mode:?} must fall back to the Library when Projects is off"
             );
         }
 
@@ -339,7 +341,46 @@ fn code_is_hidden_on_stable_while_agents_chats_and_bots_stay() {
             assert!(!hidden.shown_in_product(), "{hidden:?} must be hidden");
         }
         for kept in [MenuAction::NewAgent, MenuAction::DeleteAiChat] {
-            assert!(kept.shown_in_product(), "{kept:?} stays on stable");
+            assert!(kept.shown_in_product(), "{kept:?} stays with Projects off");
         }
+    });
+}
+
+/// **Mini-apps with `ENABLE_MINI_APPS` off**: even with Koru AI on, no chat
+/// pane or chat tab offers mini-apps, rail pins and the pin overflow menu stay
+/// hidden, and mini-app pin/artifact doors refuse without disturbing chat.
+#[test]
+fn mini_apps_stay_hidden_and_disabled_when_flag_is_off() {
+    let without_mini_apps = Features {
+        mini_apps: false,
+        ..Features::ALL_ON
+    };
+    testing::with(without_mini_apps, || {
+        let (mut v, _workspace) = on_document();
+        assert!(v.toggle_ai());
+        assert!(v.open_ai_chat_tab());
+        assert!(!v.open_pending_mini_apps());
+
+        let pin = koru_settings::pins::Pin {
+            id: koru_settings::pins::PinId(42),
+            family: "fam".into(),
+            version: uuid::Uuid::new_v4().to_string(),
+            title: "Pinned mini app".into(),
+        };
+        v.explore.replace_mini_app_pins(vec![pin.clone()]);
+        v.explore.pins_menu_needed = true;
+        let rail = v.explore.rail_model_at(800.0);
+        assert!(
+            rail.pins.is_empty(),
+            "pinned mini-apps and pin overflow stay hidden from the rail"
+        );
+        assert!(!v.open_mini_app_pin(pin.id));
+        assert!(!v.open_mini_app_pins(Some(pin.id)));
+        assert!(v.mini_app_pins.menu.is_none());
+
+        assert!(v.maintain_mini_app_pins());
+        assert!(v.explore.mini_app_pins.is_empty());
+        assert!(!v.explore.pins_menu_needed);
+        assert!(!v.maintain_mini_app_pins());
     });
 }

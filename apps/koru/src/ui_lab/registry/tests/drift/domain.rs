@@ -17,6 +17,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-ai-ui/src/agents.rs"),
     ),
     (
+        "crates/koru-ai-ui/src/allowance_banner.rs",
+        include_str!("../../../../../../../crates/koru-ai-ui/src/allowance_banner.rs"),
+    ),
+    (
         "crates/koru-ai-ui/src/approval_modes.rs",
         include_str!("../../../../../../../crates/koru-ai-ui/src/approval_modes.rs"),
     ),
@@ -35,6 +39,18 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-ai-ui/src/attachments.rs",
         include_str!("../../../../../../../crates/koru-ai-ui/src/attachments.rs"),
+    ),
+    (
+        "crates/koru-ai-ui/src/managed_review.rs",
+        include_str!("../../../../../../../crates/koru-ai-ui/src/managed_review.rs"),
+    ),
+    (
+        "crates/koru-ai-ui/src/managed_review/waiting.rs",
+        include_str!("../../../../../../../crates/koru-ai-ui/src/managed_review/waiting.rs"),
+    ),
+    (
+        "crates/koru-ai-ui/src/chat_find.rs",
+        include_str!("../../../../../../../crates/koru-ai-ui/src/chat_find.rs"),
     ),
     (
         "crates/koru-ai-ui/src/chat_status.rs",
@@ -87,6 +103,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-ai-ui/src/footer.rs",
         include_str!("../../../../../../../crates/koru-ai-ui/src/footer.rs"),
+    ),
+    (
+        "crates/koru-ai-ui/src/importance.rs",
+        include_str!("../../../../../../../crates/koru-ai-ui/src/importance.rs"),
     ),
     (
         "crates/koru-ai-ui/src/layout_cache.rs",
@@ -199,6 +219,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-ai-ui/src/skills/tokens.rs",
         include_str!("../../../../../../../crates/koru-ai-ui/src/skills/tokens.rs"),
+    ),
+    (
+        "crates/koru-ai-ui/src/small_chat.rs",
+        include_str!("../../../../../../../crates/koru-ai-ui/src/small_chat.rs"),
     ),
     (
         "crates/koru-ai-ui/src/sources.rs",
@@ -365,12 +389,20 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-canvas-ui/src/words.rs"),
     ),
     (
+        "crates/koru-chats-ui/src/bubble.rs",
+        include_str!("../../../../../../../crates/koru-chats-ui/src/bubble.rs"),
+    ),
+    (
         "crates/koru-chats-ui/src/draw.rs",
         include_str!("../../../../../../../crates/koru-chats-ui/src/draw.rs"),
     ),
     (
         "crates/koru-chats-ui/src/gateway.rs",
         include_str!("../../../../../../../crates/koru-chats-ui/src/gateway.rs"),
+    ),
+    (
+        "crates/koru-chats-ui/src/inbox.rs",
+        include_str!("../../../../../../../crates/koru-chats-ui/src/inbox.rs"),
     ),
     (
         "crates/koru-chats-ui/src/input.rs",
@@ -383,6 +415,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-chats-ui/src/reader.rs",
         include_str!("../../../../../../../crates/koru-chats-ui/src/reader.rs"),
+    ),
+    (
+        "crates/koru-chats-ui/src/replies.rs",
+        include_str!("../../../../../../../crates/koru-chats-ui/src/replies.rs"),
     ),
     (
         "crates/koru-chats-ui/src/rows.rs",
@@ -1422,6 +1458,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-workspace-host/src/app/trash.rs"),
     ),
     (
+        "crates/koru-workspace-host/src/app/workspace_float.rs",
+        include_str!("../../../../../../../crates/koru-workspace-host/src/app/workspace_float.rs"),
+    ),
+    (
         "crates/koru-workspace-host/src/app/zoom.rs",
         include_str!("../../../../../../../crates/koru-workspace-host/src/app/zoom.rs"),
     ),
@@ -1492,6 +1532,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-workspace-host/src/formats.rs",
         include_str!("../../../../../../../crates/koru-workspace-host/src/formats.rs"),
+    ),
+    (
+        "crates/koru-workspace-host/src/hover_label.rs",
+        include_str!("../../../../../../../crates/koru-workspace-host/src/hover_label.rs"),
     ),
     (
         "crates/koru-workspace-host/src/image_import.rs",
@@ -1734,12 +1778,7 @@ pub(super) const CRATES: &[Crate] = &[
                     "C-AI-PROVIDER-SETUP",
                 ]),
             ),
-            (
-                "allowance_banner",
-                Module::Excluded(
-                    "Bots branch: composer-docked out-of-allowance banner for account switching and missed-routine reruns; UI Lab record pending",
-                ),
-            ),
+            ("allowance_banner", Module::Records(&["C-AI-CHAT-SURFACE"])),
             (
                 "approval_modes",
                 Module::Records(&["C-AI-CHAT-SURFACE", "H-AI-AGENT-PROVIDERS"]),
@@ -1764,12 +1803,7 @@ pub(super) const CRATES: &[Crate] = &[
                     "Bots branch: a Bot reply's retained work in its modal reader; UI Lab record pending",
                 ),
             ),
-            (
-                "chat_find",
-                Module::Excluded(
-                    "Bots branch: find in the chat (Ctrl+F), its bar and its marks on the transcript; UI Lab record pending",
-                ),
-            ),
+            ("chat_find", Module::Records(&["C-AI-CHAT-SURFACE"])),
             (
                 "reply_actions",
                 Module::Excluded(
@@ -1805,6 +1839,12 @@ pub(super) const CRATES: &[Crate] = &[
             ("doc_links", Module::Records(&["C-AI-CONVERSATION"])),
             ("effort", Module::Records(&["C-AI-MODEL-PICKER"])),
             ("file_citations", Module::Records(&["C-AI-CONVERSATION"])),
+            (
+                "first_turn",
+                Module::Excluded(
+                    "orchestration: what the surface tells its host about a chat started for a passage (FirstTurn, take_first_turn_accepted, insert_quote); the quote chip it inserts is the composer's; draws nothing",
+                ),
+            ),
             ("footer", Module::Records(&["C-AI-CHAT-SURFACE"])),
             ("layout_cache", Module::Records(&["C-AI-CONVERSATION"])),
             ("link_card", Module::Records(&["C-AI-CHAT-SURFACE"])),
@@ -1847,10 +1887,9 @@ pub(super) const CRATES: &[Crate] = &[
             ),
             (
                 "managed_review",
-                Module::Excluded(
-                    "Bots branch: the Routine result review card over the composer; UI Lab record pending",
-                ),
+                Module::Records(&["C-AI-COMPOSER", "C-AI-WAITING-ROW"]),
             ),
+            ("importance", Module::Records(&["C-AI-IMPORTANCE"])),
             (
                 "managed_save",
                 Module::Excluded(
@@ -1903,6 +1942,7 @@ pub(super) const CRATES: &[Crate] = &[
             ),
             ("restored_scroll", Module::Records(&["C-AI-CONVERSATION"])),
             ("skills", Module::Records(&["C-AI-CHAT-SURFACE"])),
+            ("small_chat", Module::Records(&["C-AI-SMALL-CHAT"])),
             ("sources", Module::Records(&["C-AI-CONVERSATION"])),
             ("stream_pacer", Module::Records(&["C-AI-CONVERSATION"])),
             ("thinking_status", Module::Records(&["C-AI-CONVERSATION"])),
@@ -1985,6 +2025,7 @@ pub(super) const CRATES: &[Crate] = &[
         lib: "crates/koru-chats-ui/src/lib.rs",
         root: &["C-CHATS-LIST"],
         modules: &[
+            ("bubble", Module::Records(&["C-CHAT-BUBBLE"])),
             ("draw", Module::Records(&["C-CHATS-LIST"])),
             (
                 "gateway",
@@ -1992,11 +2033,21 @@ pub(super) const CRATES: &[Crate] = &[
                     "io: the gateway client the list's reader threads share, with its rediscovery and backoff",
                 ),
             ),
+            (
+                "inbox",
+                Module::Records(&["C-CHAT-INBOX", "C-CHAT-THREAD-ROW"]),
+            ),
             ("input", Module::Records(&["C-CHATS-LIST"])),
             (
                 "reader",
                 Module::Excluded(
                     "io: the two threads that list and delete chats off the window thread",
+                ),
+            ),
+            (
+                "replies",
+                Module::Excluded(
+                    "data: device-local Bot reply positions stored in the host's chat_replies line, with no drawing or layout",
                 ),
             ),
             ("rows", Module::Records(&["C-CHATS-LIST"])),
@@ -2743,6 +2794,7 @@ pub(super) const CRATES: &[Crate] = &[
                     "data: the dictation preferences held as process globals over Settings",
                 ),
             ),
+            ("hover_label", Module::Records(&["C-SYSTEM-MENUS"])),
         ],
     },
 ];

@@ -64,12 +64,13 @@ pub enum TabView {
     /// the manifest kind — with an arm of its own for the Trash's reason: it
     /// has no body and no rows to edit.
     Library(Box<crate::library_page::LibraryPage>),
-    /// Koru Code home (*Open a project* / *Set up project*).
+    /// Koru Projects home (*Open a project* / *Set up project*).
     CodeHome(crate::code::home::CodeHomeView),
-    /// Koru Code Worktree Overview (*Worktree · Sessions* / *No sessions*).
+    /// Koru Projects Worktree Overview (*Worktree · Sessions* / *No sessions*).
     CodeWorktree(crate::code::worktree_view::WorktreeOverviewView),
-    /// Lightweight read-only file preview opened from the Koru Code Files pane.
+    /// Lightweight read-only file preview opened from the Koru Projects Files pane.
     CodeFile(crate::code::file_view::CodeFileView),
+    BotQueue(Box<crate::bots::queue::QueueView>),
     BotMetrics(Box<crate::bots::metrics::MetricsView>),
     /// The Settings tab — the shared `koru-settings-ui` surface, hosted.
     ///
@@ -233,6 +234,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             Self::AiChat(a) => a.is_resizing_files_pane(),
             Self::Session(s) => s.is_resizing_files_pane(),
@@ -317,6 +319,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_)
             | Self::Home(_)
             | Self::NewTab(_) => {}
@@ -393,6 +396,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             // A canvas reads its document again when its version has moved —
             // one comparison when nothing has.
@@ -436,6 +440,7 @@ impl TabView {
             Self::Settings(s) => koru_workspace_host::View::reseat(s, ws),
             Self::Home(h) => koru_workspace_host::View::reseat(h, ws),
             Self::NewTab(n) => View::reseat(n.as_mut(), ws),
+            Self::BotQueue(f) => koru_workspace_host::View::reseat(f.as_mut(), ws),
             Self::BotMetrics(f) => koru_workspace_host::View::reseat(f.as_mut(), ws),
             Self::Feedback(f) => koru_workspace_host::View::reseat(f, ws),
             Self::CodeHome(c) => koru_workspace_host::View::reseat(c, ws),
@@ -470,6 +475,7 @@ impl TabView {
             Self::NewTab(_) => Some(koru_draw::icons::PLUS),
             Self::Tasks(_) => Some(koru_draw::icons::LIST_CHECKS),
             Self::Reminders(_) => Some(koru_draw::icons::BELL),
+            Self::BotQueue(_) => Some(koru_draw::icons::TRAY),
             Self::BotMetrics(_) => Some(koru_draw::icons::ACTIVITY),
             Self::Feedback(_) => Some(koru_draw::icons::USER_SOUND),
             Self::CodeHome(_) => Some(koru_draw::icons::CUBE),
@@ -543,14 +549,16 @@ impl TabView {
         }
     }
 
-    /// What a chat tab's mark says about its chat (koru-ai D83): a ring in
-    /// place of the mark while it works, a dot on it when it needs the
-    /// person or holds something unseen. `None` on every other tab.
+    /// What a chat or session tab's mark says about its live state (koru-ai D83):
+    /// a ring in place of the mark while it works, a question mark when it needs
+    /// the person, a done mark when background work completes, or a dot on an
+    /// unread chat. `None` restores the tab's provider logo / default icon.
     pub fn status_mark(&self) -> Option<koru_shell_chrome::status_mark::StatusMark> {
         match self {
             Self::AiChat(a) => a.status_mark(),
             // A Bot tab's mark is its conversation's: working, needs you.
             Self::Bot(b) => b.conversation().and_then(AiChatView::status_mark),
+            Self::Session(s) => s.status_mark(),
             _ => None,
         }
     }
@@ -579,6 +587,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => None,
             Self::Canvas(c) => Some(c.root()),
             Self::Library(l) => View::document_root(l.as_ref()),
@@ -618,6 +627,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
@@ -651,6 +661,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
@@ -685,6 +696,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
@@ -721,6 +733,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             Self::Leaf(l) => l.start_image_rename(ws, id),
         }
@@ -753,6 +766,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             // The canvas answers with the same name prompt, writing its root's
             // text — so F2, the tab's Rename… and Explore's all rename it.
@@ -794,6 +808,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             // The name prompt, the text dialog or the agent menu.
             Self::Canvas(c) => c.is_prompting(),
@@ -840,6 +855,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             Self::Canvas(c) => c.is_renaming(),
             Self::Leaf(l) => l.view().overlay.trigger().is_some_and(|trigger| {
@@ -882,6 +898,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => None,
             Self::Leaf(l) => l.editing_title().then(|| View::document_root(l)).flatten(),
         }
@@ -921,6 +938,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             Self::Leaf(l) => l
                 .view()
@@ -966,6 +984,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => None,
             Self::Leaf(l) => l.take_wants_open_where(),
         }
@@ -998,6 +1017,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => 0.0,
             Self::Leaf(l) => l.view().scroll,
         }
@@ -1044,6 +1064,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_)
             // The run views animate nothing: they draw what a run is, and a
             // run changes when the worker says so, not on a timer.
@@ -1103,6 +1124,10 @@ impl TabView {
             // The caret's quiet interval — and `None` for every inactive
             // session tab, which is what keeps a hidden one costing no wake.
             Self::Session(s) => View::maintenance_deadline(s).map(|at| (at, "tab:session")),
+            Self::BotQueue(f) => {
+                koru_workspace_host::View::maintenance_deadline(f.as_ref())
+                    .map(|at| (at, "tab:bot_queue"))
+            }
             Self::BotMetrics(f) => {
                 koru_workspace_host::View::maintenance_deadline(f.as_ref())
                     .map(|at| (at, "tab:bot_metrics"))
@@ -1143,6 +1168,7 @@ impl TabView {
             Self::Bot(b) => View::maintain(b, ws, now),
             Self::Socials(a) => View::maintain(a, ws, now),
             Self::Session(s) => View::maintain(s, ws, now),
+            Self::BotQueue(f) => koru_workspace_host::View::maintain(f.as_mut(), ws, now),
             Self::BotMetrics(f) => koru_workspace_host::View::maintain(f.as_mut(), ws, now),
             Self::Feedback(f) => View::maintain(f, ws, now),
             Self::CodeHome(c) => View::maintain(c, ws, now),
@@ -1320,6 +1346,62 @@ pub struct Tab {
     /// When pinned, whether the strip shows the title as well as the icon.
     /// Copied from the Welcome default at pin time; the tab menu overrides it.
     pub show_title: bool,
+    /// The project worktree this tab works in, when it is an agent's chat or
+    /// a terminal started in one.
+    ///
+    /// **Beside the label, never in it.** The label is the session's or the
+    /// chat's own name and several owners rewrite it; two worktrees each
+    /// running Claude would otherwise be two tabs called *Claude*. The strip
+    /// and the tab list read [`strip_label`](Self::strip_label), which puts
+    /// the two together. Resolved from the Projects state each sync, so it is
+    /// not stored with the tab.
+    pub place: Option<TabPlace>,
+}
+
+/// Where a tab works, and the title that says so (`evernote / Claude`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabPlace {
+    /// The worktree's name, or the project's for its main checkout.
+    name: String,
+    /// The label the title was made from. A label rewritten since makes the
+    /// title stale, and a stale title is not shown.
+    label: String,
+    title: String,
+    /// The folder, for the tooltip: two worktrees can share a name across
+    /// projects, and the path is what tells them apart.
+    folder: String,
+}
+
+impl TabPlace {
+    /// Make `slot` say that the tab called `label` works in `name`, or in no
+    /// worktree at all. Returns whether the tab's title changed.
+    ///
+    /// A function of the two fields rather than a method on [`Tab`], because
+    /// its caller is holding the tab's view at the time.
+    pub fn set(slot: &mut Option<TabPlace>, label: &str, place: Option<(&str, &str)>) -> bool {
+        let place = place.filter(|(name, _)| !name.is_empty() && *name != label);
+        match (place, slot.as_ref()) {
+            (None, None) => false,
+            (Some((name, folder)), Some(place))
+                if place.name == name && place.label == label && place.folder == folder =>
+            {
+                false
+            }
+            (None, Some(_)) => {
+                *slot = None;
+                true
+            }
+            (Some((name, folder)), _) => {
+                *slot = Some(TabPlace {
+                    name: name.to_owned(),
+                    label: label.to_owned(),
+                    title: format!("{name} / {label}"),
+                    folder: folder.to_owned(),
+                });
+                true
+            }
+        }
+    }
 }
 
 /// Split a document name into the tab's icon (leading emoji) and label.
@@ -1348,6 +1430,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1385,6 +1468,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1472,6 +1556,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1507,6 +1592,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1526,6 +1612,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1547,6 +1634,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1575,6 +1663,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1607,6 +1696,18 @@ impl Tab {
         Self::ai_chat_view(AiChatView::on_document(document, title))
     }
 
+    /// A Koru AI chat tab on a fresh chat about one paragraph of `document`
+    /// (`/chat`): the page a chip in its composer, the paragraph quoted
+    /// under it, and the paragraph remembered for the link it is owed.
+    pub fn ai_chat_about_passage(
+        document: koru_store_core::DocumentId,
+        title: String,
+        passage: &str,
+        origin: crate::ai_chat_view::PassageOrigin,
+    ) -> Self {
+        Self::ai_chat_view(AiChatView::about_passage(document, title, passage, origin))
+    }
+
     /// A Koru AI chat tab seated on an existing conversation. Test only:
     /// every door of the window goes through `MainView::chat_tab`, which
     /// places a Bot's conversation in its Bot's tab.
@@ -1624,7 +1725,7 @@ impl Tab {
         Self::ai_chat_view(AiChatView::existing(id, block))
     }
 
-    /// A stand-in Koru Code chat tab pre-seeded with its folder, agent, model
+    /// A stand-in Koru Projects chat tab pre-seeded with its folder, agent, model
     /// and title, persisted to `ai.db` only when the first message is sent.
     pub fn ai_chat_seeded(seed: koru_ai_ui::UnmadeChatSeed) -> (Self, koru_ai_ui::ChatId) {
         let initial_title = seed.title.clone();
@@ -1651,6 +1752,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1670,6 +1772,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1693,7 +1796,12 @@ impl Tab {
     pub fn tooltip(&self) -> String {
         match &self.view {
             TabView::Bot(view) => view.tab_tooltip(),
-            _ => self.label.clone(),
+            _ => match &self.place {
+                Some(place) if place.label == self.label => {
+                    format!("{}\n{}", place.title, place.folder)
+                }
+                _ => self.label.clone(),
+            },
         }
     }
 
@@ -1793,12 +1901,22 @@ impl Tab {
             home,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
     /// Workspace this document tab belongs to (pin home, else recorded home).
     pub fn home_workspace(&self) -> Option<koru_core::WorkspaceId> {
         self.home.or(self.pinned)
+    }
+
+    /// What the strip and the tab list call this tab: its label, led by the
+    /// worktree it works in when it has one (`evernote / Claude`).
+    pub fn strip_label(&self) -> &str {
+        match &self.place {
+            Some(place) if place.label == self.label => &place.title,
+            _ => &self.label,
+        }
     }
 
     /// Whether the strip draws an icon slot for this tab.
@@ -1951,6 +2069,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         })
     }
 
@@ -2047,6 +2166,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         })
     }
 
@@ -2100,6 +2220,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         })
     }
 
@@ -2249,6 +2370,7 @@ impl Tab {
             TabView::Result(r) => View::set_viewport(r, w, h),
             TabView::RoutineNote(n) => View::set_viewport(n.as_mut(), w, h),
             TabView::Ocr(r) => View::set_viewport(r, w, h),
+            TabView::BotQueue(v) => koru_workspace_host::View::set_viewport(v.as_mut(), w, h),
             TabView::BotMetrics(v) => koru_workspace_host::View::set_viewport(v.as_mut(), w, h),
             TabView::Feedback(v) => View::set_viewport(v, w, h),
             TabView::CodeHome(v) => View::set_viewport(v, w, h),
@@ -2337,6 +2459,45 @@ mod tests {
             "a Tab is {} bytes: box the arm that grew",
             std::mem::size_of::<Tab>()
         );
+    }
+
+    /// **A tab in a worktree says which.** Two worktrees each running Claude
+    /// are `evernote / Claude` and `billing / Claude`, not two tabs called
+    /// *Claude*. The label stays the session's own name: a rename since the
+    /// title was made shows the new name bare rather than the old title, and
+    /// the next sync puts the worktree back in front of it.
+    #[test]
+    fn a_tab_in_a_worktree_is_titled_with_it() {
+        let mut tab = Tab::welcome();
+        tab.label = "Claude".to_owned();
+        assert_eq!(tab.strip_label(), "Claude");
+
+        let place = Some(("evernote", "D:/work/koru-mono/.wt/evernote"));
+        assert!(TabPlace::set(&mut tab.place, &tab.label, place));
+        assert_eq!(tab.strip_label(), "evernote / Claude");
+        assert_eq!(
+            tab.tooltip(),
+            "evernote / Claude\nD:/work/koru-mono/.wt/evernote"
+        );
+        // Nothing moved: the strip is not owed a remeasure.
+        assert!(!TabPlace::set(&mut tab.place, &tab.label, place));
+
+        tab.label = "Fix the importer".to_owned();
+        assert_eq!(tab.strip_label(), "Fix the importer");
+        assert_eq!(tab.tooltip(), "Fix the importer");
+        assert!(TabPlace::set(&mut tab.place, &tab.label, place));
+        assert_eq!(tab.strip_label(), "evernote / Fix the importer");
+
+        // A tab named for its place does not say it twice, and one that has
+        // left the worktree drops it.
+        tab.label = "evernote".to_owned();
+        assert!(TabPlace::set(&mut tab.place, &tab.label, place));
+        assert_eq!(tab.strip_label(), "evernote");
+        tab.label = "Claude".to_owned();
+        assert!(TabPlace::set(&mut tab.place, &tab.label, place));
+        assert!(TabPlace::set(&mut tab.place, &tab.label, None));
+        assert_eq!(tab.strip_label(), "Claude");
+        assert!(!TabPlace::set(&mut tab.place, &tab.label, None));
     }
 
     #[test]

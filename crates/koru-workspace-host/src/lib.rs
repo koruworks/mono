@@ -217,6 +217,45 @@ pub struct SaveDocumentImage {
     pub hash: String,
     pub title: String,
 }
+pub use settings::FloatingWindow;
+/// Logical default and minimum used for the chat and its bubble menu anchor.
+pub const FLOATING_CHAT_SIZE: ((f32, f32), (f32, f32)) = ((400., 614.), (320., 360.));
+
+/// The source window can ask to close once the destination accepts this
+/// particular request. Other requests queued by the same window stay independent.
+pub struct ContainerRequest {
+    pub payload: Box<dyn std::any::Any>,
+    pub close_on_success: bool,
+}
+
+/// The shared workspace icon and the window anchored to it. The native
+/// host is responsible for placement and focus, not the content inside.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FloatCommand {
+    Show,
+    Focus,
+    Dock,
+    CloseCompanion,
+    /// Local floating commands carry the workspace of the originating control.
+    Item {
+        workspace: koru_core::WorkspaceId,
+        id: uuid::Uuid,
+        action: ItemAction,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ItemAction {
+    /// Optional drop point in the source window's logical coordinates.
+    Pin(Option<(i32, i32)>),
+    Focus,
+    Close,
+    Dock,
+    /// A complete roster no longer has this item.
+    Forget,
+}
+
+pub mod hover_label;
 pub use settings::{
     DocViewPrefs, MAX_RECENTS, PinnedTabRef, PopoutClose, SessionRecovery, Settings, TabRef,
     TasksTabRef, TerminalLook,
@@ -235,6 +274,11 @@ pub struct PastedImage {
     pub width: Option<u32>,
     /// True pixel height, if the decoder reported one.
     pub height: Option<u32>,
+    /// Declared display size in logical pixels when the clipboard source
+    /// explicitly scaled the picture down (`\picwgoal`×`\picscalex`, HTML
+    /// `<img width/height>`). Stored on `NodeMeta::image_size` rather than
+    /// overwriting the blob's true pixel dimensions.
+    pub display_size: Option<(u32, u32)>,
     /// A source name (filename stem, `<img alt>`, …) for the explore column;
     /// `None` when the source carried none (bitmap, RTF `\pict`).
     pub name: Option<String>,
@@ -851,7 +895,7 @@ pub trait View {
         false
     }
 
-    /// **The answer to [`PaneRequest::ChooseProjectFolder`]** (Koru Code).
+    /// **The answer to [`PaneRequest::ChooseProjectFolder`]** (Koru Projects).
     /// Called only on a real choice; `true` when the view wants redrawing.
     fn project_folder_chosen(&mut self, _chosen: std::path::PathBuf) -> bool {
         false
@@ -1238,6 +1282,28 @@ pub trait View {
     /// restores *into*). Default `false`. The shell asks so a "restore as tab"
     /// request reaches a container rather than another document window.
     fn is_container(&self) -> bool {
+        false
+    }
+
+    /// A named, ordinary peer window. Opening it again focuses the same
+    /// instance. Its unmaximized size is remembered separately from the
+    /// primary window. Leave unnamed to allow multiple independent copies.
+    fn window_family(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// A live standalone Chats window takes the place of its workspace rail entry.
+    fn sync_standalone_chats(&mut self, _open: bool) -> bool {
+        false
+    }
+
+    /// A request a peer window cannot serve itself. The shell supplies a
+    /// visible container, reopening the primary if necessary. Only the
+    /// application interprets the payload and validates its source scope.
+    fn take_container_request(&mut self) -> Option<ContainerRequest> {
+        None
+    }
+    fn serve_container_request(&mut self, _request: Box<dyn std::any::Any>) -> bool {
         false
     }
 
@@ -2074,6 +2140,15 @@ pub trait View {
         Vec::new()
     }
 
+    /// **A chat started from a paragraph had its first message accepted**:
+    /// the links to write, each to the paragraph its command was typed in.
+    /// Raised once per chat. The page may not be the one on screen, or open
+    /// at all, by then — which is why this is the shell's write and not the
+    /// view's. Nothing is reported back.
+    fn take_wants_chat_origin_pills(&mut self) -> Vec<runpill::ChatOriginPill> {
+        Vec::new()
+    }
+
     /// Schedule references accepted from a document-origin Repeat gesture.
     /// They travel separately from Run pills because the two targets have
     /// different identities and open different product surfaces.
@@ -2573,11 +2648,44 @@ pub trait View {
         None
     }
 
-    /// A small always-on-top window with no chrome that never takes focus
-    /// when shown and is not resizable — the floating support icon. Its
-    /// position is remembered as the floating position.
-    fn floating_window(&self) -> bool {
+    fn take_float_command(&mut self) -> Option<FloatCommand> {
+        None
+    }
+    fn sync_workspace_float(&mut self, _enabled: bool, _open: bool, _reveal: bool) -> bool {
         false
+    }
+    fn sync_floating_items(&mut self, _ids: &[uuid::Uuid]) -> bool {
+        false
+    }
+    /// A live list can discover a previously local item in another workspace.
+    /// The icon still checks its own current visit before it becomes visible.
+    fn profile_item_home(&self, _id: uuid::Uuid) -> Option<koru_core::WorkspaceId> {
+        None
+    }
+    /// The item's own authorized snapshot supplies its home and reach.
+    fn floating_item_scope(&self) -> Option<(koru_core::WorkspaceId, bool)> {
+        None
+    }
+    /// Set the placement key. A profile-wide key retains the original home
+    /// so a missing item elsewhere cannot be mistaken for a deletion.
+    fn set_profile_item(&mut self, _home: Option<koru_core::WorkspaceId>) {}
+    fn companion_item(&self) -> Option<FloatingWindow> {
+        None
+    }
+    fn floating_companion(&self) -> bool {
+        false
+    }
+
+    /// A small always-on-top, non-activating, fixed-size window. The identity
+    /// selects both the existing window to reveal and its saved placement.
+    fn floating_window(&self) -> Option<FloatingWindow> {
+        None
+    }
+
+    /// The bounds painted this frame, in view coordinates. Bubbles must supply
+    /// a shape before they can be shown. Support retains its existing frame.
+    fn floating_shape(&self) -> Option<koru_window::FloatingShape> {
+        None
     }
 
     /// A window whose width is fixed at its preferred size and which resizes
@@ -3456,7 +3564,7 @@ pub enum PaneRequest {
         title: String,
         start: Option<std::path::PathBuf>,
     },
-    /// **Choose the directory a project points at** (Koru Code / Terminal
+    /// **Choose the directory a project points at** (Koru Projects / Terminal
     /// `SetProjectRoot`). A choice returns through
     /// [`View::project_folder_chosen`]; cancelling answers nothing.
     ChooseProjectFolder {
@@ -4411,6 +4519,11 @@ pub trait Host {
         false
     }
 
+    /// A request from the standalone Bots taskbar menu.
+    fn take_floating_chat_activation(&self) -> bool {
+        false
+    }
+
     /// A Jump List *Search* click: open the agent's global search overlay.
     ///
     /// **Performed by the host, not the shell.** The overlay is the agent's
@@ -4569,6 +4682,17 @@ pub trait Host {
     /// The singleton support window: the chat, and only the chat. `None`
     /// when support is not offered.
     fn open_support(&mut self, _ws: &WorkspaceDoc) -> Option<Self::V> {
+        None
+    }
+
+    /// Create an icon or its compact companion, both bound to this scope.
+    fn workspace_float(
+        &mut self,
+        _workspace: koru_core::WorkspaceId,
+        _profile: koru_core::ProfileId,
+        _companion: bool,
+        _item: Option<uuid::Uuid>,
+    ) -> Option<Self::V> {
         None
     }
 

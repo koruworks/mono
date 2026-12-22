@@ -328,6 +328,25 @@ impl MainView {
         files.mention_choices = choices;
     }
 
+    /// **The folders kept on disk, as a section of the `@` picker** beside
+    /// the window's Bots, chats, projects and terminals. Listed once a name
+    /// is typed and never with nothing typed, so opening the picker does not
+    /// put a disk's folders above the pages. `None` while there is none to
+    /// offer. Each row says what it is and wears its own color
+    /// ([`ExtraFolder`](koru_editor::components::entity_picker::ExtraFolder)).
+    pub(in crate::mainview) fn folder_picker_section(
+        &self,
+    ) -> Option<koru_editor::components::entity_picker::ExtraSection> {
+        let choices = &self.directory_files.mention_choices;
+        (!choices.is_empty()).then(|| koru_editor::components::entity_picker::ExtraSection {
+            role: koru_core::attributes::ROLE_DIRECTORY_FOLDER.into(),
+            icon: Some(koru_draw::icons::FOLDER),
+            choices: choices.clone(),
+            show_when_empty: false,
+            ..Default::default()
+        })
+    }
+
     /// **Keep what the folder pills just made name.** A pill records an id
     /// and the folder's name; which folder the id is stays on this device,
     /// and is kept only for a mention that was made. `true` when one was.

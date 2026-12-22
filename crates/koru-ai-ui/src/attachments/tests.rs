@@ -119,11 +119,47 @@ fn local_reference_tile_keeps_its_path_for_open_and_save() {
         created_at: koru_ai_core::Timestamp::from_millis(1),
     };
     assert_eq!(Tile::of(&sent), pending);
-    let request = AttachmentOpenRequest::from_tile(ChatId::new(), &pending);
+    let request = AttachmentOpenRequest::from_tile(ChatId::new(), &pending, false);
     assert_eq!(
         request.reference_path.as_deref(),
         Some(std::path::Path::new("C:/Reports/Quarterly review.pdf"))
     );
+    assert!(!request.owned);
+}
+
+#[test]
+fn opening_a_pasted_text_tile_carries_owned_scope_for_bot_chats() {
+    let chat = ChatId::new();
+    let tile = Tile::of(&ChatAttachment {
+        id: ChatAttachmentId::new(),
+        message_id: None,
+        ordinal: None,
+        kind: AttachmentKind::File,
+        source: AttachmentSource::Clipboard,
+        file_name: "Pasted text.txt".into(),
+        media_type: "text/plain".into(),
+        byte_count: 42,
+        dimensions: None,
+        origin: None,
+        reference_path: None,
+        created_at: koru_ai_core::Timestamp::from_millis(1),
+    });
+
+    let mut ordinary = ChatSurface::new();
+    assert!(ordinary.open_tile(chat, &tile));
+    let req = ordinary
+        .take_attachment_open_request()
+        .expect("ordinary open request");
+    assert_eq!(req.preview, AttachmentPreview::Text);
+    assert!(!req.owned);
+
+    let mut owned = ChatSurface::new_owned_at(None);
+    assert!(owned.open_tile(chat, &tile));
+    let req = owned
+        .take_attachment_open_request()
+        .expect("owned open request");
+    assert_eq!(req.preview, AttachmentPreview::Text);
+    assert!(req.owned);
 }
 
 fn surface_with_agent_chat() -> (ChatSurface, ChatId, std::sync::mpsc::Receiver<Command>) {
@@ -602,7 +638,12 @@ fn a_sent_messages_attachments_are_laid_out_as_pills() {
     let mut expected = Tile::of(&attachment);
     expected.measure_chip(&mut TextEngine::new(), layout.wrap_width);
     assert_eq!(layout.attachments, vec![expected.clone()]);
-    let (img_rects, img_h) = sent_image_tiles(&layout.attachments, layout.wrap_width, true);
+    let (img_rects, img_h) = sent_image_tiles(
+        &layout.attachments,
+        layout.wrap_width,
+        true,
+        layout.display_scale,
+    );
     assert_eq!(img_rects.len(), 1);
     assert_eq!(img_rects[0].0.w, 280.0);
     assert_eq!(img_rects[0].0.h, 140.0);
@@ -628,6 +669,41 @@ fn a_thumbnail_decodes_to_a_bounded_brush() {
     let image = decode_thumbnail(&big.bytes).unwrap();
     assert_eq!((image.width, image.height), (512, 128));
     assert!(decode_thumbnail(b"not a picture").is_none());
+}
+
+#[test]
+fn sent_image_previews_never_upscale_small_or_hidpi_images() {
+    let tile = |w, h| Tile {
+        id: ChatAttachmentId::new(),
+        kind: AttachmentKind::Image,
+        source: AttachmentSource::Clipboard,
+        reference_path: None,
+        size: Some((w, h)),
+        name: "snip.png".into(),
+        byte_count: 100,
+        chip_width: 0.0,
+    };
+
+    // Small 120×80 image at 1× stays 120×80 (never enlarged to 280×187).
+    let (rects, h) = sent_image_tiles(&[tile(120, 80)], 400.0, true, 1.0);
+    assert_eq!((rects[0].0.w, rects[0].0.h, h), (120.0, 80.0, 80.0));
+
+    // At 1.5× DPI, 300×150 physical pixels lay out at 200×100 logical (= 300×150 physical, 1:1).
+    let (rects, _) = sent_image_tiles(&[tile(300, 150)], 400.0, true, 1.5);
+    assert_eq!((rects[0].0.w, rects[0].0.h), (200.0, 100.0));
+
+    // At 2× DPI, 120×80 physical pixels lay out at 60×40 logical (= 120×80 physical, 1:1).
+    let (rects, _) = sent_image_tiles(&[tile(120, 80)], 400.0, true, 2.0);
+    assert_eq!((rects[0].0.w, rects[0].0.h), (60.0, 40.0));
+
+    // Large 1920×1080 image still shrinks to fit SENT_IMAGE_MAX_W / SENT_IMAGE_MAX_H.
+    let (rects, _) = sent_image_tiles(&[tile(1920, 1080)], 400.0, true, 2.0);
+    assert_eq!((rects[0].0.w, rects[0].0.h), (280.0, 158.0));
+
+    // Very tiny 24×24 icon keeps a clickable minimum frame (36×36); drawing
+    // centers the 24×24 pixels inside without upscaling.
+    let (rects, _) = sent_image_tiles(&[tile(24, 24)], 400.0, true, 1.5);
+    assert_eq!((rects[0].0.w, rects[0].0.h), (36.0, 36.0));
 }
 
 // ----- the viewer (R3) ------------------------------------------------------
@@ -1033,7 +1109,12 @@ fn sent_image_sits_right_aligned_above_the_user_bubble() {
     let bubble = crate::message_card(area, 20.0, total_h, layout);
     assert_eq!(bubble.y, 20.0 + img_h + IMAGE_BUBBLE_GAP);
     assert_eq!(bubble.x + bubble.w, area.x + area.w);
-    let (img_rects, _) = sent_image_tiles(&layout.attachments, layout.wrap_width, true);
+    let (img_rects, _) = sent_image_tiles(
+        &layout.attachments,
+        layout.wrap_width,
+        true,
+        layout.display_scale,
+    );
     let img_origin_x = area.x + area.w - layout.wrap_width;
     assert_eq!(
         img_origin_x + img_rects[0].0.x + img_rects[0].0.w,

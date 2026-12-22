@@ -4214,6 +4214,11 @@
             "default": null,
             "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
           },
+          "raw_working": {
+            "default": false,
+            "description": "Whether a raw PTY session is currently performing active work (derived\nfrom terminal progress/title signals or recent output before quiescence).\n`false` for managed sessions (which report state via `managed`) and for\nhosts that predate this field.",
+            "type": "boolean"
+          },
           "working_directory": {
             "type": [
               "string",
@@ -5950,6 +5955,11 @@
             "default": null,
             "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
           },
+          "raw_working": {
+            "default": false,
+            "description": "Whether a raw PTY session is currently performing active work (derived\nfrom terminal progress/title signals or recent output before quiescence).\n`false` for managed sessions (which report state via `managed`) and for\nhosts that predate this field.",
+            "type": "boolean"
+          },
           "working_directory": {
             "type": [
               "string",
@@ -6355,7 +6365,7 @@
   },
   "ProjectGitSettings": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "description": "Per-project Koru Code Git settings (`koru.*`, §6).",
+    "description": "Per-project Koru Projects Git settings (`koru.*`, §6).",
     "properties": {
       "agent": {
         "type": [
@@ -7771,6 +7781,11 @@
   },
   "RawCommand": {
     "$defs": {
+      "AttachmentId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
       "GridSize": {
         "properties": {
           "columns": {
@@ -8198,6 +8213,23 @@
         "required": [
           "kind",
           "text"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Protocol v28. Paste an already-ingested attachment's local path into a\nraw PTY via bracketed paste (without submitting a newline), keeping\nstorage paths off the wire.",
+        "properties": {
+          "attachment_id": {
+            "$ref": "#/$defs/AttachmentId"
+          },
+          "kind": {
+            "const": "paste_attachment",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "attachment_id"
         ],
         "type": "object"
       },
@@ -8748,6 +8780,11 @@
             ],
             "default": null,
             "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
+          },
+          "raw_working": {
+            "default": false,
+            "description": "Whether a raw PTY session is currently performing active work (derived\nfrom terminal progress/title signals or recent output before quiescence).\n`false` for managed sessions (which report state via `managed`) and for\nhosts that predate this field.",
+            "type": "boolean"
           },
           "working_directory": {
             "type": [
@@ -9395,6 +9432,11 @@
             ],
             "default": null,
             "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
+          },
+          "raw_working": {
+            "default": false,
+            "description": "Whether a raw PTY session is currently performing active work (derived\nfrom terminal progress/title signals or recent output before quiescence).\n`false` for managed sessions (which report state via `managed`) and for\nhosts that predate this field.",
+            "type": "boolean"
           },
           "working_directory": {
             "type": [
@@ -12962,6 +13004,11 @@
   },
   "SessionCommand": {
     "$defs": {
+      "AttachmentId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
       "ControllerLeaseToken": {
         "format": "uuid",
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -13151,6 +13198,23 @@
             "required": [
               "kind",
               "text"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Protocol v28. Paste an already-ingested attachment's local path into a\nraw PTY via bracketed paste (without submitting a newline), keeping\nstorage paths off the wire.",
+            "properties": {
+              "attachment_id": {
+                "$ref": "#/$defs/AttachmentId"
+              },
+              "kind": {
+                "const": "paste_attachment",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "attachment_id"
             ],
             "type": "object"
           },
@@ -15806,6 +15870,11 @@
         "default": null,
         "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
       },
+      "raw_working": {
+        "default": false,
+        "description": "Whether a raw PTY session is currently performing active work (derived\nfrom terminal progress/title signals or recent output before quiescence).\n`false` for managed sessions (which report state via `managed`) and for\nhosts that predate this field.",
+        "type": "boolean"
+      },
       "working_directory": {
         "type": [
           "string",
@@ -17102,6 +17171,121 @@
     "title": "WorktreeChanges",
     "type": "object"
   },
+  "WorktreeCreateProgress": {
+    "$defs": {
+      "WorktreeCreateStep": {
+        "description": "Which part of `CreateWorktree` the host is on.\n\nIn the order the host runs them. A step the creation does not need is\nskipped, never reported: a local base has no `Fetch`.",
+        "oneOf": [
+          {
+            "const": "check_name",
+            "description": "The name is checked against branches, folders and Koru's records.",
+            "type": "string"
+          },
+          {
+            "const": "fetch",
+            "description": "The remote base branch is fetched.",
+            "type": "string"
+          },
+          {
+            "const": "checkout",
+            "description": "`git worktree add` is writing the files.",
+            "type": "string"
+          },
+          {
+            "const": "save",
+            "description": "Koru's record of the worktree is written to the repository's config.",
+            "type": "string"
+          },
+          {
+            "const": "setup",
+            "description": "The project's setup command is started.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "How far a running `CreateWorktree` has got (protocol v28).\n\nRead with `CreateWorktreeProgress` on another connection while the\ncreation's own request is still unanswered.",
+    "properties": {
+      "fetch_failed": {
+        "default": false,
+        "description": "The fetch failed and the creation went on from the local copy (C11).",
+        "type": "boolean"
+      },
+      "fetch_ref": {
+        "description": "The remote branch being fetched (`origin/main`), once the host knows\nthe base is remote. Absent for a local base, which has no fetch step.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "files_done": {
+        "description": "Files written to the new folder so far. `None` means not counted,\nnever zero.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "files_total": {
+        "description": "Files the base commit holds. `None` means not counted.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "setup": {
+        "description": "The project's setup command, when it has one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "step": {
+        "$ref": "#/$defs/WorktreeCreateStep"
+      }
+    },
+    "required": [
+      "step"
+    ],
+    "title": "WorktreeCreateProgress",
+    "type": "object"
+  },
+  "WorktreeCreateStep": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Which part of `CreateWorktree` the host is on.\n\nIn the order the host runs them. A step the creation does not need is\nskipped, never reported: a local base has no `Fetch`.",
+    "oneOf": [
+      {
+        "const": "check_name",
+        "description": "The name is checked against branches, folders and Koru's records.",
+        "type": "string"
+      },
+      {
+        "const": "fetch",
+        "description": "The remote base branch is fetched.",
+        "type": "string"
+      },
+      {
+        "const": "checkout",
+        "description": "`git worktree add` is writing the files.",
+        "type": "string"
+      },
+      {
+        "const": "save",
+        "description": "Koru's record of the worktree is written to the repository's config.",
+        "type": "string"
+      },
+      {
+        "const": "setup",
+        "description": "The project's setup command is started.",
+        "type": "string"
+      }
+    ],
+    "title": "WorktreeCreateStep"
+  },
   "WorktreeCreated": {
     "$defs": {
       "AgentTurnId": {
@@ -17566,6 +17750,11 @@
             ],
             "default": null,
             "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
+          },
+          "raw_working": {
+            "default": false,
+            "description": "Whether a raw PTY session is currently performing active work (derived\nfrom terminal progress/title signals or recent output before quiescence).\n`false` for managed sessions (which report state via `managed`) and for\nhosts that predate this field.",
+            "type": "boolean"
           },
           "working_directory": {
             "type": [
