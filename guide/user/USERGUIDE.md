@@ -6019,6 +6019,11 @@ Drag a row onto a folder to file it there. A folder takes anything; a page
 takes pages only; nothing can be filed inside a file or a canvas. A drop that
 would break that changes nothing.
 
+A Bot, a Koru chat and an agent connected through MCP can tell you what
+folders a workspace has, an empty one included, and which folder a page or a
+file is in. They can put a new page in a folder. Making, renaming and moving
+folders is done in Koru.
+
 ### A folder's page
 
 **Clicking a folder opens its page and unfolds its row.** The page shows the
@@ -6122,6 +6127,11 @@ selected by a click and opened in its own app by a double-click.
   is deleted permanently: where an item cannot go to the Recycle Bin, Koru
   refuses and leaves it alone. Tabs showing what was removed close, except a
   tab with edits that are not saved.
+- **MCP access**, for the attached folder itself: what Bots, Koru chats and
+  agents connected through MCP may do in it. **Read**, where every folder
+  starts, lets them list the folder, search it and read its files. **Read
+  and write** also lets them create a file or a folder, save over a file,
+  rename, and move to the Recycle Bin. The row shows the choice in force.
 - **Remove from workspace**, for the attached folder itself. This leaves the
   folder and its files on disk. Koru asks about unsaved edits from that
   folder across open windows, then closes its file tabs and folder pages and
@@ -6130,6 +6140,18 @@ selected by a click and opened in its own app by a double-click.
 These change the original files on disk. A folder deleted in Explorer while
 Koru shows it simply leaves the tree, and a page showing it moves up to the
 folder that held it.
+
+**What a Bot or an agent can do in a folder.** A folder attached to a
+workspace can be read by that workspace's Bots, by a Koru chat that may read
+the workspace, and by agents connected through MCP. They change nothing in
+it until you set its **MCP access** to **Read and write**, and you set that
+for each folder on its own: nothing a Bot or an agent does can change it.
+Then they work on the original files as the menu above does, within the same
+limits. Nothing is deleted permanently. To save over a file they have to
+have read it, and the save is refused when the file changed since, so an
+edit you made in between is not written over. A folder that is not attached
+to a workspace stays out of their reach. A Bot reaches the folders of the
+workspace it works in, and a Koru chat those of the workspaces it may read.
 
 **Editing a file.** UTF-8 text of up to 1 MiB and 20,000 lines opens for
 editing. A Markdown file opens as a formatted page; saving it writes back only
