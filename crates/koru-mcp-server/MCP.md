@@ -58,7 +58,8 @@ answer.
 
 **Finding things.** `list_workspaces` first; every other call names a
 `workspace_id`. `list_documents` is a workspace's document tree (`id`,
-`parent`, `title`, `kind`); `search_documents` finds **nodes** by words, tags
+`parent`, `title`, `kind`) and, in `folders`, the Koru folders its documents
+sit in; `search_documents` finds **nodes** by words, tags
 and attributes, in one workspace or in all of them; `list_tasks` lists what is
 outstanding, and `update_task` completes, reopens, re-dates or re-prioritises
 one by the ids its row carries, with no document read. Ids are UUIDs: a workspace id, a document id and a node id are
@@ -437,20 +438,20 @@ group (maintainers, 2026-11-02).
 | Toolset | Tools | Bytes | ~Tokens | Budget |
 | --- | --- | ---: | ---: | ---: |
 | `core` — always on | `get_documentation`, `list_workspaces` | 783 | 196 | 860 |
-| `docs` | `list_documents`, `search_documents`, `read_document`, `create_document`, `edit_document`, `create_image_upload`, `add_image`, `replace_image`, `extract_to_document` | 13,999 | 3,500 | 15,010 |
+| `docs` | `list_documents`, `search_documents`, `read_document`, `create_document`, `edit_document`, `create_image_upload`, `add_image`, `replace_image`, `extract_to_document` | 14,106 | 3,527 | 15,010 |
 | `files` | `list_files`, `search_files`, `get_file`, `read_file`, `ensure_file_note` | 2,419 | 605 | 2,500 |
 | `versions` | `save_document_version`, `list_document_versions`, `compare_document_versions`, `restore_document_version` | 2,122 | 531 | 2,250 |
 | `tasks` | `list_tasks`, `list_task_lists`, `create_task`, `update_task`, `delete_task`, `create_task_list`, `update_task_list` | 7,810 | 1,953 | 8,600 |
 | `chat` | `list_chats`, `search_chats`, `read_chat` | 1,555 | 389 | 1,710 |
 | `mini-apps` | `create_task_document_app`, `find_task_app_lists`, `update_task_document_app` | 11,810 | 2,953 | 12,900 |
-| `folders` | `list_external_folders`, `list_external_folder`, `search_external_files`, `read_external_file`, `write_external_file`, `create_external_folder`, `rename_external_entry`, `recycle_external_entry` | 4,770 | 1,193 | 5,250 |
+| `folders` | `list_external_folders`, `list_external_folder`, `search_external_files`, `read_external_file`, `write_external_file`, `create_external_folder`, `rename_external_entry`, `recycle_external_entry` | 4,812 | 1,203 | 5,250 |
 | `routines` | `list_routines` (external Person — read-only) | 512 | 128 | 560 |
 | `memory` | `read_bot_memory`, `list_seen` (external Person — read-only) | 999 | 250 | 1,095 |
 | `bots` | `list_bots`, `create_bot`, `message_bot`, `list_conversations`, `read_conversation` | 3,227 | 807 | 3,520 |
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
-| every external toolset on (52 tools) | the whole `tools/list` reply, envelope included | 51,634 | 12,909 | 56,005 |
-| native Bot default catalog (51 tools, including Room handoffs) | `core` (548), `docs` (6,453), `files` (1,377), `tasks` (6,899), `chat` (1,219), `folders` (3,728), `routines` (6,991), `memory` (1,860), `bots` (4,567) | 33,642 | 8,411 | 37,000 |
-| native global Bot catalog (61 tools) | `core` (548), `docs` (10,755), `files` (1,877), `tasks` (6,899), `chat` (1,219), `folders` (3,728), `routines` (6,924), `memory` (1,890), `bots` (5,210), `versions` (1,893) | 40,943 | 10,236 | 43,000 |
+| every external toolset on (52 tools) | the whole `tools/list` reply, envelope included | 51,783 | 12,946 | 56,005 |
+| native Bot default catalog (51 tools, including Room handoffs) | `core` (548), `docs` (6,560), `files` (1,377), `tasks` (6,899), `chat` (1,219), `folders` (3,770), `routines` (6,991), `memory` (1,860), `bots` (4,567) | 33,791 | 8,448 | 37,000 |
+| native global Bot catalog (61 tools) | `core` (548), `docs` (10,862), `files` (1,877), `tasks` (6,899), `chat` (1,219), `folders` (3,770), `routines` (6,924), `memory` (1,890), `bots` (5,210), `versions` (1,893) | 41,092 | 10,273 | 43,000 |
 
 A toolset's bytes are its tools as published, one separator each; the reply
 adds about 45 bytes of envelope. Tokens are bytes over four. Measured
@@ -470,15 +471,15 @@ list with it from 53,165 to 56,005. The toolset went from four tools that
 read to eight: the user decided that an agent may also write in a folder its
 owner opens to it ([Folders on disk](#folders-on-disk)), and writing means
 the four things Koru's own folder menu does. The four new tools measure
-2,582 bytes together; the ceiling is the measured 4,770 plus about 10%.
+2,582 bytes together; the ceiling is the 4,770 measured then plus about 10%.
 
 **Both native Bot catalogs were raised the same day**, the default from
 32,000 to 37,000 and the global from 38,000 to 43,000. The user decided that
 a Bot reaches a workspace's folders on disk under the same per-folder
 setting as an agent connected through MCP, so the eight `folders` tools
-joined both catalogs: 3,728 bytes as a Bot is sent them, about 930 tokens on
-every Bot turn. The default catalog measures 33,642 bytes and the global one
-40,943. Listing these tools only to a Bot whose workspace holds a folder
+joined both catalogs: 3,770 bytes as a Bot is sent them, about 940 tokens on
+every Bot turn. The default catalog measures 33,791 bytes and the global one
+41,092. Listing these tools only to a Bot whose workspace holds a folder
 would take the cost off every other Bot; the catalog is the same for every
 Bot of a kind today, so that is not built.
 
@@ -603,7 +604,7 @@ and as a test held them against real values. A failure is
 | --- | --- |
 | `get_documentation` | `{ uri, mime_type, section?, text }`, plus `sections: [{ slug, title, summary, tokens, subsections }]` for `koru://docs/model`'s table of contents; the text block is the markdown itself |
 | `list_workspaces` | `{ workspaces: [{ id, owner, name, created_at, last_opened_at?, icon?, color?, pinned, archived, deleted_at?, position }] }` |
-| `list_documents` | `{ documents: [{ id, parent?, ordinal, title, kind, trashed_at?, trashed_by? }] }` |
+| `list_documents` | `{ documents: [{ id, parent?, ordinal, title, kind, trashed_at?, trashed_by? }], folders: [{ id, parent?, ordinal, title, kind, trashed_at?, trashed_by? }] }` |
 | `search_documents` | `{ hits: [{ workspace, workspace_name, document, node?, document_kind, mime?, kind, field, title, breadcrumb, breadcrumb_spans, snippet, spans, lifecycle, trashed_at?, trashed_by?, score, observed_modified_at_ms?, workspace_last_used_at_ms? }], next_offset?, updating_workspaces, corrected_query? }`; a span is `{ start, end }` |
 | `list_tasks` | `{ tasks: [{ task, workspace_id, document_id, node_id, node_kind, title, breadcrumb, lifecycle, due?, priority?, list?, document_trashed, in_trash }], updating_workspaces, next_after?, restarted }` |
 | `list_task_lists` | `{ workspace_id, lists: [{ list_id, name, color?, parent_list_id?, order? }] }` |
@@ -1686,7 +1687,9 @@ Workspace files are reached through their own tools — `list_files`,
 `search_files`, `get_file`, `read_file` and `ensure_file_note` — never through
 `list_documents`.
 
-`list_documents` returns page entries only. `list_files` returns first-class
+`list_documents` returns page entries only in `documents`, and the
+workspace's Koru folders in `folders` ([Koru folders](#koru-folders)).
+`list_files` returns first-class
 workspace file metadata: `file_id`, `name`, `mime`, `size`, `hash`,
 `root_node_id`, and `note_id`. `search_files` applies a case-insensitive
 filename fragment and caps results at 200; `get_file` reads one metadata
@@ -1714,9 +1717,36 @@ One call returns at most 1 MiB as standard base64 plus `total_bytes` and `eof`;
 continue at `offset + length` until `eof`. The hash is metadata, never a public
 filesystem path.
 
+## Koru folders
+
+A workspace's Library holds **folders of its own**: where pages, files and
+other folders are kept in Koru, stored with the workspace and synced with
+it. They are not folders on a disk.
+
+`list_documents` answers them in `folders`, beside `documents`: every folder
+of the workspace, **one with nothing in it included**, each with the fields a
+document has — `id`, `parent?`, `ordinal`, `title`, `kind` (`folder`) and
+`trashed_at?`. A document or a folder whose `parent` is a folder's `id` is
+inside that folder; without `parent` it is at the top of the Library. The
+tree is read from the two lists together, with no document opened.
+
+Added on 2026-12-22 by the user's decision. Until then a folder was known
+only as the `parent` of the pages in it: one with no page in it was not
+named by anything, and no folder had a name an agent could say. `documents`
+is unchanged and still lists pages only, so nothing that read it reads
+differently. The two descriptions that say this added 149 bytes to the
+published list, inside every budget.
+
+A folder is not a document: `read_document` and `edit_document` refuse its
+id, as they refuse a file's. A new page goes into a folder by naming the
+folder's `id` as `create_document`'s `parent_document_id`. Making, renaming
+and moving folders stay with Koru's own windows.
+
 ## Folders on disk
 
 A workspace can hold folders on this computer (in Koru, *External folder…*).
+These are a different thing from the [Koru folders](#koru-folders) above:
+their files stay on the disk and are read where they are.
 They are **readable through MCP, and writable only where their owner says
 so**. Each folder has its own *MCP access*, set from the folder's menu in
 Koru: *Read*, where every folder starts, or *Read and write*. The setting is

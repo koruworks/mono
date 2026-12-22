@@ -3910,11 +3910,20 @@ impl Backend for LocalBackend {
             "list_documents" => {
                 let a: WorkspaceRequest = from(arguments)?;
                 let ws = workspace(&a.workspace_id)?;
-                Ok(json!({
-                    "documents": self.documents(ws)?
-                        .into_iter().filter(|entry| entry.kind == koru_core::explore::KIND_DOCUMENT)
-                        .collect::<Vec<_>>()
-                }))
+                // **The Library's folders are listed, not inferred.** A page's
+                // `parent` names its folder, but a folder with no page in it
+                // was named by nothing, and a folder's own name by nothing at
+                // all (the user, 2026-12-22). `documents` stays what it was:
+                // pages only.
+                let (mut documents, mut folders) = (Vec::new(), Vec::new());
+                for entry in self.documents(ws)? {
+                    match entry.kind.as_str() {
+                        koru_core::explore::KIND_DOCUMENT => documents.push(entry),
+                        koru_core::explore::KIND_FOLDER => folders.push(entry),
+                        _ => {}
+                    }
+                }
+                Ok(json!({ "documents": documents, "folders": folders }))
             }
             "search_documents" => {
                 let a: SearchDocumentsRequest = from(arguments)?;
@@ -7886,7 +7895,7 @@ impl KoruMcp {
     }
     #[tool(
         title = "List Koru documents",
-        description = "List a workspace's documents without opening their content.",
+        description = "List a workspace's documents without opening their content, and its Koru folders (folders, empty ones included); a document's parent is its folder or parent document.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -8035,7 +8044,7 @@ impl KoruMcp {
     }
     #[tool(
         title = "List folders on disk",
-        description = "List the folders on this computer that a workspace holds (added in Koru as External folder): folder_id, name, path, access. access is read, or read_write where the owner set the folder's MCP access to Read and write.",
+        description = "List the folders on this computer that a workspace holds (added in Koru as External folder): folder_id, name, path, access. access is read, or read_write where the owner set the folder's MCP access to Read and write. Koru's own folders are in list_documents.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -16081,3 +16090,5 @@ pub mod native;
 
 #[cfg(test)]
 mod content_projection_tests;
+#[cfg(test)]
+mod koru_folders_tests;
