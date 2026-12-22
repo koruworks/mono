@@ -3004,7 +3004,8 @@ beside the page. Type `@` and part of a name:
   the session ends — and after Koru restarts, which ends every session — the
   link reads *Session ended*, dimmed, and says *This terminal session has
   ended.* when clicked.
-- **A Bot.** Highlight the Bot and type `#` — after typing part of its name,
+- **A Bot.** The `@` list shows each Bot's avatar beside its name.
+  Highlight the Bot and type `#` — after typing part of its name,
   or after arrowing to it — to list its conversations. The first row is
   **Link to** and the Bot's name: `Enter` on it links the Bot itself, with
   its face, and hands over no work. The rows under it are its conversations,
@@ -4134,7 +4135,8 @@ language. When the dictionary for that language is not on this computer, a
 **Dictionary** row says so, with its size, and **Download** fetches it —
 checked against a fixed fingerprint before it is installed — and spell
 checking starts without a restart; if the download fails the row says so and
-offers **Try again**. Words added
+offers **Try again**. Every language recognizes “koru” (including “Koru”),
+“Māori” and “Maori” by default. Words added
 with **Add to dictionary** belong to the active Profile and follow it to linked
 devices. **Clear personal dictionary** asks for confirmation, then removes all
 of those added words from that Profile on every linked device. The language's
@@ -7749,7 +7751,8 @@ right-click a paragraph or selection and point to **Assign to @** to
 see the Bots beside the menu, or press **`Ctrl+Shift+A`** (`⌘⇧A` on macOS)
 from a paragraph, selection, document title, or selected task. On a task,
 choose **Assign to @** to open the same list.
-Pick a Bot or choose **New bot** to create one. You can also type
+Pick a Bot or choose **New bot** to create one. If the list is long,
+scroll down to find **New bot** below the last Bot. You can also type
 `@` in a paragraph and choose a Bot, or type `/assign` in a paragraph or
 a list item and choose **Assign to @** from the slash menu: the typed
 command is removed and the same list opens for that line. The slash menu

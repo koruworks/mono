@@ -13102,6 +13102,7 @@ mod tests {
                 role: ASSIGN_BOT.into(),
                 choices: vec![ExtraChoice {
                     id: "bot-id".into(),
+                    face: None,
                     title: "CFO".into(),
                     note: None
                 }],
@@ -13178,6 +13179,7 @@ mod tests {
                     role: ASSIGN_BOT.into(),
                     choices: vec![ExtraChoice {
                         id: bot.clone(),
+                        face: None,
                         title: "CFO".into(),
                         note: None,
                     }],
@@ -13193,6 +13195,7 @@ mod tests {
             &bot,
             Ok(vec![ExtraChoice {
                 id: thread.to_string(),
+                face: None,
                 title: "Forecast".into(),
                 note: None,
             }])
@@ -13236,6 +13239,7 @@ mod tests {
                     role: ASSIGN_BOT.into(),
                     choices: vec![ExtraChoice {
                         id: bot.to_string(),
+                        face: None,
                         title: "CFO".into(),
                         note: None,
                     }],
@@ -15807,6 +15811,7 @@ mod tests {
                 role: NEW_CHAT.into(),
                 choices: vec![ExtraChoice {
                     id: "new".into(),
+                    face: None,
                     title: "New chat".into(),
                     note: None,
                 }],
@@ -15816,6 +15821,7 @@ mod tests {
                 role: ASSIGN_BOT.into(),
                 choices: vec![ExtraChoice {
                     id: "bot-id".into(),
+                    face: None,
                     title: "CFO".into(),
                     note: None,
                 }],
@@ -15825,6 +15831,7 @@ mod tests {
                 role: koru_core::attributes::ROLE_CHAT.into(),
                 choices: vec![ExtraChoice {
                     id: chat.to_string(),
+                    face: None,
                     title: "Pricing review".into(),
                     note: None,
                 }],
@@ -15946,6 +15953,7 @@ mod tests {
                 role: role.into(),
                 choices: vec![ExtraChoice {
                     id: target.clone(),
+                    face: None,
                     title: title.into(),
                     note: None,
                 }],
