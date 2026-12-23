@@ -303,9 +303,7 @@ impl ExploreView {
         self.with_heading_frame(area, |frame| {
             let key = frame.hit_at(x, y)?;
             let id = match key {
-                CODE_FILTER => {
-                    (1u64 << 61) + if self.code_hide_inactive { 14 } else { 10 }
-                }
+                CODE_FILTER => (1u64 << 61) + if self.code_hide_inactive { 14 } else { 10 },
                 CODE_NEW => (1u64 << 61) + 11,
                 ACTIONS => (1u64 << 61) + 12,
                 BOTS_MORE => (1u64 << 61) + 13,

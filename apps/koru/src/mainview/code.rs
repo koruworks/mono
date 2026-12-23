@@ -409,11 +409,8 @@ impl MainView {
         }
         self.project_folder_ask = Some(ProjectFolderAsk::OpenProject);
         self.ask_pane(koru_workspace_host::PaneRequest::ChooseProjectFolder {
-            title: koru_i18n::code::t(
-                crate::format::lang(),
-                koru_i18n::code::Key::OpenFolder,
-            )
-            .to_owned(),
+            title: koru_i18n::code::t(crate::format::lang(), koru_i18n::code::Key::OpenFolder)
+                .to_owned(),
             start: None,
         });
         true

@@ -582,10 +582,11 @@ impl ExploreView {
                 Some(t(lang, Key::CreateWorkspace)),
             ),
             NavigatorMode::Bots => (t(lang, Key::BotsNoneYet), None),
-            NavigatorMode::Files => (t(lang, Key::A11yEmptyFiles), Some(t(lang, Key::A11yAddFiles))),
-            NavigatorMode::Canvases => {
-                (t(lang, Key::CanvasesEmpty), Some(t(lang, Key::CanvasNew)))
-            }
+            NavigatorMode::Files => (
+                t(lang, Key::A11yEmptyFiles),
+                Some(t(lang, Key::A11yAddFiles)),
+            ),
+            NavigatorMode::Canvases => (t(lang, Key::CanvasesEmpty), Some(t(lang, Key::CanvasNew))),
             NavigatorMode::Documents => (
                 t(lang, Key::A11yEmptyDocuments),
                 Some(t(lang, Key::A11yCreateDocument)),

@@ -96,7 +96,8 @@ impl CodeManualOrder {
     pub fn parse(worktrees_raw: &str, sessions_raw: &str) -> Self {
         let mut worktrees = BTreeMap::new();
         if !worktrees_raw.trim().is_empty()
-            && let Ok(raw_map) = serde_json::from_str::<BTreeMap<String, Vec<String>>>(worktrees_raw)
+            && let Ok(raw_map) =
+                serde_json::from_str::<BTreeMap<String, Vec<String>>>(worktrees_raw)
         {
             for (pid_str, list) in raw_map {
                 let Ok(pid) = pid_str.parse::<ProjectId>() else {
@@ -117,8 +118,9 @@ impl CodeManualOrder {
                 if group.is_empty() {
                     continue;
                 }
-                let deduped =
-                    dedup_preserve_order(list.iter().filter_map(|t| CodeSessionKey::parse_token(t)));
+                let deduped = dedup_preserve_order(
+                    list.iter().filter_map(|t| CodeSessionKey::parse_token(t)),
+                );
                 if !deduped.is_empty() {
                     sessions.insert(group, deduped);
                 }

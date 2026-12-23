@@ -3027,10 +3027,7 @@ impl Settings {
             ));
         }
         if !self.code_session_order.is_empty() {
-            out.push_str(&format!(
-                "code_session_order={}\n",
-                self.code_session_order
-            ));
+            out.push_str(&format!("code_session_order={}\n", self.code_session_order));
         }
         if self.code_hide_inactive {
             out.push_str("code_hide_inactive=1\n");

@@ -1847,11 +1847,20 @@ fn projects_heading_menu_matches_bots_popover_style() {
                 MenuAction::CodeExpandAll,
             ]
         );
-        for action in items.iter().filter(|item| !matches!(item, MenuAction::Divider)) {
-            assert!(action.padded_action(), "{action:?} uses Bots padded action style");
+        for action in items
+            .iter()
+            .filter(|item| !matches!(item, MenuAction::Divider))
+        {
+            assert!(
+                action.padded_action(),
+                "{action:?} uses Bots padded action style"
+            );
             assert!(action.icon().is_some(), "{action:?} carries a leading icon");
         }
-        assert_eq!(MenuAction::CodeHideInactiveWorktrees(hide).checked(), Some(hide));
+        assert_eq!(
+            MenuAction::CodeHideInactiveWorktrees(hide).checked(),
+            Some(hide)
+        );
         let menu = ContextMenu::aligned(
             &mut e,
             MenuSubject::CodeActions,
@@ -1859,7 +1868,10 @@ fn projects_heading_menu_matches_bots_popover_style() {
             items,
             Anchor::Cursor,
         );
-        assert!(menu.shows_icons(), "CodeActions menu renders icons like Bots");
+        assert!(
+            menu.shows_icons(),
+            "CodeActions menu renders icons like Bots"
+        );
         assert!(menu.panel((1200.0, 800.0)).w >= 208.0);
     }
 }

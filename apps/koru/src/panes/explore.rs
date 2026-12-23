@@ -3649,9 +3649,10 @@ impl ExploreView {
             match proj.body {
                 crate::code::projection::ProjectedProjectBody::Worktrees(mut wts) => {
                     let ci = koru_git::platform_case_insensitive();
-                    self.code_order.sort_worktrees(proj.project.id, &mut wts, |wt| {
-                        crate::code::order::worktree_item_key(&wt.summary.path, ci)
-                    });
+                    self.code_order
+                        .sort_worktrees(proj.project.id, &mut wts, |wt| {
+                            crate::code::order::worktree_item_key(&wt.summary.path, ci)
+                        });
                     let full_keys: Vec<String> = wts
                         .iter()
                         .map(|wt| crate::code::order::worktree_item_key(&wt.summary.path, ci))
@@ -3675,10 +3676,8 @@ impl ExploreView {
                             hidden_inactive += 1;
                             continue;
                         }
-                        visible_keys.push(crate::code::order::worktree_item_key(
-                            &wt.summary.path,
-                            ci,
-                        ));
+                        visible_keys
+                            .push(crate::code::order::worktree_item_key(&wt.summary.path, ci));
 
                         let wt_node = Self::code_worktree_node(proj.project.id, &wt.summary.path);
                         self.code_worktree_rows
@@ -3778,11 +3777,9 @@ impl ExploreView {
                         let hidden_node = Self::code_hidden_inactive_node(proj.project.id);
                         self.code_hidden_inactive_rows
                             .insert(hidden_node, (proj.project.id, hidden_inactive));
-                        let label = koru_i18n::code::t(
-                            lang,
-                            koru_i18n::code::Key::InactiveWorktreesHidden,
-                        )
-                        .replace("{count}", &hidden_inactive.to_string());
+                        let label =
+                            koru_i18n::code::t(lang, koru_i18n::code::Key::InactiveWorktreesHidden)
+                                .replace("{count}", &hidden_inactive.to_string());
                         self.rows.push(Row {
                             node: hidden_node,
                             depth: 1,
@@ -3816,26 +3813,12 @@ impl ExploreView {
                         file_state: FileState::Present,
                         note: None,
                     });
-                    let group_key =
-                        crate::code::order::project_session_group_key(proj.project.id);
-                    self.push_code_sessions(
-                        proj.project.id,
-                        group_key,
-                        1,
-                        local_chats,
-                        sessions,
-                    );
+                    let group_key = crate::code::order::project_session_group_key(proj.project.id);
+                    self.push_code_sessions(proj.project.id, group_key, 1, local_chats, sessions);
                 }
                 crate::code::projection::ProjectedProjectBody::LocalFolder(sessions) => {
-                    let group_key =
-                        crate::code::order::project_session_group_key(proj.project.id);
-                    self.push_code_sessions(
-                        proj.project.id,
-                        group_key,
-                        1,
-                        local_chats,
-                        sessions,
-                    );
+                    let group_key = crate::code::order::project_session_group_key(proj.project.id);
+                    self.push_code_sessions(proj.project.id, group_key, 1, local_chats, sessions);
                 }
             }
         }
@@ -9902,10 +9885,8 @@ impl ExploreView {
                     );
                 }
             } else if self.code_hidden_inactive_rows.contains_key(&row.node) {
-                let show = koru_i18n::code::t(
-                    crate::format::lang(),
-                    koru_i18n::code::Key::ShowAction,
-                );
+                let show =
+                    koru_i18n::code::t(crate::format::lang(), koru_i18n::code::Key::ShowAction);
                 let l = engine.simple_layout(show, theme::role::meta());
                 scene::draw_layout(
                     scene,

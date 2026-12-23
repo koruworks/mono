@@ -5424,12 +5424,7 @@ fn a_worktree(name: &str, path: &str, home: bool) -> koru_session_protocol::Work
     }
 }
 
-fn a_session_in(
-    name: &str,
-    project: ProjectId,
-    cwd: &str,
-    created_at_ms: i64,
-) -> SessionSummary {
+fn a_session_in(name: &str, project: ProjectId, cwd: &str, created_at_ms: i64) -> SessionSummary {
     let mut s = a_session(name, Some(project), created_at_ms);
     s.working_directory = Some(cwd.to_owned());
     s
@@ -5490,7 +5485,11 @@ fn dragging_a_worktree_reorders_it_including_above_home_and_new_worktrees_land_o
     let wt_main = a_worktree("main", "D:/repo", true);
     let wt_alpha = a_worktree("alpha", "D:/repo/.wt/alpha", false);
     let wt_beta = a_worktree("beta", "D:/repo/.wt/beta", false);
-    set_project_worktrees(&mut v, pid, vec![wt_main.clone(), wt_alpha.clone(), wt_beta.clone()]);
+    set_project_worktrees(
+        &mut v,
+        pid,
+        vec![wt_main.clone(), wt_alpha.clone(), wt_beta.clone()],
+    );
 
     assert_eq!(
         agent_labels(&v),
@@ -5525,11 +5524,7 @@ fn dragging_a_worktree_reorders_it_including_above_home_and_new_worktrees_land_o
 
     // A brand-new worktree arrives -> lands at the top of the project.
     let wt_gamma = a_worktree("gamma", "D:/repo/.wt/gamma", false);
-    set_project_worktrees(
-        &mut v,
-        pid,
-        vec![wt_main, wt_alpha, wt_beta, wt_gamma],
-    );
+    set_project_worktrees(&mut v, pid, vec![wt_main, wt_alpha, wt_beta, wt_gamma]);
     assert_eq!(
         agent_labels(&v),
         vec![
@@ -5578,7 +5573,11 @@ fn dragging_sessions_inside_a_worktree_interleaves_chats_and_terminals_and_appen
     chats_map.insert(norm_wt.clone(), vec![chat_a.clone()]);
     v.set_code_worktree_sessions_summary(chats_map, HashMap::new());
     v.set_agent_sessions(vec![term_1.clone(), term_2.clone()]);
-    set_project_worktrees(&mut v, pid, vec![a_worktree("improvements", wt_path, false)]);
+    set_project_worktrees(
+        &mut v,
+        pid,
+        vec![a_worktree("improvements", wt_path, false)],
+    );
 
     assert_eq!(
         agent_labels(&v),
@@ -5653,7 +5652,8 @@ fn dragging_sessions_inside_a_worktree_interleaves_chats_and_terminals_and_appen
 }
 
 #[test]
-fn keyboard_ctrl_shift_arrows_reorder_focused_worktree_and_session_and_disable_under_quick_filter() {
+fn keyboard_ctrl_shift_arrows_reorder_focused_worktree_and_session_and_disable_under_quick_filter()
+{
     use winit::keyboard::{Key, ModifiersState, NamedKey};
     let (mut v, here) = agents_pane();
     let mut proj = a_project("koru-mono", Some(here));
@@ -5723,7 +5723,12 @@ fn keyboard_ctrl_shift_arrows_reorder_focused_worktree_and_session_and_disable_u
     // While quick filter is active, Ctrl+Shift+Down must NOT reorder rows.
     let mut engine = koru_draw::text::TextEngine::new();
     v.arm_quick_filter(true);
-    assert!(v.quick_filter_key(&mut engine, &Key::Character("s".into()), Some("s"), ModifiersState::empty()));
+    assert!(v.quick_filter_key(
+        &mut engine,
+        &Key::Character("s".into()),
+        Some("s"),
+        ModifiersState::empty()
+    ));
     let before_filter_order: Vec<(String, u16)> = agent_labels(&v)
         .into_iter()
         .map(|(s, d)| (s.to_owned(), d))

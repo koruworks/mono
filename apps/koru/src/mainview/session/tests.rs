@@ -1072,7 +1072,10 @@ fn projects_heading_menu_uses_bots_style_and_runs_actions() {
     assert!(v.apply(&workspace.ws, Outcome::LibraryMenu { at: (200.0, 60.0) }));
     let menu = v.menu.as_ref().expect("Projects heading menu opened");
     assert_eq!(menu.subject, MenuSubject::CodeActions);
-    assert!(menu.shows_icons(), "Projects heading menu renders icons like Bots");
+    assert!(
+        menu.shows_icons(),
+        "Projects heading menu renders icons like Bots"
+    );
     assert_eq!(
         menu.items(),
         &[

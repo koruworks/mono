@@ -11,7 +11,11 @@ use super::*;
 fn worktree_sort_places_new_worktrees_at_top_and_preserves_saved_order() {
     let pid = ProjectId::mint();
     let mut order = CodeManualOrder::default();
-    let full = vec!["d:/repo".to_owned(), "d:/repo/.wt/a".to_owned(), "d:/repo/.wt/b".to_owned()];
+    let full = vec![
+        "d:/repo".to_owned(),
+        "d:/repo/.wt/a".to_owned(),
+        "d:/repo/.wt/b".to_owned(),
+    ];
     // Move `b` above `main` (`d:/repo`).
     assert!(order.commit_visible_worktree_order(
         pid,
@@ -35,12 +39,7 @@ fn worktree_sort_places_new_worktrees_at_top_and_preserves_saved_order() {
     order.sort_worktrees(pid, &mut items, |s| s.clone());
     assert_eq!(
         items,
-        vec![
-            "d:/repo/.wt/c",
-            "d:/repo/.wt/b",
-            "d:/repo",
-            "d:/repo/.wt/a"
-        ],
+        vec!["d:/repo/.wt/c", "d:/repo/.wt/b", "d:/repo", "d:/repo/.wt/a"],
         "new worktrees land at the top; saved ones keep their manual slots"
     );
 }
@@ -180,7 +179,11 @@ fn pruning_drops_deleted_projects_removed_worktrees_and_exited_terminals() {
         &[chat, live_term, dead_term],
         &[dead_term, live_term, chat],
     );
-    order.commit_session_order(drop_wt_group.clone(), &[chat, live_term], &[live_term, chat]);
+    order.commit_session_order(
+        drop_wt_group.clone(),
+        &[chat, live_term],
+        &[live_term, chat],
+    );
     order.commit_session_order(
         drop_proj_group.clone(),
         &[chat, live_term],

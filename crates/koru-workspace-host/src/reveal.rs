@@ -141,8 +141,8 @@ mod tests {
             r"C:\dev\out.md"
         );
         assert_eq!(
-            windows_explorer_path(Path::new("D:/projects/koru-mono/.wt/improvements")),
-            r"D:\projects\koru-mono\.wt\improvements"
+            windows_explorer_path(Path::new("D:/work/demo/app")),
+            r"D:\work\demo\app"
         );
     }
 }

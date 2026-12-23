@@ -5891,12 +5891,12 @@ impl MainView {
                     self.explore.toggle_code_hide_inactive();
                     true
                 }
-                MenuAction::CodeCollapseAll => {
-                    self.explore.apply_code_fold(crate::panes::fold::Fold::Collapse)
-                }
-                MenuAction::CodeExpandAll => {
-                    self.explore.apply_code_fold(crate::panes::fold::Fold::Expand)
-                }
+                MenuAction::CodeCollapseAll => self
+                    .explore
+                    .apply_code_fold(crate::panes::fold::Fold::Collapse),
+                MenuAction::CodeExpandAll => self
+                    .explore
+                    .apply_code_fold(crate::panes::fold::Fold::Expand),
                 _ => false,
             },
             MenuSubject::Worktree { project, path } => match action {
