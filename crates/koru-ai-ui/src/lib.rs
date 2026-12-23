@@ -3867,9 +3867,13 @@ impl ChatSurface {
         false
     }
 
-    /// Open a local file directly in Koru: pictures in the chat's viewer,
-    /// other files in the host's file tab / preview.
+    /// Open a local file directly in Koru: folders reveal in the OS file
+    /// manager, pictures open in the chat's viewer, and other files open in
+    /// the host's file tab / preview.
     pub(crate) fn open_local_file_in_koru(&mut self, path: std::path::PathBuf) -> bool {
+        if link_card::is_local_folder(&path) {
+            return self.reveal_local_path(path);
+        }
         if let Some(chat) = self.shown_chat_id()
             && let Err(path) = self.open_local_picture(chat, path)
         {

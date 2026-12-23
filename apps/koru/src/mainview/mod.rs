@@ -13137,8 +13137,15 @@ impl MainView {
             TabView::Canvas(c) => View::mouse_up(c, doc),
             TabView::Leaf(l) => Leaf::mouse_up(l, doc),
         };
+        let session_link = if let TabView::Session(s) = self.active_view() {
+            s.take_open_reference()
+        } else {
+            None
+        };
+        let opened_session_link = session_link
+            .is_some_and(|reference| self.open_reference(ws, reference, OpenWhere::NewTab));
         let code_actions = self.drain_code_surface_actions();
-        handled || was_dragging_tab || code_actions
+        handled || was_dragging_tab || code_actions || opened_session_link
     }
 }
 
@@ -14656,6 +14663,7 @@ impl View for MainView {
             TabView::Canvas(c) => View::set_mods(c, mods),
             TabView::AiChat(a) => View::set_mods(a, mods),
             TabView::Bot(b) => View::set_mods(b, mods),
+            TabView::Session(s) => View::set_mods(s, mods),
             _ => {}
         }
     }
@@ -21090,12 +21098,10 @@ impl MainView {
         delivered
     }
 
-    /// **Open `program` in `directory`**, beside what is on screen: a shell
-    /// or an agent's CLI from the window's own profiles — never anything
+    /// **Open `program` in `directory`** as a new tab in the focused group: a
+    /// shell or an agent's CLI from the window's own profiles — never anything
     /// else — in a folder that exists. The program's key as the Bots
     /// engine's `open_terminal` names it; empty is the person's usual shell.
-    /// A pane of one group splits to the right, so the conversation stays
-    /// in view; otherwise the tab joins the group in focus.
     pub(super) fn open_terminal_in(&mut self, directory: &std::path::Path, program: &str) -> bool {
         use koru_session_protocol::SessionProfileKey;
         if !directory.is_absolute() || !directory.is_dir() {
@@ -21119,10 +21125,8 @@ impl MainView {
         else {
             return false;
         };
-        let split =
-            (self.panes.iter_groups().count() == 1).then_some(koru_editor::SplitSide::Right);
         tracing::info!(target: "koru::terminal", program = key, "a Bot opened a terminal in a folder");
-        self.open_launch_tab_in(profile, None, split, Some(directory.to_path_buf()));
+        self.open_launch_tab_in(profile, None, None, Some(directory.to_path_buf()));
         true
     }
 

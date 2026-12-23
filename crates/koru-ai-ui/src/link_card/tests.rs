@@ -852,13 +852,14 @@ fn table_links_start_at_the_cell_edge_and_keep_their_targets_without_icons() {
     }
 }
 
-/// **A local folder's card opens it in a terminal** (Steven, 2026-12-18:
-/// "a shell icon right from the open external"): a path to a folder on
-/// this computer gets a third button right of *open*; pressing it asks the
-/// host for the person's usual shell in that folder. A file's card keeps
-/// its two buttons.
+/// **A local folder's card reveals it in Explorer/Finder and opens it in a
+/// terminal** (Steven, 2026-12-18 & 2026-12-22): a path to a folder on this
+/// computer gets a third button right of *open*; pressing *open* reveals the
+/// folder in the OS file manager instead of trying to open a directory as a
+/// file tab, and pressing the shell button asks the host for the person's usual
+/// shell in that folder. A file's card keeps its two buttons.
 #[test]
-fn a_local_folder_card_has_a_shell_button_that_opens_a_terminal_there() {
+fn a_local_folder_card_reveals_in_explorer_and_opens_a_terminal_there() {
     let root = std::env::temp_dir().join(format!("koru-link-card-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let file = root.join("notes.txt");
@@ -868,6 +869,7 @@ fn a_local_folder_card_has_a_shell_button_that_opens_a_terminal_there() {
         file.to_string_lossy().into_owned(),
     );
     let mut surface = surface_with(&format!("The folder: `{folder}`\n\nThe notes: `{file}`"));
+    surface.offer_reveal_paths(true);
 
     let file_point = point_on(&surface, &surface_url(&surface, &file));
     show_card(&mut surface, file_point);
@@ -883,12 +885,37 @@ fn a_local_folder_card_has_a_shell_button_that_opens_a_terminal_there() {
     let card = show_card(&mut surface, point);
     let buttons = surface.link_card_buttons();
     let names = buttons.iter().map(|(_, name)| *name).collect::<Vec<_>>();
-    assert_eq!(names, vec!["Copy link", "Open link", "Open in terminal"]);
+    assert_eq!(
+        names,
+        vec![
+            "Copy link",
+            koru_i18n::t(surface.lang, reveal_label_key()),
+            "Open in terminal",
+        ]
+    );
     let (open, shell) = (buttons[1].0, buttons[2].0);
     assert!(shell.x > open.x, "right of open");
     assert!(card.contains(middle(shell).0, middle(shell).1));
 
-    let (sx, sy) = middle(shell);
+    // Pressing the external-open button on a folder reveals it in the OS file
+    // manager instead of opening it as a file tab.
+    let (ox, oy) = middle(open);
+    surface.mouse_move(ox, oy);
+    assert!(surface.mouse_down(ox, oy));
+    surface.mouse_up();
+    assert_eq!(
+        surface.take_reveal_path_request(),
+        Some(std::path::PathBuf::from(&folder))
+    );
+    assert!(
+        surface.take_attachment_open_request().is_none(),
+        "a folder must not be handed to the file viewer"
+    );
+    assert!(opened().is_empty(), "nothing goes to the browser");
+
+    // Re-open card and press the shell button -> opens terminal in folder.
+    show_card(&mut surface, point);
+    let (sx, sy) = middle(surface.link_card_buttons()[2].0);
     surface.mouse_move(sx, sy);
     assert!(surface.mouse_down(sx, sy));
     surface.mouse_up();
