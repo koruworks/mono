@@ -7053,6 +7053,10 @@ impl MainView {
                 .copied()
         });
         self.file_menu_opened = single_file.map(|node| (node, at, from_button));
+        // A Koru folder has no attributes, so its menu leaves the row out.
+        let folder = !files
+            && count == 1
+            && self.is_folder_document(koru_core::DocumentId::from_uuid(nodes[0].as_uuid()));
         let mut m = ContextMenu::aligned(
             &mut self.engine,
             if files {
@@ -7063,6 +7067,8 @@ impl MainView {
             at,
             if files {
                 context_menu::explore_file_items(count, note, offers)
+            } else if folder {
+                context_menu::folder_items()
             } else {
                 context_menu::node_items(count)
             },

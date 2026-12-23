@@ -672,6 +672,11 @@ fn a_right_click_on_a_pages_empty_space_is_its_folders_menu() {
         &menu.subject,
         &MenuSubject::Nodes(vec![NodeId::from_uuid(trips.as_uuid())])
     );
+    // A folder has no tags, color, due date or priority to set.
+    assert_eq!(
+        menu.items(),
+        crate::mainview::context_menu::folder_items().as_slice()
+    );
 
     assert!(v.open_library_home());
     if let TabView::Library(page) = &mut v.tabs_mut().active_mut().view {

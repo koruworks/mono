@@ -2734,6 +2734,14 @@ pub fn node_items(count: usize) -> Vec<MenuAction> {
     }
 }
 
+/// A Koru folder's menu: a page's, without *Attributes* — tags, color, due
+/// and priority belong to a page, and a folder carries none of them.
+pub fn folder_items() -> Vec<MenuAction> {
+    let mut items = node_items(1);
+    items.retain(|action| *action != MenuAction::Attributes);
+    items
+}
+
 /// A workspace file is opaque content, not a page. Opening and copying remain
 /// file-specific; trashing reuses the same reversible manifest move as a page.
 /// What the Attributes row opens: the four attribute pickers R0 ships, A3/A4

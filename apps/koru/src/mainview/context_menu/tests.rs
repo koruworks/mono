@@ -1078,6 +1078,25 @@ fn a_multi_node_menu_names_the_number_in_the_header() {
 }
 
 #[test]
+fn a_folders_menu_is_a_pages_without_attributes() {
+    // Tags, color, due and priority are a page's; a folder has none of them.
+    assert_eq!(
+        folder_items(),
+        vec![
+            MenuAction::OpenInNewTab,
+            MenuAction::OpenDocumentInNewWindow,
+            MenuAction::Rename,
+            MenuAction::MoveTo,
+            MenuAction::CopyUrl,
+            MenuAction::ExportAs,
+            MenuAction::Divider,
+            MenuAction::MoveToTrash,
+            MenuAction::NewSocialPost,
+        ]
+    );
+}
+
+#[test]
 fn a_file_menu_opens_or_copies_the_opaque_file() {
     assert_eq!(
         file_items(1, None),
