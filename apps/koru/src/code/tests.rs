@@ -2180,7 +2180,7 @@ fn worktree_session_sources_cover_all_accounts_and_label_when_multiple() {
 
     // 4. Discovering across System default + managed account finds sessions in both homes
     //    and labels their subtitles cleanly.
-    let wt_path = r"D:\projects\demo\launcher";
+    let wt_path = r"D:\work\demo\launcher";
     let bucket = encode_claude_project_dir(wt_path);
     let default_bucket = person.join(CLAUDE).join("projects").join(&bucket);
     let sl_bucket = accounts.home(CLAUDE, &sl.id).join("projects").join(&bucket);
