@@ -1998,8 +1998,10 @@ than estimated. Markdown tables in responses use the same presentation as
 document tables: headers are bold, columns follow their content, delimiter
 alignment is honored, and inline emphasis, code, and links are rendered inside
 cells. A Codex file citation in an answer appears as a source or file link
-with its filename. Clicking a local file citation opens Koru's file preview;
-the link card shows and copies its path. Plain text files can be read there,
+with its filename. When a bot links to a local image by its full path,
+click the link text or **Open link** on its hover card to see the image in
+Koru's viewer. The card also lets you copy the file path. Clicking a local
+file citation opens Koru's file preview. You can read plain text files there,
 while other file types offer Save As and Open externally. If Koru cannot
 load the available-workspace catalog, the composer access popover reports that
 failure instead of presenting an empty list; restart the local stack and try
