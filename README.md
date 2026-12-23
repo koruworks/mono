@@ -15,14 +15,14 @@
 <table>
   <tr>
     <td width="50%" valign="top">
+      <img src=".github/readme/bots.webp" width="100%" alt="Remy drafts a launch email about using Atlas maps without a signal">
+      <p><strong><a href="guide/user/USERGUIDE.md#bot-conversations">Bots</a></strong><br>
+      Ask a Bot to draft an email from your brief.</p>
+    </td>
+    <td width="50%" valign="top">
       <img src=".github/readme/tasks.webp" width="100%" alt="Atlas launch checklist with two tasks complete and three still open">
       <p><strong><a href="guide/user/USERGUIDE.md#the-tasks-rail">Tasks</a></strong><br>
       See what's due today across all your notes.</p>
-    </td>
-    <td width="50%" valign="top">
-      <img src=".github/readme/files.webp" width="100%" alt="Claude suggests the lake photo because the open sky leaves room for a headline">
-      <p><strong><a href="guide/user/USERGUIDE.md#chatting-with-a-local-agent">AI Chat</a></strong><br>
-      Ask which photo leaves room for a headline.</p>
     </td>
   </tr>
   <tr>
@@ -32,9 +32,9 @@
       Let Claude Code or Codex check your task list.</p>
     </td>
     <td width="50%" valign="top">
-      <img src=".github/readme/bots.webp" width="100%" alt="Remy drafts a launch email about using Atlas maps without a signal">
-      <p><strong><a href="guide/user/USERGUIDE.md#bot-conversations">Bots</a></strong><br>
-      Ask a Bot to draft an email from your brief.</p>
+      <img src=".github/readme/files.webp" width="100%" alt="Claude suggests the lake photo because the open sky leaves room for a headline">
+      <p><strong><a href="guide/user/USERGUIDE.md#chatting-with-a-local-agent">AI Chats</a></strong><br>
+      Ask which photo leaves room for a headline.</p>
     </td>
   </tr>
 </table>
