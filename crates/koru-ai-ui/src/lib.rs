@@ -17154,7 +17154,7 @@ pub(crate) mod tests {
         // A composer line is a line of the app's text; a break is a new
         // paragraph, with the editor's small gap between paragraphs.
         let line = chat_line_height();
-        let gaps = theme::TASK_GAP * (COMPOSER_MAX_LINES - 1) as f32;
+        let gaps = theme::DocMetrics::chat().row_gap * (COMPOSER_MAX_LINES - 1) as f32;
         assert!(grown > base);
         assert!(
             grown

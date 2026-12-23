@@ -4047,10 +4047,12 @@ Other desktop platforms offer the same controls but begin with hinting on,
 Area antialiasing, zero offset, gamma 1 and zero cutoff. Judge changes at normal
 zoom, including accented letters and both light and dark themes.
 
-**Fonts and density** are on the **Appearance** page: a density control
+**Fonts and density** are on the **Appearance** page: a **Density** control
 (Compact / Normal) and five font dropdowns — the **app** font
 (tabs, sidebar, pills, panels), the **chat** font, and three document roles,
-**body**, **headings** and **code**. Each dropdown lists every family set in that
+**body**, **headings** and **code**. **Compact** tightens vertical spacing and
+line height across documents, terminals, chat, and controls while keeping your
+configured font sizes unchanged. Each dropdown lists every family set in that
 family's own face, so you see what you are choosing. On Windows, **Segoe UI**
 appears directly in these lists when installed; it does not require opening
 **More fonts…**. It remains an installed font, so another device without it

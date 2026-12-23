@@ -279,7 +279,7 @@ batch's counts.
 | kind: domain composition | 62 |
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
-| token values listed | 177 |
+| token values listed | 175 |
 | symbols | 2548 |
 | symbols with typed recipes | 27 |
 | inspector identities | 55 |

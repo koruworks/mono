@@ -556,8 +556,6 @@ const THEME_RECORDS: [Entry; 15] = [
                         literal("UI_HEADING"),
                         literal("UI_TITLE"),
                         literal("DOC_BODY"),
-                        literal("DOC_BODY_COMPACT"),
-                        literal("DOC_BODY_COMFORTABLE"),
                         literal("LG"),
                         literal("XL"),
                         literal("_2XL"),
