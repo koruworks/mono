@@ -912,6 +912,9 @@ pub struct ExploreView {
     // --------------------------------------------------------- Koru Projects
     /// Per-project Git worktree listings pushed from `MainView::code`.
     code_worktrees: HashMap<ProjectId, koru_session_protocol::WorktreeListOutcome>,
+    code_discovery: HashMap<ProjectId, crate::code::refresh::Discovery>,
+    code_loading: HashMap<NodeId, Instant>,
+    code_retries: HashMap<NodeId, ProjectId>,
     /// Projects whose Git remote resolves to a GitHub repository (drawn with
     /// the GitHub icon in the Code navigator instead of a plain folder/branch).
     code_github_projects: HashSet<ProjectId>,
@@ -1721,11 +1724,13 @@ impl ExploreView {
     pub fn set_code_projection_inputs(
         &mut self,
         worktrees: HashMap<ProjectId, koru_session_protocol::WorktreeListOutcome>,
+        discovery: HashMap<ProjectId, crate::code::refresh::Discovery>,
         statuses: HashMap<String, koru_session_protocol::WorktreeStatus>,
         chat_activity: HashMap<String, crate::code::projection::ChatActivity>,
         row_errors: HashMap<String, String>,
     ) -> bool {
         if self.code_worktrees == worktrees
+            && self.code_discovery == discovery
             && self.code_statuses == statuses
             && self.code_chat_activity == chat_activity
             && self.code_row_errors == row_errors
@@ -1733,6 +1738,7 @@ impl ExploreView {
             return false;
         }
         self.code_worktrees = worktrees;
+        self.code_discovery = discovery;
         self.code_statuses = statuses;
         self.code_chat_activity = chat_activity;
         self.code_row_errors = row_errors;
@@ -2983,8 +2989,11 @@ impl ExploreView {
         NodeId::from_uuid(uuid::Uuid::from_bytes(bytes))
     }
 
-    fn code_info_node(project: ProjectId) -> NodeId {
+    fn code_info_node(project: ProjectId, discovery: bool) -> NodeId {
         let mut hasher = blake3::Hasher::new();
+        if discovery {
+            hasher.update(b"discovery");
+        }
         hasher.update(b"koru-code-info\0");
         hasher.update(project.as_uuid().as_bytes());
         let hash = hasher.finalize();
@@ -3308,6 +3317,9 @@ impl ExploreView {
                 path: path.clone(),
             };
         }
+        if let Some(project) = self.code_retries.get(&node) {
+            return Outcome::RetryWorktrees(*project);
+        }
         if self.code_info_rows.contains(&node) {
             return Outcome::Consumed;
         }
@@ -3347,6 +3359,9 @@ impl ExploreView {
                 project: *project,
                 path: path.clone(),
             };
+        }
+        if let Some(project) = self.code_retries.get(&node) {
+            return Outcome::RetryWorktrees(*project);
         }
         if self.code_info_rows.contains(&node) {
             return Outcome::Consumed;
@@ -3420,6 +3435,8 @@ impl ExploreView {
         self.code_session_row_meta.clear();
         self.code_group_sessions.clear();
         self.code_hidden_inactive_rows.clear();
+        self.code_loading.clear();
+        self.code_retries.clear();
 
         // Allocate schedule presentation identities before collapse-all reads
         // them. The map keeps the same row stable across list invalidations.
@@ -3565,13 +3582,30 @@ impl ExploreView {
             } else {
                 Vec::new()
             };
-            let has_children = match &proj.body {
-                crate::code::projection::ProjectedProjectBody::Worktrees(wts) => !wts.is_empty(),
-                crate::code::projection::ProjectedProjectBody::GitUnavailable { .. } => true,
-                crate::code::projection::ProjectedProjectBody::LocalFolder(sessions) => {
-                    !sessions.is_empty() || !local_chats.is_empty()
+            use crate::code::refresh::Discovery;
+            use koru_i18n::code::Key as CodeKey;
+            let discovery = self.code_discovery.get(&proj.project.id).copied();
+            let cached = self.code_worktrees.contains_key(&proj.project.id);
+            let message = match discovery {
+                Some(Discovery::Loading(_)) if cached || !expanded => {
+                    self.agent_runs_working.insert(node);
+                    None
                 }
+                Some(Discovery::Loading(_)) => Some(CodeKey::LoadingWorktrees),
+                Some(Discovery::Slow(_)) => Some(CodeKey::StillLoadingWorktrees),
+                Some(Discovery::Failed) => Some(CodeKey::RetryWorktrees),
+                None => None,
             };
+            let has_children = discovery.is_some()
+                || match &proj.body {
+                    crate::code::projection::ProjectedProjectBody::Worktrees(wts) => {
+                        !wts.is_empty()
+                    }
+                    crate::code::projection::ProjectedProjectBody::GitUnavailable { .. } => true,
+                    crate::code::projection::ProjectedProjectBody::LocalFolder(sessions) => {
+                        !sessions.is_empty() || !local_chats.is_empty()
+                    }
+                };
             self.rows.push(Row {
                 node,
                 depth: 0,
@@ -3586,6 +3620,31 @@ impl ExploreView {
             });
             if !expanded {
                 continue;
+            }
+            if let Some(key) = message {
+                let info = Self::code_info_node(proj.project.id, true);
+                self.code_info_rows.insert(info);
+                match discovery {
+                    Some(Discovery::Loading(start) | Discovery::Slow(start)) => {
+                        self.code_loading.insert(info, start);
+                    }
+                    Some(Discovery::Failed) => {
+                        self.code_retries.insert(info, proj.project.id);
+                    }
+                    None => {}
+                }
+                self.rows.push(Row {
+                    node: info,
+                    depth: 1,
+                    label: koru_i18n::code::t(lang, key).to_owned(),
+                    kind: Kind::Task,
+                    mime: None,
+                    icon: None,
+                    has_children: false,
+                    expanded: true,
+                    file_state: FileState::Present,
+                    note: None,
+                });
             }
             match proj.body {
                 crate::code::projection::ProjectedProjectBody::Worktrees(mut wts) => {
@@ -3742,7 +3801,7 @@ impl ExploreView {
                     found_version: _,
                     sessions,
                 } => {
-                    let info_node = Self::code_info_node(proj.project.id);
+                    let info_node = Self::code_info_node(proj.project.id, false);
                     self.code_info_rows.insert(info_node);
                     self.rows.push(Row {
                         node: info_node,
@@ -7667,7 +7726,8 @@ impl ExploreView {
     /// requirement 3's "idle surfaces do no timer work", and it is the same
     /// answer `koru_runs_ui`'s worker stops polling on.
     fn runs_turning(&self) -> bool {
-        self.mode == NavigatorMode::Code && !self.agent_runs_working.is_empty()
+        self.mode == NavigatorMode::Code
+            && (!self.agent_runs_working.is_empty() || !self.code_loading.is_empty())
     }
 
     /// How far round every working run's ring is at `now`, in radians.
@@ -9557,7 +9617,15 @@ impl ExploreView {
             draw_caret(scene, spun, engine, caret, p.text_dim);
         }
         let icon_x = parts.icon.x;
-        let text_x = parts.label.x;
+        let loading = self
+            .code_loading
+            .get(&row.node)
+            .filter(|_| self.mode == NavigatorMode::Code);
+        let text_x = if loading.is_some() {
+            icon_x + koru_ui::PulsingDots::WIDTH + theme::Space::S2.px(theme::Profile::Desktop)
+        } else {
+            parts.label.x
+        };
         // Bounded by the `…`'s reserved lane, so the label is the same width
         // hovered and idle and cannot shuffle as the pointer goes past.
         // **One signal, not two.** The open document used to be semibold as well
@@ -9566,7 +9634,11 @@ impl ExploreView {
         // column — and a weight change on top of that is a second answer to a
         // question already answered, and one that makes the row jump as the
         // selection moves.
-        let label = engine.elided_layout(&row.label, theme::role::ui(), parts.label.w);
+        let label = engine.elided_layout(
+            &row.label,
+            theme::role::ui(),
+            (parts.label.w + parts.label.x - text_x).max(0.0),
+        );
         let label_metrics = label.lines().next().map(|line| *line.metrics());
         let line_h = label_metrics.map_or(0.0, |metrics| metrics.line_height);
         let label_y = r.y + (r.h - line_h) * 0.5;
@@ -9579,7 +9651,15 @@ impl ExploreView {
             // folder glyph. `row.kind` is only the drag-machinery guard on
             // this projection — see `rebuild_agent_rows`.
             let slot = Rect::new(icon_x, r.y, PAGE_ICON_SLOT, r.h);
-            if let Some(&state) = self.code_session_states.get(&row.node) {
+            if let Some(&start) = loading {
+                koru_ui::PulsingDots::new(start).draw(
+                    scene,
+                    root,
+                    slot,
+                    Instant::now(),
+                    p.text_dim,
+                );
+            } else if let Some(&state) = self.code_session_states.get(&row.node) {
                 let icon_box = Rect::new(
                     slot.x + (slot.w - 14.0) * 0.5,
                     slot.y + (slot.h - 14.0) * 0.5,

@@ -15,9 +15,6 @@ pub(super) const CODE_NEW: Key = Key::surface("explore", "code-new");
 pub(super) const ACTIONS: Key = Key::surface("explore", "actions");
 pub(super) const BOTS_MORE: Key = Key::surface("explore", "bots-more");
 
-/// Matches the Bots header icon buttons (`30×30`, `Space::S0_5` gap).
-const CODE_HEADER_ACTION: theme::Metric = theme::Metric::new("Projects header action", 30.0);
-
 struct CodeFilterGlyph {
     active: bool,
 }
@@ -132,9 +129,8 @@ impl ExploreView {
         // `30×30` buttons, `Space::S0_5` gap, `IconSize::M` glyphs, and hover
         // tooltips. Filter toggles hiding inactive worktrees, `+` opens a
         // project folder, and `…` opens the Bots-style context menu.
-        if code_mode
-            && width >= CODE_HEADER_ACTION.value * 3.0 + Space::S3.px(theme::Profile::Desktop)
-        {
+        let code_action = crate::bots::roster::inbox::HEADER_ACTION_SIZE;
+        if code_mode && width >= code_action.value * 3.0 + Space::S3.px(theme::Profile::Desktop) {
             let filter_label = koru_i18n::code::t(
                 crate::format::lang(),
                 if self.code_hide_inactive {
@@ -146,8 +142,8 @@ impl ExploreView {
             heading = heading.child(
                 boxed("Filter inactive worktrees")
                     .id(CODE_FILTER)
-                    .w(CODE_HEADER_ACTION)
-                    .h(CODE_HEADER_ACTION)
+                    .w(code_action)
+                    .h(code_action)
                     .items_center()
                     .hit()
                     .focusable()
@@ -170,14 +166,12 @@ impl ExploreView {
                     .child(spacer()),
             );
         }
-        if code_mode
-            && width >= CODE_HEADER_ACTION.value * 2.0 + Space::S3.px(theme::Profile::Desktop)
-        {
+        if code_mode && width >= code_action.value * 2.0 + Space::S3.px(theme::Profile::Desktop) {
             heading = heading.child(
                 boxed("Open project")
                     .id(CODE_NEW)
-                    .w(CODE_HEADER_ACTION)
-                    .h(CODE_HEADER_ACTION)
+                    .w(code_action)
+                    .h(code_action)
                     .items_center()
                     .hit()
                     .focusable()
@@ -203,7 +197,7 @@ impl ExploreView {
         // create one in.
         let creates_bot = self.mode == NavigatorMode::Bots && self.current.is_some();
         let action_size = if code_mode {
-            CODE_HEADER_ACTION
+            code_action
         } else {
             metrics::RAIL_SQUARE
         };

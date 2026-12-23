@@ -53,6 +53,8 @@ pub struct DocumentChoice {
 pub struct ExtraChoice {
     /// The host's own id for the choice. Never shown.
     pub id: String,
+    /// A Bot's face in place of the section glyph, carried through filtering.
+    pub face: Option<u8>,
     pub title: String,
     /// A short state the row says beside the section's label, such as
     /// *Paused*. `None` for a choice with nothing to say.
@@ -203,6 +205,7 @@ impl BotThreads {
     fn link_row(&self) -> ExtraChoice {
         ExtraChoice {
             id: self.anchor.id.clone(),
+            face: self.anchor.face,
             title: koru_i18n::fill(
                 koru_i18n::t(koru_i18n::current(), koru_i18n::Key::ObjectLinkToBot),
                 &[self.anchor.title.as_str()],
@@ -2062,6 +2065,7 @@ mod tests {
     fn extra(id: &str, title: &str, note: Option<&str>) -> ExtraChoice {
         ExtraChoice {
             id: id.to_owned(),
+            face: None,
             title: title.to_owned(),
             note: note.map(str::to_owned),
         }

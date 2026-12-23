@@ -7575,6 +7575,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             mime,
             width: Some(w),
             height: Some(h),
+            display_size: None,
             name: None,
         })
     }
@@ -8498,14 +8499,18 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         crate::clipboard_rtf::RawBlock::Picture(p) => {
                             match self.store_image_bytes(&p.bytes) {
                                 Some(mut img) => {
-                                    // Use the source's display dimensions
-                                    // (`\picwgoal`/`\pichgoal`) when available so
-                                    // the image isn't stretched to full-res.
-                                    if let Some(w) = p.width {
-                                        img.width = Some(w);
-                                    }
-                                    if let Some(h) = p.height {
-                                        img.height = Some(h);
+                                    // Preserve true pixels on the blob and
+                                    // carry any smaller declared display size
+                                    // (`\picwgoal`×`\picscalex`) separately so
+                                    // images are neither stretched to full-res
+                                    // nor enlarged past 1:1 on HiDPI.
+                                    if let (Some(nw), Some(nh)) = (img.width, img.height) {
+                                        img.display_size =
+                                            crate::image_import::resolve_display_size(
+                                                (nw, nh),
+                                                p.width,
+                                                p.height,
+                                            );
                                     }
                                     img.name = p.name.clone();
                                     out.push(RichBlock::Image(img));
@@ -8558,11 +8563,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         crate::clipboard_rtf::RawBlock::Picture(p) => {
                             match self.store_image_bytes(&p.bytes) {
                                 Some(mut img) => {
-                                    if let Some(w) = p.width {
-                                        img.width = Some(w);
-                                    }
-                                    if let Some(h) = p.height {
-                                        img.height = Some(h);
+                                    if let (Some(nw), Some(nh)) = (img.width, img.height) {
+                                        img.display_size =
+                                            crate::image_import::resolve_display_size(
+                                                (nw, nh),
+                                                p.width,
+                                                p.height,
+                                            );
                                     }
                                     img.name = p.name.clone();
                                     out.push(RichBlock::Image(img));
@@ -25056,14 +25063,33 @@ mod tests {
         after.saved_text.1 = after.heading_weight;
         assert!(after.choice_moved(&before));
         let mut after = before.clone();
-        after.base[0] = if before.base[0].is_none() {
-            Some(0x123456)
-        } else {
-            None
+        // Previewing a base color repaints the frame. Accepting the same
+        // color saves the choice without another paint or layout change.
+        let next_color = |saved: Option<u32>, shown: Option<u32>| {
+            (0..=2)
+                .map(Some)
+                .find(|&rgb| rgb != saved && rgb != shown)
+                .unwrap()
         };
+        after.base_paint[0] = next_color(before.base[0], before.base_paint[0]);
         assert!(!after.typography_moved(&before));
         assert!(after.paint_moved(&before));
-        assert!(after.choice_moved(&before));
+        assert!(!after.choice_moved(&before));
+        let preview = after.clone();
+        after.base[0] = preview.base_paint[0];
+        assert!(after.choice_moved(&preview));
+        assert!(!after.paint_moved(&preview));
+        assert!(!after.typography_moved(&preview));
+
+        // Accent previews also change the color of laid-out text.
+        let mut after = before.clone();
+        after.accent_paint[0] = next_color(before.accent[0], before.accent_paint[0]);
+        assert!(after.typography_moved(&before));
+        assert!(!after.choice_moved(&before));
+        let preview = after.clone();
+        after.accent[0] = preview.accent_paint[0];
+        assert!(after.choice_moved(&preview));
+        assert!(!after.typography_moved(&preview));
     }
 
     #[test]
@@ -26268,12 +26294,12 @@ struct AppearanceShown {
     /// The Koru logo tone per theme: paint only, like the base color, and
     /// a saved choice.
     logo: [Option<u32>; 2],
-    /// The base color per theme: paint only, like the icons' artwork, and
-    /// a saved choice, which the icons' artwork is not.
+    /// The base color per theme: saved choice vs rendered (with live preview).
     base: [Option<u32>; 2],
-    /// The accent per theme: a saved choice, and text is drawn in it, so a
-    /// change lays text out again like a face does.
+    base_paint: [Option<u32>; 2],
+    /// The accent per theme: saved choice vs rendered (with live preview).
     accent: [Option<u32>; 2],
+    accent_paint: [Option<u32>; 2],
     choices: (
         [koru_settings::FontSetting; 5],
         (Option<u8>, Option<u8>),
@@ -26304,7 +26330,15 @@ impl AppearanceShown {
             icon_paint: koru_draw::icons::rendered_pack(),
             logo: [theme::logo_color(false), theme::logo_color(true)],
             base: [theme::base_color(false), theme::base_color(true)],
+            base_paint: [
+                theme::rendered_base_color(false),
+                theme::rendered_base_color(true),
+            ],
             accent: [theme::accent_color(false), theme::accent_color(true)],
+            accent_paint: [
+                theme::rendered_accent_color(false),
+                theme::rendered_accent_color(true),
+            ],
             choices: (
                 [
                     theme::font_setting(FontSlot::Ui),
@@ -26326,19 +26360,18 @@ impl AppearanceShown {
             || self.doc_text_size != before.doc_text_size
             || self.app_text_size != before.app_text_size
             || self.density != before.density
-            || self.accent != before.accent
+            || self.accent_paint != before.accent_paint
     }
 
     /// Artwork, backgrounds and text rasterization need paint, never layout.
     fn paint_moved(&self, before: &Self) -> bool {
         self.icon_paint != before.icon_paint
             || self.logo != before.logo
-            || self.base != before.base
+            || self.base_paint != before.base_paint
             || self.raster != before.raster
     }
 
-    /// A saved choice changed, whether or not anything drawn did. The base
-    /// color is both: a swatch has no preview, so what is drawn is the choice.
+    /// A saved choice changed, whether or not anything drawn did.
     fn choice_moved(&self, before: &Self) -> bool {
         self.choices != before.choices
             || self.saved_text != before.saved_text

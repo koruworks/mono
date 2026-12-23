@@ -949,11 +949,13 @@ fn bots() -> ExtraSection {
         choices: vec![
             ExtraChoice {
                 id: CFO.into(),
+                face: None,
                 title: "CFO".into(),
                 note: None,
             },
             ExtraChoice {
                 id: LEGAL.into(),
+                face: None,
                 title: "Legal".into(),
                 note: Some("Paused".into()),
             },

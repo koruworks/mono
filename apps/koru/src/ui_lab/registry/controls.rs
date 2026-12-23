@@ -447,7 +447,7 @@ const ACTION_RECORDS: [Entry; 4] = [
     ),
 ];
 
-const CHOICE_RECORDS: [Entry; 13] = [
+const CHOICE_RECORDS: [Entry; 14] = [
     storied(
         record(
             "C-CHIP",
@@ -565,6 +565,25 @@ const CHOICE_RECORDS: [Entry; 13] = [
             &[],
             COLOR_PICKER_ROW_STORY,
         )],
+    ),
+    record(
+        "C-COLOR-POPOVER",
+        "KoruColorPopover",
+        Key::UiLabColorPopoverName,
+        Key::UiLabColorPopoverPurpose,
+        Kind::Widget,
+        C_CHOICE,
+        &["KoruColorPopover"],
+        ui(
+            "koru_ui::color_popover",
+            "crates/koru-ui/src/color_popover.rs",
+        ),
+        SETTINGS_DESKTOP,
+        &[
+            widget("koru_ui::color_popover::ColorPopover"),
+            support("koru_ui::color_popover::ColorPopoverMode"),
+            support("koru_ui::color_popover::ColorPopoverOutcome"),
+        ],
     ),
     storied(
         record(
@@ -1376,7 +1395,7 @@ const SUPPORT_RECORDS: [Entry; 6] = [
 
 /// Every control record, in the order the navigator lists them.
 pub(super) const RECORDS: &[Entry] = &{
-    let mut all = [BUTTON_ENTRY; 58];
+    let mut all = [BUTTON_ENTRY; 59];
     let mut at = 1;
     let groups: [&[Entry]; 8] = [
         &ACTION_RECORDS,

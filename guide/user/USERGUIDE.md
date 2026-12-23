@@ -1721,7 +1721,10 @@ is chosen as from that agent's own list, so it switches the chat's agent only
 while the chat has no message yet. The pointer is the usual arrow everywhere in the
 picker except the search box. The list keeps the picker's size and scrolls
 when there is more than fits. The ↻ at the end of the search box asks the agent
-for its list again — after you connect a new provider in OpenCode, say. Once a
+for its list again — after you connect a new provider in OpenCode, say.
+OpenCode lists free models and providers it detects automatically. With
+OpenCode 2, search results show the provider beside the model name so you
+can tell which service will handle the chat. Once a
 chat has its first message it stays with its agent, so the picker drops the
 row of agents (and ☆ and +) and lists only that agent's models; the search
 looks only there too. **You can switch to another of that agent's models**:
@@ -3004,7 +3007,8 @@ beside the page. Type `@` and part of a name:
   the session ends — and after Koru restarts, which ends every session — the
   link reads *Session ended*, dimmed, and says *This terminal session has
   ended.* when clicked.
-- **A Bot.** Highlight the Bot and type `#` — after typing part of its name,
+- **A Bot.** The `@` list shows each Bot's avatar beside its name.
+  Highlight the Bot and type `#` — after typing part of its name,
   or after arrowing to it — to list its conversations. The first row is
   **Link to** and the Bot's name: `Enter` on it links the Bot itself, with
   its face, and hands over no work. The rows under it are its conversations,
@@ -4043,10 +4047,12 @@ Other desktop platforms offer the same controls but begin with hinting on,
 Area antialiasing, zero offset, gamma 1 and zero cutoff. Judge changes at normal
 zoom, including accented letters and both light and dark themes.
 
-**Fonts and density** are on the **Appearance** page: a density control
+**Fonts and density** are on the **Appearance** page: a **Density** control
 (Compact / Normal) and five font dropdowns — the **app** font
 (tabs, sidebar, pills, panels), the **chat** font, and three document roles,
-**body**, **headings** and **code**. Each dropdown lists every family set in that
+**body**, **headings** and **code**. **Compact** tightens vertical spacing and
+line height across documents, terminals, chat, and controls while keeping your
+configured font sizes unchanged. Each dropdown lists every family set in that
 family's own face, so you see what you are choosing. On Windows, **Segoe UI**
 appears directly in these lists when installed; it does not require opening
 **More fonts…**. It remains an installed font, so another device without it
@@ -4074,10 +4080,24 @@ rounded and mono; code defaults to JetBrains Mono.
 **Appearance** page. Only the active theme's swatches are shown; switching
 themes reveals its saved choices. Base color tints the window's frame — the
 title bar, the rails and the margins around your pages. The first swatch is
-the theme's own color; the others are a few tints chosen for that theme. Each
+the theme's own color, followed by presets and a custom swatch. Each
 theme keeps its own choice, so switching between light and dark shows the
 color you picked for each. The choice is saved with your other appearance
 settings and follows you to your other computers.
+
+Select **+** at the end of either row to preview a custom color. Drag on the
+color field and hue strip, or enter a six-digit hex value such as `#3B6BB5`.
+If contrast is low, click **fix** beside the ratio to improve readability.
+Choose **Done** or click outside to save your change. Press **Escape** to
+cancel or choose **Reset to default** to restore the theme's color. The last
+swatch keeps your last custom color even when you switch to a preset. Select
+it and choose **Done** to use that color again. You can also
+choose a custom accent from the **Customize** card on the welcome page.
+
+The bottom of the picker shows up to seven recent custom colors, most recent
+first. Base, accent, profile and workspace pickers share this row. Select a
+color to preview it, or hover over it and click **×** to remove it from
+the row. Removing a color leaves any place already using it unchanged.
 
 **The chat font** is the row under the app font. It sets the face of the
 messages in a chat — yours, the agent's answers, its notes between tools, a
@@ -4134,7 +4154,8 @@ language. When the dictionary for that language is not on this computer, a
 **Dictionary** row says so, with its size, and **Download** fetches it —
 checked against a fixed fingerprint before it is installed — and spell
 checking starts without a restart; if the download fails the row says so and
-offers **Try again**. Words added
+offers **Try again**. Every language recognizes “koru” (including “Koru”),
+“Māori” and “Maori” by default. Words added
 with **Add to dictionary** belong to the active Profile and follow it to linked
 devices. **Clear personal dictionary** asks for confirmation, then removes all
 of those added words from that Profile on every linked device. The language's
@@ -4403,6 +4424,12 @@ worktrees that have no active sessions; hidden worktrees collapse into a single
 clickable count under their project and still appear when you type to filter
 the sidebar.
 
+While Koru looks for worktrees, the sidebar shows **Loading worktrees…**
+under the project. After five seconds the message changes to **Still loading
+worktrees…**. Names appear first, with status and session counts filling in
+as they arrive. When you reopen a project, the previous list stays available
+while the spinner runs. If the lookup fails, choose **Retry loading worktrees**.
+
 **A tab that works in a project says which.** An agent or a terminal started in
 a worktree is titled with it, as in *evernote / Claude*, and one in the
 project's own folder with the project's name, so two worktrees running the same
@@ -4509,11 +4536,10 @@ fails, report the provider version, the action you attempted, and the visible
 failure without including document content or credentials.
 
 **Model** appears for agents that expose model choices; OpenCode is the first.
-Its default is initially selected. Search models from providers connected in
-OpenCode, browse the provider groups, and select the one to use. Automatically
-detected cloud credentials and free providers without an explicit connection
-do not appear in this chooser. Changing the working folder refreshes
-the catalog; **Refresh models** checks it again after an OpenCode configuration
+Its default is initially selected. Search by model name, ID or provider, or
+browse the provider groups. The list includes free models and cloud providers
+that OpenCode detects automatically. Changing the working folder refreshes
+the catalog. **Refresh models** checks it again after an OpenCode configuration
 change. An unavailable explicit choice must be replaced or deliberately reset
 to the default before submission. Changing the agent clears the previous
 agent's choice.
@@ -6531,6 +6557,12 @@ chosen color, or the default background shown in Settings. Each menu row shows i
 or *No sign-in*, and workspace count when known. The current profile has a
 checkmark and a tinted background.
 
+In **Change Icon & Color** for a profile or workspace, select **+** at the end
+of the color row to pick a custom color. Drag in the picker, enter a hex value
+or select a recent color. The tile previews the change. Choose **Done** to
+return to the panel, then **Save** to keep it. **Escape** closes the picker
+and restores the previous choice.
+
 Choose another profile's name to switch this window to its usable workspace,
 or its waiting/recovery screen. Choose its **Open profile in a new window**
 icon to open a separate window while keeping this one unchanged. On the
@@ -7763,7 +7795,8 @@ right-click a paragraph or selection and point to **Assign to @** to
 see the Bots beside the menu, or press **`Ctrl+Shift+A`** (`⌘⇧A` on macOS)
 from a paragraph, selection, document title, or selected task. On a task,
 choose **Assign to @** to open the same list.
-Pick a Bot or choose **New bot** to create one. You can also type
+Pick a Bot or choose **New bot** to create one. If the list is long,
+scroll down to find **New bot** below the last Bot. You can also type
 `@` in a paragraph and choose a Bot, or type `/assign` in a paragraph or
 a list item and choose **Assign to @** from the slash menu: the typed
 command is removed and the same list opens for that line. The slash menu

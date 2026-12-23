@@ -1394,14 +1394,16 @@ impl BuiltInDocument {
         self.bubble = None;
         self.bubble_pinned = None;
         let viewport = self.viewer_viewport();
-        self.viewer = Some(MediaViewer::open(
+        let mut viewer = MediaViewer::open(
             Stage::Bitmap { image },
             ViewerOptions {
                 actions: ActionSet::DIAGRAM,
                 title: title.clone(),
             },
             viewport,
-        ));
+        );
+        viewer.set_display_scale(self.editor.view.display_scale);
+        self.viewer = Some(viewer);
         self.viewer_node = Some(node);
         self.viewer_image = Some((hash, title));
         true
@@ -1508,7 +1510,7 @@ impl BuiltInDocument {
     /// this after its chrome; nothing is drawn unless the viewer is up and
     /// lifted.
     pub fn draw_lifted_viewer(&mut self, scene: &mut vello::Scene, root: vello::kurbo::Affine) {
-        if let (Some(viewer), Some(_)) = (&self.viewer, &self.viewer_lift) {
+        if let (Some(viewer), Some(_)) = (&mut self.viewer, &self.viewer_lift) {
             viewer.draw(scene, root, &mut self.editor.view.engine);
         }
     }

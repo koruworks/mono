@@ -403,6 +403,7 @@ fn outcome_picks_from_preview(out: &Outcome) -> bool {
             | Outcome::OpenWorktree { .. }
             | Outcome::NewAgentProject
             | Outcome::NewWorktree(_)
+            | Outcome::RetryWorktrees(_)
             | Outcome::WorktreeMenu { .. }
             | Outcome::OpenRun(_)
             | Outcome::OpenAiChat(_)
@@ -9717,6 +9718,7 @@ impl MainView {
                 }
             }
             Outcome::NewWorktree(project_id) => self.open_new_worktree_tab(project_id),
+            Outcome::RetryWorktrees(project) => self.refresh_opened_project(project),
             Outcome::AgentTreeMenu { project, at } => self.open_agent_tree_menu(project, at),
             Outcome::OpenWorktree { project, path } => self.open_worktree_row(project, path),
             Outcome::WorktreeMenu { project, path, at } => {
@@ -18569,6 +18571,7 @@ impl View for MainView {
 
     fn restore(&mut self, ws: &Workspace, settings: &Settings) {
         koru_editor::emoji::restore_usage(&settings.emoji_recents);
+        settings.color_history.restore_with_theme();
         chat_status::restore(&settings.chat_seen);
         chat_status::restore_replies(&settings.chat_replies);
         bot_onboard::restore(&settings.bot_setup);
@@ -18665,6 +18668,7 @@ impl View for MainView {
 
     fn capture(&self, settings: &mut Settings) {
         settings.emoji_recents = koru_editor::emoji::recent_usage();
+        settings.color_history = koru_ui::color_popover::ColorHistory::current();
         settings.emoji_skin_tone =
             koru_editor::emoji::skin_tone_token(koru_editor::emoji::preferred_skin_tone())
                 .to_owned();

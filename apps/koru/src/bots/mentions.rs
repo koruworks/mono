@@ -124,6 +124,7 @@ pub(crate) fn section(lang: Lang, asker: Option<&Asker>, listed: &[Listed]) -> E
         .into_iter()
         .map(|bot| ExtraChoice {
             id: bot.id.as_uuid().to_string(),
+            face: None,
             title: bot.name.trim().to_owned(),
             note: bot
                 .paused

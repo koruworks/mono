@@ -921,7 +921,24 @@ fn a_folder_opened_from_open_project_becomes_a_project_at_once() {
         } else {
             WorktreeListOutcome::NotARepository
         };
-        v.code.worktrees.insert(created.0, answer);
+        v.maintain_code(std::time::Instant::now());
+        let request_id = drain(&commands)
+            .into_iter()
+            .find_map(|command| match command {
+                BackendCommand::Code {
+                    request_id,
+                    request: koru_session_backend::CodeRequest::ListWorktrees { project },
+                } if project == created.0 => Some(request_id),
+                _ => None,
+            })
+            .expect("the newly listed project is requested");
+        v.handle_code_backend_event(
+            request_id,
+            Ok(koru_session_backend::CodeResponse::Worktrees {
+                project: created.0,
+                outcome: answer,
+            }),
+        );
         v.maintain_code(std::time::Instant::now());
 
         match &v.tabs().active_tab().view {

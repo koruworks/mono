@@ -11587,6 +11587,7 @@ fn ctrl_shift_e_in_project_session_switches_to_code_and_selects_session() {
         Default::default(),
         Default::default(),
         Default::default(),
+        Default::default(),
     );
     v.explore.set_agent_sessions(vec![SessionSummary {
         id: session_id,
