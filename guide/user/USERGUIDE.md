@@ -8426,6 +8426,14 @@ specific option you want. Use Tab or Shift+Tab to move between choices, then
 Enter or Space to answer. Scroll to read long details and labels. Escape
 closes the review without granting permission.
 
+**Always allow, when the agent has no such choice.** Some agents offer only
+*Allow* and *Deny*, so they ask again on every call. Koru adds **Always
+allow** beside *Allow* for them. Choose it and Koru answers that same
+request (the same tool with the same wording, and for a command the same
+command line) for you for the rest of the chat's agent session. A new chat,
+or the agent restarting, asks again; nothing is saved. An agent that offers
+its own remembered permission keeps its own choice, and Koru adds nothing.
+
 If the details are too large to review safely, granting choices are disabled;
 you can still reject. An older connection shows its two original answers.
 If those answers cannot describe the agent's offer, the request expires and
