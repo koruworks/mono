@@ -824,20 +824,38 @@ static BASE_COLOR: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 pub const BASE_TINTS_LIGHT: [u32; 6] = [0xE4E9F0, 0xDDE7F6, 0xDCEFE4, 0xF2E9DA, 0xEAE2F4, 0xF6E0E3];
 pub const BASE_TINTS_DARK: [u32; 6] = [0x232832, 0x293750, 0x294435, 0x3F2F50, 0x444444, 0x493235];
 
+/// Encode an optional `0xRRGGBB` color for storage or preview slots: `0` means
+/// the theme default (`None`), otherwise `0xFF00_0000 | rgb`.
+pub fn encode_optional_rgb(rgb: Option<u32>) -> u32 {
+    rgb.map_or(0, |rgb| 0xFF00_0000 | (rgb & 0xFF_FFFF))
+}
+
+/// Decode a value produced by [`encode_optional_rgb`].
+pub fn decode_optional_rgb(raw: u32) -> Option<u32> {
+    match raw {
+        0 => None,
+        value => Some(value & 0xFF_FFFF),
+    }
+}
+
 /// Set the base colour for the light or the dark theme, or `None` for the
 /// theme's own.
 pub fn set_base_color(dark: bool, rgb: Option<u32>) {
-    BASE_COLOR[usize::from(dark)].store(
-        rgb.map_or(0, |rgb| 0xFF00_0000 | (rgb & 0xFF_FFFF)),
-        Ordering::Relaxed,
-    );
+    preview::clear(preview::PreviewSlot::BaseColor(dark));
+    BASE_COLOR[usize::from(dark)].store(encode_optional_rgb(rgb), Ordering::Relaxed);
 }
 
 /// The base colour chosen for the light or the dark theme, if any.
 pub fn base_color(dark: bool) -> Option<u32> {
-    match BASE_COLOR[usize::from(dark)].load(Ordering::Relaxed) {
-        0 => None,
-        value => Some(value & 0xFF_FFFF),
+    decode_optional_rgb(BASE_COLOR[usize::from(dark)].load(Ordering::Relaxed))
+}
+
+/// The base color drawn for the light or the dark theme: an open color
+/// picker's live preview if present, otherwise the saved [`base_color`].
+pub fn rendered_base_color(dark: bool) -> Option<u32> {
+    match preview::previewed(preview::PreviewSlot::BaseColor(dark)) {
+        Some(raw) => decode_optional_rgb(raw),
+        None => base_color(dark),
     }
 }
 
@@ -864,31 +882,44 @@ pub const ACCENT_CHOICES_DARK: [u32; 6] =
 /// Set the accent for the light or the dark theme, or `None` for the
 /// theme's own. Text drawn in it is laid out again by the host.
 pub fn set_accent_color(dark: bool, rgb: Option<u32>) {
-    ACCENT_COLOR[usize::from(dark)].store(
-        rgb.map_or(0, |rgb| 0xFF00_0000 | (rgb & 0xFF_FFFF)),
-        Ordering::Relaxed,
-    );
+    preview::clear(preview::PreviewSlot::AccentColor(dark));
+    ACCENT_COLOR[usize::from(dark)].store(encode_optional_rgb(rgb), Ordering::Relaxed);
 }
 
 /// The accent chosen for the light or the dark theme, if any.
 pub fn accent_color(dark: bool) -> Option<u32> {
-    match ACCENT_COLOR[usize::from(dark)].load(Ordering::Relaxed) {
-        0 => None,
-        value => Some(value & 0xFF_FFFF),
+    decode_optional_rgb(ACCENT_COLOR[usize::from(dark)].load(Ordering::Relaxed))
+}
+
+/// The accent drawn for the light or the dark theme: an open color picker's
+/// live preview if present, otherwise the saved [`accent_color`].
+pub fn rendered_accent_color(dark: bool) -> Option<u32> {
+    match preview::previewed(preview::PreviewSlot::AccentColor(dark)) {
+        Some(raw) => decode_optional_rgb(raw),
+        None => accent_color(dark),
     }
 }
 
 /// `base` with its accent replaced by `rgb`. Each palette and colour pair
-/// is made once and kept for the life of the process — a handful at most,
-/// one per swatch tried per theme — so `palette()` can stay `&'static`
-/// and every caller of it keeps working unchanged.
+/// is made once and kept for the life of the process so `palette()` can stay
+/// `&'static` and every caller of it keeps working unchanged. The most
+/// recently returned entry stays at the end so repeated lookups within a frame
+/// (and across live color-picker drags) resolve in O(1).
 pub(crate) fn accented(base: &'static Palette, rgb: u32) -> &'static Palette {
     use std::sync::Mutex;
     static MADE: Mutex<Vec<(usize, u32, &'static Palette)>> = Mutex::new(Vec::new());
     let key = std::ptr::from_ref(base) as usize;
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, _, palette)) = made.iter().find(|(p, c, _)| *p == key && *c == rgb) {
+    if let Some(&(last_key, last_rgb, palette)) = made.last()
+        && last_key == key
+        && last_rgb == rgb
+    {
         return palette;
+    }
+    if let Some(pos) = made.iter().position(|(p, c, _)| *p == key && *c == rgb) {
+        let last = made.len() - 1;
+        made.swap(pos, last);
+        return made[last].2;
     }
     let mut palette = base.clone();
     palette.accent = rgb_hex(rgb);
@@ -919,10 +950,10 @@ pub fn rgb_hex(value: u32) -> Color {
 }
 
 /// The window's ground now — the rail, the header, the side lanes, the foot
-/// and the masks behind the cards' corners, one tint: the colour chosen for
-/// the theme on screen, or the theme's own ground.
+/// and the masks behind the cards' corners, one tint: the colour chosen (or
+/// being previewed) for the theme on screen, or the theme's own ground.
 pub fn base_fill() -> Color {
-    base_color(is_dark()).map_or(p().ground, rgb_hex)
+    rendered_base_color(is_dark()).map_or(p().ground, rgb_hex)
 }
 
 /// Whether the host's root theme is a dark one: derived from the theme's

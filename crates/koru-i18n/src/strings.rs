@@ -5512,6 +5512,8 @@ pub enum Key {
     UiLabSwatchPurpose,
     UiLabColorPickerRowName,
     UiLabColorPickerRowPurpose,
+    UiLabColorPopoverName,
+    UiLabColorPopoverPurpose,
     UiLabStepperName,
     UiLabStepperPurpose,
     UiLabPreviewTileName,
@@ -6620,7 +6622,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4910] = [
+    pub const ALL: [Key; 4912] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -10528,6 +10530,8 @@ impl Key {
         Key::UiLabSwatchPurpose,
         Key::UiLabColorPickerRowName,
         Key::UiLabColorPickerRowPurpose,
+        Key::UiLabColorPopoverName,
+        Key::UiLabColorPopoverPurpose,
         Key::UiLabStepperName,
         Key::UiLabStepperPurpose,
         Key::UiLabPreviewTileName,
@@ -29275,6 +29279,8 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::UiLabSwatchPurpose, en: "A colored square chosen by a ring around it; a hollow one means automatic.", es: "Un cuadrado de color elegido con un anillo alrededor; uno hueco significa automático.", pt_br: "Um quadrado colorido escolhido por um anel ao redor; um vazado significa automático.", de: "Ein farbiges Quadrat, gewählt durch einen Ring darum; ein hohles bedeutet automatisch.", fr: "Un carré coloré choisi par un anneau autour ; un carré vide signifie automatique.", ar: "مربع ملوّن يُختار بحلقة حوله؛ والمفرّغ يعني تلقائي.", zh_hans: "以外圈表示选中的彩色方块；空心的表示自动。", ja: "周りのリングで選択を示す色の四角。中空のものは自動を意味します。" },
     Row { key: Key::UiLabColorPickerRowName, en: "Color picker row", es: "Fila de selección de color", pt_br: "Linha de seleção de cor", de: "Farbauswahlzeile", fr: "Rangée de choix de couleur", ar: "صف اختيار اللون", zh_hans: "颜色选择行", ja: "カラー選択の行" },
     Row { key: Key::UiLabColorPickerRowPurpose, en: "A row of swatches with an optional label, kept clear of the selection rings.", es: "Una fila de muestras con una etiqueta opcional, sin que los anillos de selección la tapen.", pt_br: "Uma linha de amostras com um rótulo opcional, sem que os anéis de seleção o cubram.", de: "Eine Reihe von Farbfeldern mit optionaler Beschriftung, die die Auswahlringe nicht verdecken.", fr: "Une rangée de pastilles avec une étiquette facultative, que les anneaux de sélection ne recouvrent pas.", ar: "صف من عيّنات الألوان مع تسمية اختيارية، لا تغطيها حلقات التحديد.", zh_hans: "一排色块，可带标签，选中环不会压住标签。", ja: "任意のラベル付きのスウォッチの列。選択リングがラベルにかかりません。" },
+    Row { key: Key::UiLabColorPopoverName, en: "Color popover", es: "Selector emergente de color", pt_br: "Seletor flutuante de cor", de: "Farbwähler-Popover", fr: "Sélecteur de couleur contextuel", ar: "نافذة اختيار اللون", zh_hans: "颜色弹出选择器", ja: "カラーポップオーバー" },
+    Row { key: Key::UiLabColorPopoverPurpose, en: "An anchored custom color picker with saturation-value canvas, hue track, hex field and contrast check.", es: "Un selector de color personalizado anclado con lienzo de saturación y brillo, barra de tono, campo hexadecimal y control de contraste.", pt_br: "Um seletor de cor personalizado ancorado com painel de saturação e brilho, barra de matiz, campo hexadecimal e verificação de contraste.", de: "Ein verankerter benutzerdefinierter Farbwähler mit Sättigungs-Helligkeits-Feld, Farbtonleiste, Hex-Eingabe und Kontrastprüfung.", fr: "Un sélecteur de couleur personnalisé ancré avec aire saturation-luminosité, barre de teinte, champ hexadécimal et contrôle de contraste.", ar: "منتقي ألوان مخصّص مثبّت يضم لوحة التشبّع والسطوع وشريط الصبغة وحقل القيمة السداسية وفحص التباين.", zh_hans: "锚定的自定义颜色选择器，包含饱和度与明度画布、色相条、十六进制输入和对比度检查。", ja: "彩度・明度キャンバス、色相バー、16進数入力、コントラスト確認を備えたアンカー付きカスタムカラーピッカー。" },
     Row { key: Key::UiLabStepperName, en: "Stepper", es: "Selector por pasos", pt_br: "Seletor por passos", de: "Stufenregler", fr: "Sélecteur pas à pas", ar: "أداة الخطوات", zh_hans: "步进器", ja: "ステッパー" },
     Row { key: Key::UiLabStepperPurpose, en: "Less and more buttons around a value on an ordered scale.", es: "Botones de menos y más alrededor de un valor en una escala ordenada.", pt_br: "Botões de menos e mais em volta de um valor em uma escala ordenada.", de: "Weniger- und Mehr-Knöpfe um einen Wert auf einer geordneten Skala.", fr: "Des boutons moins et plus autour d’une valeur sur une échelle ordonnée.", ar: "زرّا أقل وأكثر حول قيمة على مقياس مرتّب.", zh_hans: "有序刻度上某个值两侧的减少和增加按钮。", ja: "順序のある尺度上の値を挟む、減らすボタンと増やすボタン。" },
     Row { key: Key::UiLabPreviewTileName, en: "Preview tile", es: "Mosaico de vista previa", pt_br: "Bloco de prévia", de: "Vorschaukachel", fr: "Tuile d’aperçu", ar: "بلاطة معاينة", zh_hans: "预览图块", ja: "プレビュータイル" },

@@ -4078,10 +4078,18 @@ rounded and mono; code defaults to JetBrains Mono.
 **Appearance** page. Only the active theme's swatches are shown; switching
 themes reveals its saved choices. Base color tints the window's frame — the
 title bar, the rails and the margins around your pages. The first swatch is
-the theme's own color; the others are a few tints chosen for that theme. Each
+the theme's own color, followed by presets and a custom swatch. Each
 theme keeps its own choice, so switching between light and dark shows the
 color you picked for each. The choice is saved with your other appearance
 settings and follows you to your other computers.
+
+Select **+** at the end of either row to preview a custom color. Drag on the
+color field and hue strip, or enter a six-digit hex value such as `#3B6BB5`.
+If the preview warns of low contrast, **Fix** adjusts the color for readability.
+Choose **Done** or click outside to save your change. Press **Escape** to
+cancel or choose **Reset to default** to restore the theme's color. The last
+swatch shows your custom color and opens the picker again. You can also
+choose a custom accent from the **Customize** card on the welcome page.
 
 **The chat font** is the row under the app font. It sets the face of the
 messages in a chat — yours, the agent's answers, its notes between tools, a

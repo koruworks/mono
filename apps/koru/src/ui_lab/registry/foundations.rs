@@ -993,6 +993,8 @@ const THEME_RECORDS: [Entry; 15] = [
                         literal("TextOffset"),
                         literal("TextGamma"),
                         literal("TextCutoff"),
+                        literal("BaseColor"),
+                        literal("AccentColor"),
                     ],
                 )],
                 Story::Nonvisual,

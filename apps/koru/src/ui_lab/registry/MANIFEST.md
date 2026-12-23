@@ -245,7 +245,7 @@ batch's counts.
 <!-- counts:begin -->
 | Count | Value |
 | --- | --- |
-| koru-ui public modules | 62 |
+| koru-ui public modules | 63 |
 | koru-ui private modules | 1 |
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
@@ -267,38 +267,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 32 |
 | records: native platforms | 36 |
-| records | 343 |
+| records | 344 |
 | records: foundations | 61 |
-| records: controls | 90 |
+| records: controls | 91 |
 | records: application compositions | 192 |
 | records: domain crates | 119 |
 | kind: token | 25 |
 | kind: primitive | 24 |
-| kind: widget | 60 |
+| kind: widget | 61 |
 | kind: support | 73 |
 | kind: domain composition | 62 |
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2545 |
+| symbols | 2548 |
 | symbols with typed recipes | 27 |
-| inspector identities | 54 |
-| inspector identity registration sites | 58 |
+| inspector identities | 55 |
+| inspector identity registration sites | 60 |
 | disposition: story exists | 26 |
-| disposition: no story yet | 195 |
+| disposition: no story yet | 196 |
 | disposition: nonvisual | 63 |
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 26 |
-| symbol story: no story yet | 460 |
-| symbol story: nonvisual | 1759 |
+| symbol story: no story yet | 461 |
+| symbol story: nonvisual | 1761 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 166 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2493 |
+| A2UI: not supported | 2496 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -307,11 +307,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 26 | 270 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
-| macOS | 0 | 1 | 294 | 0 | 1 | 4 | 35 | 8 | 0 |
-| Linux | 0 | 0 | 294 | 0 | 0 | 8 | 37 | 3 | 1 |
-| Android | 0 | 19 | 0 | 75 | 13 | 201 | 31 | 3 | 1 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 217 | 37 | 6 | 1 |
+| Windows | 26 | 271 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 295 | 0 | 1 | 4 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 295 | 0 | 0 | 8 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 202 | 31 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 218 | 37 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens
