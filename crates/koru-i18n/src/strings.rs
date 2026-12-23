@@ -360,6 +360,7 @@ pub enum Key {
     AiModelFast,
     /// The composer's model chip before any model is chosen.
     AiChooseModel,
+    AiSelectModelFirst,
     // The chip composer (AGENTUX I6).
     AiComposerPlaceholder,
     AiComposerAgentPlaceholder,
@@ -6622,7 +6623,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4912] = [
+    pub const ALL: [Key; 4913] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6858,6 +6859,7 @@ impl Key {
         Key::AiAgentModeChangeDefault,
         Key::AiModelFast,
         Key::AiChooseModel,
+        Key::AiSelectModelFirst,
         Key::AiComposerPlaceholder,
         Key::AiComposerAgentPlaceholder,
         Key::AiComposerContinuePlaceholder,
@@ -14156,6 +14158,17 @@ pub const ROWS: &[Row] = &[
         ar: "اختر نموذجًا",
         zh_hans: "选择模型",
         ja: "モデルを選択",
+    },
+    Row {
+        key: Key::AiSelectModelFirst,
+        en: "Select a model first",
+        es: "Elige un modelo primero",
+        pt_br: "Escolha um modelo primeiro",
+        de: "Zuerst ein Modell auswählen",
+        fr: "Choisissez d’abord un modèle",
+        ar: "اختر نموذجًا أولًا",
+        zh_hans: "请先选择模型",
+        ja: "先にモデルを選択してください",
     },
     // The chip composer (AGENTUX I6).
     Row {

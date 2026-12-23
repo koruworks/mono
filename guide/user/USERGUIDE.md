@@ -1700,10 +1700,11 @@ rather than floating beside later paragraphs.
 
 **Choose the model in the chat.** **New chat**, and every other way a chat
 opens, goes straight to the chat: the greeting, and the composer with its
-chips, workspace access, approval mode, the model chip and send. Until a
-model has been chosen the model chip reads **Choose a model**, the send button
-is off, and `Enter` opens the model picker instead of sending; what you typed
-waits in the composer. The model picker shows your local agents down its
+chips and workspace access. While the model chip reads **Choose a model**,
+the approval mode is hidden and **Dictate** and **Send** are disabled.
+Hover over either button to see **Select a model first**. You can still type
+a draft and press `Enter` to open the model picker. Your draft stays in the
+composer. The model picker shows your local agents down its
 left side, one icon each — Claude, OpenCode, Kimi, Grok, Codex,
 Antigravity and Devin, in the order set on Agent runtimes and less any you have
 turned off — on the same colour as the window's own left rail, and a **+** at

@@ -511,38 +511,27 @@ impl MainView {
                     };
                     return page.is_some_and(|page| page.dictate(action));
                 }
-                let handled = {
-                    let Some(mut compose) = self.compose_into(field) else {
-                        return false;
-                    };
-                    match action {
-                        DictationAction::Begin { .. } => compose.begin(),
-                        DictationAction::Update { text, .. } => {
-                            compose.update(text.as_str());
-                            true
-                        }
-                        DictationAction::Commit { text, .. } => {
-                            compose.commit(text.as_str());
-                            true
-                        }
-                        DictationAction::Cancel { .. } => {
-                            compose.cancel();
-                            true
-                        }
-                    }
-                };
                 if field == FieldId::Ai {
-                    match action {
-                        DictationAction::Commit { .. } => {
-                            self.ai_chat.finish_armed_dictation_send();
-                        }
-                        DictationAction::Cancel { .. } => {
-                            self.ai_chat.clear_dictation_send();
-                        }
-                        _ => {}
+                    return super::dictation::chat::compose_chat(&mut self.ai_chat, action);
+                }
+                let Some(mut compose) = self.compose_into(field) else {
+                    return false;
+                };
+                match action {
+                    DictationAction::Begin { .. } => compose.begin(),
+                    DictationAction::Update { text, .. } => {
+                        compose.update(text.as_str());
+                        true
+                    }
+                    DictationAction::Commit { text, .. } => {
+                        compose.commit(text.as_str());
+                        true
+                    }
+                    DictationAction::Cancel { .. } => {
+                        compose.cancel();
+                        true
                     }
                 }
-                handled
             }
         }
     }
@@ -604,9 +593,8 @@ impl MainView {
             }
             // Owned by the active tab, routed there.
             FieldId::Find | FieldId::Replace | FieldId::DocumentPrompt => None,
-            // The chip composer owns its private document, so it travels
-            // with nothing borrowed beside it.
-            FieldId::Ai => Some(ComposeInto::Held(self.ai_chat.dictation_composer())),
+            // The pane shares compose_chat with tabs and chat windows.
+            FieldId::Ai => None,
         }
     }
 }
