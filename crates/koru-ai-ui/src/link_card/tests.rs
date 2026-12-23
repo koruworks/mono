@@ -344,6 +344,58 @@ fn leaving_escape_and_a_scroll_let_the_card_go() {
     assert!(surface.link_card_buttons().is_empty());
 }
 
+#[test]
+fn bot_screenshot_links_open_in_the_viewer_from_the_label_and_the_card() {
+    use koru_ui::media_viewer::ViewerImage;
+
+    let (mut surface, _commands, _updates) = crate::managed_surface::tests::surface();
+    surface.set_viewport(Rect::new(0.0, 0.0, 900.0, 700.0));
+    let desktop = "D:/project/node_modules/.cache/review/home-desktop.png";
+    let mobile = "D:/project/node_modules/.cache/review/home-mobile.png";
+    let mut reply = crate::managed::tests::message(10, uuid::Uuid::new_v4());
+    reply.content.body = format!("[Desktop screenshot]({desktop}) · [Mobile screenshot]({mobile})");
+    let state = surface.managed.as_mut().unwrap();
+    state.messages.clear();
+    state.ingest(reply);
+    surface.transcript = Some(state.transcript());
+    surface.draw(&mut Scene::new(), Affine::IDENTITY);
+
+    let (x, y) = point_on(&surface, desktop);
+    assert!(surface.mouse_down(x, y));
+    surface.mouse_up();
+    assert_eq!(surface.attachment_work.viewer_paths, [Some(desktop.into())]);
+
+    let point = point_on(&surface, mobile);
+    set_test_existing_dirs(Some(Vec::new()));
+    show_card(&mut surface, point);
+    let (x, y) = middle(surface.link_card_buttons()[1].0);
+    surface.mouse_move(x, y);
+    assert!(surface.mouse_down(x, y));
+    surface.mouse_up();
+    set_test_existing_dirs(None);
+    assert_eq!(
+        surface.attachment_work.viewer_paths,
+        [Some(desktop.into()), Some(mobile.into())]
+    );
+    assert!(surface.file_link_menu.is_none());
+    assert!(opened().is_empty());
+
+    // Complete the second request in memory, as the image worker would.
+    let image = ViewerImage::from_rgba(image::RgbaImage::new(10, 20), (10, 20)).unwrap();
+    surface
+        .attachment_work
+        .inject(crate::attachments::Event::ViewerReady {
+            chat: surface.current_chat_id().unwrap(),
+            id: surface.attachment_work.viewer_fetched[1],
+            picture: Some((image.into(), bytes::Bytes::from_static(b"png"))),
+        });
+    assert!(surface.maintain_attachments());
+    assert_eq!(
+        surface.viewer_semantics(surface.lang).unwrap().name,
+        "home-mobile.png"
+    );
+}
+
 /// **A file's path in a reply is a link** (Steven, 2026-11-25): its card
 /// says the path with Copy and Open, a picture opens directly in the chat's
 /// viewer, and clicking any other file opens the file-reference menu (*Open
