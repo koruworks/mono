@@ -399,6 +399,25 @@ impl MainView {
         })
     }
 
+    /// Ask the shell for a folder to open as a project — the single action
+    /// behind *Open a folder*, the `Projects` heading's `+`, and the empty
+    /// `No projects yet` card.
+    pub(super) fn request_open_project_folder(&mut self) -> bool {
+        if !koru_features::code() {
+            return false;
+        }
+        self.project_folder_ask = Some(ProjectFolderAsk::OpenProject);
+        self.ask_pane(koru_workspace_host::PaneRequest::ChooseProjectFolder {
+            title: koru_i18n::code::t(
+                crate::format::lang(),
+                koru_i18n::code::Key::OpenFolder,
+            )
+            .to_owned(),
+            start: None,
+        });
+        true
+    }
+
     /// Open or focus the singleton **Open project** (`CodeHomeView`) tab.
     pub(super) fn open_code_home_tab(&mut self, reset: bool) -> bool {
         if !koru_features::code() {
@@ -637,6 +656,14 @@ impl MainView {
             Some(id) => id,
             None => {
                 let Some(sender) = self.session_verbs() else {
+                    if !self.panes.iter_groups().any(|(_, group)| {
+                        group
+                            .tabs()
+                            .iter()
+                            .any(|tab| matches!(tab.view, TabView::CodeHome(_)))
+                    }) {
+                        self.open_code_home_tab(true);
+                    }
                     self.deliver_code_home_error(
                         koru_i18n::code::t(
                             crate::format::lang(),
@@ -826,15 +853,7 @@ impl MainView {
             changed = true;
             match action {
                 CodeHomeAction::OpenFolder => {
-                    self.project_folder_ask = Some(ProjectFolderAsk::OpenProject);
-                    self.ask_pane(koru_workspace_host::PaneRequest::ChooseProjectFolder {
-                        title: koru_i18n::code::t(
-                            crate::format::lang(),
-                            koru_i18n::code::Key::OpenFolder,
-                        )
-                        .to_owned(),
-                        start: None,
-                    });
+                    self.request_open_project_folder();
                 }
                 CodeHomeAction::ChangeWorktreeFolder { start } => {
                     self.project_folder_ask = Some(ProjectFolderAsk::WorktreeFolder);
@@ -2275,7 +2294,16 @@ impl MainView {
             && matches!(wt.head, koru_session_protocol::WorktreeHead::Branch { .. });
         let can_remove = !wt.home && !wt.locked;
         let has_github = self.project_github_url(project_id).is_some();
-        let items = context_menu::worktree_items(!wt.missing, can_rename, can_remove, has_github);
+        let can_reset_sessions = self
+            .explore
+            .has_custom_code_worktree_session_order(project_id, &path);
+        let items = context_menu::worktree_items(
+            !wt.missing,
+            can_rename,
+            can_remove,
+            has_github,
+            can_reset_sessions,
+        );
         if items.is_empty() {
             return false;
         }

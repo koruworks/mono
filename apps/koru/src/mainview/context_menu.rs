@@ -89,6 +89,8 @@ pub enum MenuSubject {
     AgentTree {
         project: Option<ProjectId>,
     },
+    /// The Projects heading's `…` menu (filter inactive worktrees, folds).
+    CodeActions,
     /// A right-click on a Koru Projects worktree row.
     Worktree {
         project: ProjectId,
@@ -362,6 +364,16 @@ pub enum MenuAction {
     CodeCopyPath,
     /// Open a project's GitHub repository (or a worktree's branch) in the browser.
     CodeViewInGitHub,
+    /// Reset a Git project's manual worktree order back to automatic sorting.
+    CodeResetWorktreeOrder,
+    /// Reset a worktree's (or local-folder project's) manual session order.
+    CodeResetSessionOrder,
+    /// Toggle hiding worktrees without active sessions from the Projects `…` menu.
+    CodeHideInactiveWorktrees(bool),
+    /// Collapse all projects and worktrees in the Projects sidebar.
+    CodeCollapseAll,
+    /// Expand all projects and worktrees in the Projects sidebar.
+    CodeExpandAll,
     /// Switch a Koru Projects terminal tab to its Chat UI.
     SwitchToChatUi,
     /// Switch a Koru Projects chat tab to its Terminal UI.
@@ -1076,6 +1088,11 @@ impl MenuAction {
             | Self::CodeShowInFolder
             | Self::CodeCopyPath
             | Self::CodeViewInGitHub
+            | Self::CodeResetWorktreeOrder
+            | Self::CodeResetSessionOrder
+            | Self::CodeHideInactiveWorktrees(_)
+            | Self::CodeCollapseAll
+            | Self::CodeExpandAll
             | Self::SwitchToChatUi
             | Self::SwitchToTerminalUi => f::code(),
             Self::TerminalProfile(index) => {
@@ -1278,6 +1295,26 @@ impl MenuAction {
             MenuAction::CodeShowInFolder => return Cow::Borrowed("Show in folder"),
             MenuAction::CodeCopyPath => return Cow::Borrowed("Copy path"),
             MenuAction::CodeViewInGitHub => return Cow::Borrowed("View in GitHub"),
+            MenuAction::CodeResetWorktreeOrder => {
+                return Cow::Borrowed(koru_i18n::code::t(
+                    crate::format::lang(),
+                    koru_i18n::code::Key::ResetWorktreeOrder,
+                ));
+            }
+            MenuAction::CodeResetSessionOrder => {
+                return Cow::Borrowed(koru_i18n::code::t(
+                    crate::format::lang(),
+                    koru_i18n::code::Key::ResetSessionOrder,
+                ));
+            }
+            MenuAction::CodeHideInactiveWorktrees(_) => {
+                return Cow::Borrowed(koru_i18n::code::t(
+                    crate::format::lang(),
+                    koru_i18n::code::Key::HideInactiveWorktrees,
+                ));
+            }
+            MenuAction::CodeCollapseAll => return Cow::Borrowed("Collapse all"),
+            MenuAction::CodeExpandAll => return Cow::Borrowed("Expand all"),
             MenuAction::RenameAiChat => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
@@ -1889,6 +1926,9 @@ impl MenuAction {
             MenuAction::ChatsWindow => Some(koru_draw::icons::POP_OUT),
             MenuAction::BotRooms => Some(koru_draw::icons::CHATS_CIRCLE),
             MenuAction::BotArchived(_) | MenuAction::ArchiveBot => Some(koru_draw::icons::ARCHIVE),
+            MenuAction::CodeHideInactiveWorktrees(_) => Some(koru_draw::icons::EYE_SLASH),
+            MenuAction::CodeCollapseAll => Some(koru_draw::icons::FOLD_ALL),
+            MenuAction::CodeExpandAll => Some(koru_draw::icons::UNFOLD_ALL),
             MenuAction::UnarchiveBot => Some(koru_draw::icons::UNARCHIVE),
             MenuAction::OpenTrash => Some(koru_draw::icons::TRASH),
             MenuAction::ResumeBot
@@ -2094,6 +2134,9 @@ impl koru_ui::MenuItem for MenuAction {
                 | Self::FloatChat(_)
                 | Self::ShowBotBubble(_)
                 | Self::BotArchived(_)
+                | Self::CodeHideInactiveWorktrees(_)
+                | Self::CodeCollapseAll
+                | Self::CodeExpandAll
                 | Self::OpenTrash
                 | Self::BotTeamPause(_)
                 | Self::PauseBot
@@ -2107,6 +2150,7 @@ impl koru_ui::MenuItem for MenuAction {
         match self {
             Self::FloatChat(koru_i18n::Key::FloatChatOn) => Some(true),
             Self::BotArchived(on) => Some(*on),
+            Self::CodeHideInactiveWorktrees(on) => Some(*on),
             Self::ChatUnread { selected, .. } => Some(*selected),
             Self::ThreadPick(pick) => pick.selected,
             Self::TerminalThemeIs(token) => {
@@ -2322,6 +2366,17 @@ impl koru_ui::MenuItem for MenuAction {
             _ => None,
         }
     }
+}
+
+/// The Projects heading's `…` menu, styled identically to the Bots header menu.
+pub(super) fn code_heading_menu_items(hide_inactive: bool) -> Vec<MenuAction> {
+    use MenuAction::*;
+    vec![
+        CodeHideInactiveWorktrees(hide_inactive),
+        Divider,
+        CodeCollapseAll,
+        CodeExpandAll,
+    ]
 }
 
 /// The team control is absent until its state is known.
@@ -2766,7 +2821,13 @@ fn profile_items_of_kind(kind: ProfileKind) -> Vec<MenuAction> {
 /// offer only the launches — the bucket cannot be renamed or deleted
 /// (ADR-264), and a menu should not list what cannot be chosen there. For the
 /// same reason a folder that is no Git repository is offered no worktree.
-pub fn agent_tree_items(project: bool, has_git: bool, has_github: bool) -> Vec<MenuAction> {
+pub fn agent_tree_items(
+    project: bool,
+    has_git: bool,
+    has_github: bool,
+    can_reset_worktree_order: bool,
+    can_reset_session_order: bool,
+) -> Vec<MenuAction> {
     let mut items = vec![MenuAction::NewShell, MenuAction::NewAgent];
     if project {
         if has_git || has_github {
@@ -2779,6 +2840,11 @@ pub fn agent_tree_items(project: bool, has_git: bool, has_github: bool) -> Vec<M
             items.push(MenuAction::CodeViewInGitHub);
         }
         items.push(MenuAction::Divider);
+        if has_git && can_reset_worktree_order {
+            items.push(MenuAction::CodeResetWorktreeOrder);
+        } else if !has_git && can_reset_session_order {
+            items.push(MenuAction::CodeResetSessionOrder);
+        }
         items.push(MenuAction::SetProjectFolder);
         items.push(MenuAction::Rename);
         items.push(MenuAction::Divider);
@@ -2794,6 +2860,7 @@ pub fn worktree_items(
     can_rename: bool,
     can_remove: bool,
     has_github: bool,
+    can_reset_session_order: bool,
 ) -> Vec<MenuAction> {
     let mut items = Vec::new();
     if can_open {
@@ -2808,8 +2875,16 @@ pub fn worktree_items(
     if has_github {
         items.push(MenuAction::CodeViewInGitHub);
     }
-    if can_rename {
-        items.push(MenuAction::Rename);
+    if can_reset_session_order || can_rename {
+        if !items.is_empty() {
+            items.push(MenuAction::Divider);
+        }
+        if can_reset_session_order {
+            items.push(MenuAction::CodeResetSessionOrder);
+        }
+        if can_rename {
+            items.push(MenuAction::Rename);
+        }
     }
     if can_remove {
         if !items.is_empty() {
@@ -3580,9 +3655,12 @@ impl ContextMenu {
             inner: if matches!(items.first(), Some(MenuAction::ThreadPick(_))) {
                 let width = koru_ui::menu::measure_width(engine, &items).clamp(250., 304.);
                 koru_ui::Menu::at_width(anchor, items, align, width)
-            } else if matches!(subject, MenuSubject::BotRoster { .. }) {
-                // Both Bots menus use the same base width. Longer translations
-                // and larger text can still widen the panel.
+            } else if matches!(
+                subject,
+                MenuSubject::BotRoster { .. } | MenuSubject::CodeActions
+            ) {
+                // Both Bots and Projects menus use the same base width. Longer
+                // translations and larger text can still widen the panel.
                 let width = koru_ui::menu::measure_width(engine, &items).max(208.0);
                 koru_ui::Menu::at_width(anchor, items, align, width)
             } else if menu_is_text_only(&subject, &items) {

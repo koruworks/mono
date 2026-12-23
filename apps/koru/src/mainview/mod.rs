@@ -401,6 +401,7 @@ fn outcome_picks_from_preview(out: &Outcome) -> bool {
             | Outcome::DownloadFile(_)
             | Outcome::OpenSession(_)
             | Outcome::OpenWorktree { .. }
+            | Outcome::NewAgentProject
             | Outcome::NewWorktree(_)
             | Outcome::WorktreeMenu { .. }
             | Outcome::OpenRun(_)
@@ -3723,11 +3724,21 @@ impl MainView {
         self.snapshot_session_menus();
         let has_git = project.is_some_and(|id| self.explore.agent_project_has_git(id));
         let has_github = project.and_then(|id| self.project_github_url(id)).is_some();
+        let can_reset_wt =
+            project.is_some_and(|id| self.explore.has_custom_code_worktree_order(id));
+        let can_reset_sess =
+            project.is_some_and(|id| self.explore.has_custom_code_project_session_order(id));
         let mut menu = ContextMenu::new(
             &mut self.engine,
             MenuSubject::AgentTree { project },
             at,
-            context_menu::agent_tree_items(project.is_some(), has_git, has_github),
+            context_menu::agent_tree_items(
+                project.is_some(),
+                has_git,
+                has_github,
+                can_reset_wt,
+                can_reset_sess,
+            ),
         );
         let enabled = self.enabled_items(&menu);
         menu.step(&enabled, 1);
@@ -5243,12 +5254,24 @@ impl MainView {
                     project.is_some_and(|id| self.explore.agent_project_has_git(id))
                 }
                 MenuAction::CodeViewInGitHub => project.is_some(),
+                MenuAction::CodeResetWorktreeOrder => {
+                    project.is_some_and(|id| self.explore.has_custom_code_worktree_order(id))
+                }
+                MenuAction::CodeResetSessionOrder => {
+                    project.is_some_and(|id| self.explore.has_custom_code_project_session_order(id))
+                }
                 // Always offered on a project row: if sessions are running, the
                 // confirmation dialog asks whether to stop them and remove the
                 // project (otherwise the user can cancel and wait).
                 MenuAction::DeleteProject => project.is_some(),
                 _ => false,
             },
+            MenuSubject::CodeActions => matches!(
+                action,
+                MenuAction::CodeHideInactiveWorktrees(_)
+                    | MenuAction::CodeCollapseAll
+                    | MenuAction::CodeExpandAll
+            ),
             MenuSubject::Worktree { .. } => match action {
                 MenuAction::NewShell
                 | MenuAction::NewAgent
@@ -5261,6 +5284,7 @@ impl MainView {
                 | MenuAction::CodeShowInFolder
                 | MenuAction::CodeCopyPath
                 | MenuAction::CodeViewInGitHub
+                | MenuAction::CodeResetSessionOrder
                 | MenuAction::Rename
                 | MenuAction::CodeRemoveWorktree => true,
                 MenuAction::TerminalProfile(index) => self.profile_probe.row_enabled(index),
@@ -5843,6 +5867,12 @@ impl MainView {
                         false
                     }
                 }
+                MenuAction::CodeResetWorktreeOrder => {
+                    project.is_some_and(|id| self.explore.reset_code_worktree_order(id))
+                }
+                MenuAction::CodeResetSessionOrder => {
+                    project.is_some_and(|id| self.explore.reset_code_project_session_order(id))
+                }
                 MenuAction::DeleteProject => {
                     project.is_some_and(|id| self.confirm_delete_agent_project(id))
                 }
@@ -5852,6 +5882,19 @@ impl MainView {
                 | MenuAction::ActiveAgents => false,
                 MenuAction::OpenRunningSession(session) => {
                     self.open_session_tab_for_existing(session)
+                }
+                _ => false,
+            },
+            MenuSubject::CodeActions => match action {
+                MenuAction::CodeHideInactiveWorktrees(_) => {
+                    self.explore.toggle_code_hide_inactive();
+                    true
+                }
+                MenuAction::CodeCollapseAll => {
+                    self.explore.apply_code_fold(crate::panes::fold::Fold::Collapse)
+                }
+                MenuAction::CodeExpandAll => {
+                    self.explore.apply_code_fold(crate::panes::fold::Fold::Expand)
                 }
                 _ => false,
             },
@@ -5900,6 +5943,9 @@ impl MainView {
                         false
                     }
                 }
+                MenuAction::CodeResetSessionOrder => self
+                    .explore
+                    .reset_code_worktree_session_order(project, &path),
                 MenuAction::Rename => self.prompt_rename_worktree(project, path),
                 MenuAction::CodeRemoveWorktree => {
                     let name = self
@@ -9453,6 +9499,14 @@ impl MainView {
     /// The library background's context menu. It deliberately keeps the
     /// `Import…` parent row so the formats open as a flyout at the pointer.
     fn open_library_menu(&mut self, at: (f32, f32)) -> bool {
+        if self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code {
+            return self.open_subject_menu_hung(
+                MenuSubject::CodeActions,
+                context_menu::code_heading_menu_items(self.explore.code_hide_inactive()),
+                at,
+                MenuAnchor::Cursor,
+            );
+        }
         let files = self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Files;
         let items = self.files_reader.menu_items(files);
         let mut menu = ContextMenu::new(&mut self.engine, MenuSubject::NewTab, at, items);
@@ -9656,7 +9710,7 @@ impl MainView {
             // — the container keeps no project truth (ADR-264, Q-E6).
             Outcome::NewAgentProject => {
                 if self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code {
-                    self.open_code_home_tab(true)
+                    self.request_open_project_folder()
                 } else {
                     self.prompt_new_agent_project();
                     true
@@ -13056,13 +13110,13 @@ impl MainView {
                 }
             }
             let row_drag = self.explore.drag_active();
-            let drag_armed = self.explore.drag_armed();
+            let can_drop_into_pane = self.explore.drag_can_drop_into_pane();
             // A document carried out of the column and released over a pane
             // opens there — the slot, the split, or the group — rather than
             // moving in the tree. The tree's move is an answer only inside
             // the column, and a multi-select drop keeps it.
             let roots = self.explore.dragged_roots();
-            if drag_armed && roots.len() == 1 {
+            if can_drop_into_pane {
                 let (x, y) = self.pointer;
                 if self.pane_at(x, y).is_some()
                     && (self.content().contains(x, y) || self.drop_slot.is_some())
@@ -18519,6 +18573,11 @@ impl View for MainView {
         chat_status::restore_replies(&settings.chat_replies);
         bot_onboard::restore(&settings.bot_setup);
         self.explore.restore_rail_order(&settings.rail_order);
+        self.explore.restore_code_sidebar_state(
+            &settings.code_worktree_order,
+            &settings.code_session_order,
+            settings.code_hide_inactive,
+        );
         koru_editor::emoji::set_preferred_skin_tone(koru_editor::emoji::parse_skin_tone(
             &settings.emoji_skin_tone,
         ));
@@ -18614,6 +18673,11 @@ impl View for MainView {
         settings.chat_replies = chat_status::capture_replies();
         settings.bot_setup = bot_onboard::capture();
         settings.rail_order = self.explore.rail_order_storage();
+        let (code_wt_order, code_sess_order, code_hide_inactive) =
+            self.explore.code_sidebar_state_storage();
+        settings.code_worktree_order = code_wt_order;
+        settings.code_session_order = code_sess_order;
+        settings.code_hide_inactive = code_hide_inactive;
         self.capture_session(settings);
     }
 
@@ -22697,6 +22761,7 @@ impl MainView {
             } else {
                 self.explore
                     .bots_rail_tooltip(self.explore_area(), x, y)
+                    .or_else(|| self.explore.heading_tooltip(self.explore_area(), x, y))
                     .map(|(id, rect, name)| TooltipContent::new(id, rect, name))
             }
         } else {

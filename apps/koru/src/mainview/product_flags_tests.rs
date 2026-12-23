@@ -318,6 +318,7 @@ fn projects_switched_off_hide_while_agents_chats_and_bots_stay() {
         let before = v.tabs().len();
         let pid = koru_session_protocol::ProjectId::mint();
         assert!(!v.open_code_home_tab(false));
+        assert!(!v.request_open_project_folder());
         assert!(!v.open_new_worktree_tab(pid));
         assert!(!v.open_code_home_for_new_session(pid, "/tmp/wt", "wt", None));
         assert!(!v.open_code_file_tab(std::path::PathBuf::from("/tmp/wt/README.md")));
@@ -335,6 +336,11 @@ fn projects_switched_off_hide_while_agents_chats_and_bots_stay() {
             MenuAction::CodeShowInFolder,
             MenuAction::CodeCopyPath,
             MenuAction::CodeViewInGitHub,
+            MenuAction::CodeResetWorktreeOrder,
+            MenuAction::CodeResetSessionOrder,
+            MenuAction::CodeHideInactiveWorktrees(false),
+            MenuAction::CodeCollapseAll,
+            MenuAction::CodeExpandAll,
             MenuAction::SwitchToChatUi,
             MenuAction::SwitchToTerminalUi,
         ] {

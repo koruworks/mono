@@ -4376,9 +4376,9 @@ greyed out with *Not installed*.
 
 **Projects**, the cube in the left navigator, shows your projects and the
 sessions running in each. Click a session to open or focus its tab. Use the
-**+** beside the heading to open a project: choose **Open a folder** and pick
-the folder. That folder is the project, named after it, with no form to fill
-in. A Git repository opens on the page of its sessions; any other folder opens
+**+** beside the heading — or click **No projects yet** when the list is
+empty — to pick a folder and open it as a project. That folder is the project,
+named after it, with no form to fill in. A Git repository opens on the page of its sessions; any other folder opens
 on **New session**, where you choose the agent and whether it starts in *Chat*
 or *Terminal*. A folder that is already a project is shown, not added again.
 Right-click a project for **Shell / Agents** to start a session inside
@@ -4392,8 +4392,16 @@ remote, checking out the files (with a count, since a large repository takes a
 while), and saving the worktree. The tab is named after the worktree while it
 is made. If a step fails it stops there with Git's own message under it;
 **Retry** tries the same worktree again and **Back to form** returns to the
-form as you filled it in. Drag a
-session onto a project to move it.
+form as you filled it in. Drag worktrees within a project or drag sessions
+(AI chats and terminals together) within a worktree to arrange them manually,
+or press **Ctrl+Shift+↑ / ↓** while focused in the list; new worktrees appear
+at the top and new sessions append at the bottom. Right-click a project or
+worktree for **Reset worktree order** or **Reset session order** once
+customized. Drag a terminal session onto another project to move it there. Use
+the filter button beside **+** (or **… → Hide inactive worktrees**) to hide
+worktrees that have no active sessions; hidden worktrees collapse into a single
+clickable count under their project and still appear when you type to filter
+the sidebar.
 
 **A tab that works in a project says which.** An agent or a terminal started in
 a worktree is titled with it, as in *evernote / Claude*, and one in the
@@ -4421,6 +4429,12 @@ terminal tab and choose **Terminal theme** (Light or Dark) or **Terminal font**
 (a short list of monospaced families, or **More fonts…** for any font installed on your computer: search by name, and press Tab to include proportional fonts too). The choice belongs to that agent — every Claude tab, and
 the next one you open, uses it — and **Default (Settings)** hands that part back
 to the Settings page. Another agent's terminals are not affected.
+
+**Links in terminal output open on click.** Hover a web address (`http://` or
+`https://`), an explicit terminal hyperlink (OSC 8), or a `koru://` link to
+underline it and preview its target, then click (or `Ctrl`/`⌘`+click) to open
+web addresses in your browser and `koru://` links in a new Koru tab. Dragging
+across a link still selects text instead of opening it.
 
 **An agent in a tab has Koru's tools.** Claude Code, Codex, GitHub Copilot,
 Qwen Code and OpenCode are started with Koru's own MCP server, the same

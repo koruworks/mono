@@ -5410,6 +5410,537 @@ fn dragging_a_session_onto_a_project_reports_the_move() {
     );
 }
 
+fn a_worktree(name: &str, path: &str, home: bool) -> koru_session_protocol::WorktreeSummary {
+    koru_session_protocol::WorktreeSummary {
+        path: path.to_owned(),
+        name: name.to_owned(),
+        home,
+        locked: false,
+        missing: false,
+        head: koru_session_protocol::WorktreeHead::Branch {
+            name: name.to_owned(),
+        },
+        koru: None,
+    }
+}
+
+fn a_session_in(
+    name: &str,
+    project: ProjectId,
+    cwd: &str,
+    created_at_ms: i64,
+) -> SessionSummary {
+    let mut s = a_session(name, Some(project), created_at_ms);
+    s.working_directory = Some(cwd.to_owned());
+    s
+}
+
+fn a_code_chat(title: &str) -> CodeWorktreeChatEntry {
+    CodeWorktreeChatEntry {
+        chat_id: koru_chats_ui::ChatId::new(),
+        title: title.to_owned(),
+        provider_id: "agent-antigravity".to_owned(),
+        state: crate::code::worktree_view::WorktreeSessionState::Idle,
+    }
+}
+
+fn set_project_worktrees(
+    v: &mut ExploreView,
+    pid: ProjectId,
+    worktrees: Vec<koru_session_protocol::WorktreeSummary>,
+) {
+    let mut map = HashMap::new();
+    map.insert(
+        pid,
+        koru_session_protocol::WorktreeListOutcome::Worktrees {
+            worktrees,
+            default_base: Some("main".to_owned()),
+            branches: Vec::new(),
+        },
+    );
+    v.set_code_projection_inputs(map, HashMap::new(), HashMap::new(), HashMap::new());
+}
+
+fn drag_row_to_y(v: &mut ExploreView, a: Rect, from_idx: usize, to_y: f32) -> Outcome {
+    let (_, r) = v.row_rects(a)[from_idx];
+    let x = on_label(r);
+    let from_y = row_centre(v, a, from_idx);
+    v.mouse_down(a, VIEW, x, from_y, false);
+    v.mouse_move(a, VIEW, x, to_y);
+    v.mouse_up()
+}
+
+#[test]
+fn dragging_a_worktree_reorders_it_including_above_home_and_new_worktrees_land_on_top() {
+    let (mut v, here) = agents_pane();
+    let mut proj = a_project("koru-mono", Some(here));
+    proj.root_directory = Some("D:/repo".to_owned());
+    let pid = proj.id;
+    v.set_agent_projects(vec![proj]);
+    v.set_agent_sessions(vec![
+        a_session_in("s-main", pid, "D:/repo", 1),
+        a_session_in("s-beta", pid, "D:/repo/.wt/beta", 2),
+    ]);
+    let wt_main = a_worktree("main", "D:/repo", true);
+    let wt_alpha = a_worktree("alpha", "D:/repo/.wt/alpha", false);
+    let wt_beta = a_worktree("beta", "D:/repo/.wt/beta", false);
+    set_project_worktrees(&mut v, pid, vec![wt_main.clone(), wt_alpha.clone(), wt_beta.clone()]);
+
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("main", 1),
+            ("s-main", 2),
+            ("alpha", 1),
+            ("beta", 1),
+            ("s-beta", 2),
+        ]
+    );
+    assert!(!v.has_custom_code_worktree_order(pid));
+
+    // Drag `beta` (index 4, expanded with `s-beta`) above `main` (index 1).
+    let a = area();
+    let above_main = row_centre(&v, a, 1) - 10.0;
+    assert_eq!(drag_row_to_y(&mut v, a, 4, above_main), Outcome::Consumed);
+    assert!(v.has_custom_code_worktree_order(pid));
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("beta", 1),
+            ("s-beta", 2),
+            ("main", 1),
+            ("s-main", 2),
+            ("alpha", 1),
+        ],
+        "beta moves above home worktree main and unfolds its session again"
+    );
+
+    // A brand-new worktree arrives -> lands at the top of the project.
+    let wt_gamma = a_worktree("gamma", "D:/repo/.wt/gamma", false);
+    set_project_worktrees(
+        &mut v,
+        pid,
+        vec![wt_main, wt_alpha, wt_beta, wt_gamma],
+    );
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("gamma", 1),
+            ("beta", 1),
+            ("s-beta", 2),
+            ("main", 1),
+            ("s-main", 2),
+            ("alpha", 1),
+        ]
+    );
+
+    // Resetting returns to automatic order (main first, then A-Z).
+    assert!(v.reset_code_worktree_order(pid));
+    assert!(!v.has_custom_code_worktree_order(pid));
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("main", 1),
+            ("s-main", 2),
+            ("alpha", 1),
+            ("beta", 1),
+            ("s-beta", 2),
+            ("gamma", 1),
+        ]
+    );
+}
+
+#[test]
+fn dragging_sessions_inside_a_worktree_interleaves_chats_and_terminals_and_appends_new_ones() {
+    let (mut v, here) = agents_pane();
+    let mut proj = a_project("koru-mono", Some(here));
+    proj.root_directory = Some("D:/repo".to_owned());
+    let pid = proj.id;
+    let wt_path = "D:/repo/.wt/improvements";
+    let norm_wt =
+        koru_git::normalize_path_for_compare(wt_path, koru_git::platform_case_insensitive());
+
+    v.set_agent_projects(vec![proj]);
+    let chat_a = a_code_chat("chat-agy");
+    let term_1 = a_session_in("run-imp", pid, wt_path, 10);
+    let term_2 = a_session_in("build-codex", pid, wt_path, 20);
+    let mut chats_map = HashMap::new();
+    chats_map.insert(norm_wt.clone(), vec![chat_a.clone()]);
+    v.set_code_worktree_sessions_summary(chats_map, HashMap::new());
+    v.set_agent_sessions(vec![term_1.clone(), term_2.clone()]);
+    set_project_worktrees(&mut v, pid, vec![a_worktree("improvements", wt_path, false)]);
+
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("improvements", 1),
+            ("chat-agy", 2),
+            ("run-imp", 2),
+            ("build-codex", 2),
+        ]
+    );
+
+    let a = area();
+    // Drag terminal `build-codex` (index 4) above AI chat `chat-agy` (index 2).
+    let above_chat = row_centre(&v, a, 2) - 8.0;
+    assert_eq!(drag_row_to_y(&mut v, a, 4, above_chat), Outcome::Consumed);
+    assert!(v.has_custom_code_worktree_session_order(pid, wt_path));
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("improvements", 1),
+            ("build-codex", 2),
+            ("chat-agy", 2),
+            ("run-imp", 2),
+        ]
+    );
+
+    // Drag AI chat `chat-agy` (now index 3) below `run-imp` (index 4).
+    let below_run = row_centre(&v, a, 4) + 10.0;
+    assert_eq!(drag_row_to_y(&mut v, a, 3, below_run), Outcome::Consumed);
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("improvements", 1),
+            ("build-codex", 2),
+            ("run-imp", 2),
+            ("chat-agy", 2),
+        ]
+    );
+
+    // A brand-new session starts -> appends at the bottom.
+    let term_3 = a_session_in("tests-imp", pid, wt_path, 30);
+    v.set_agent_sessions(vec![term_1, term_2, term_3]);
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("improvements", 1),
+            ("build-codex", 2),
+            ("run-imp", 2),
+            ("chat-agy", 2),
+            ("tests-imp", 2),
+        ]
+    );
+
+    // Resetting restores default order (chats first, then terminals by creation time).
+    assert!(v.reset_code_worktree_session_order(pid, wt_path));
+    assert!(!v.has_custom_code_worktree_session_order(pid, wt_path));
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("improvements", 1),
+            ("chat-agy", 2),
+            ("run-imp", 2),
+            ("build-codex", 2),
+            ("tests-imp", 2),
+        ]
+    );
+}
+
+#[test]
+fn keyboard_ctrl_shift_arrows_reorder_focused_worktree_and_session_and_disable_under_quick_filter() {
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    let (mut v, here) = agents_pane();
+    let mut proj = a_project("koru-mono", Some(here));
+    proj.root_directory = Some("D:/repo".to_owned());
+    let pid = proj.id;
+    let wt_a_path = "D:/repo";
+    let wt_b_path = "D:/repo/.wt/beta";
+    v.set_agent_projects(vec![proj]);
+    v.set_agent_sessions(vec![
+        a_session_in("s1", pid, wt_b_path, 1),
+        a_session_in("s2", pid, wt_b_path, 2),
+    ]);
+    set_project_worktrees(
+        &mut v,
+        pid,
+        vec![
+            a_worktree("main", wt_a_path, true),
+            a_worktree("beta", wt_b_path, false),
+        ],
+    );
+
+    let a = area();
+    let move_mods = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER | ModifiersState::SHIFT
+    } else {
+        ModifiersState::CONTROL | ModifiersState::SHIFT
+    };
+
+    // Focus `beta` (index 2) and press Ctrl+Shift+Up -> moves above `main`, focus follows.
+    let beta_node = v.rows[2].node;
+    v.focus = Some(beta_node);
+    assert_eq!(
+        v.nav_key_with_modifiers(a, &Key::Named(NamedKey::ArrowUp), move_mods),
+        Some(Outcome::Consumed)
+    );
+    assert_eq!(v.focused(), Some(beta_node));
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("beta", 1),
+            ("s1", 2),
+            ("s2", 2),
+            ("main", 1),
+        ]
+    );
+
+    // Focus `s2` (index 3) and press Ctrl+Shift+Up -> swaps above `s1`, focus follows.
+    let s2_node = v.rows[3].node;
+    v.focus = Some(s2_node);
+    assert_eq!(
+        v.nav_key_with_modifiers(a, &Key::Named(NamedKey::ArrowUp), move_mods),
+        Some(Outcome::Consumed)
+    );
+    assert_eq!(v.focused(), Some(s2_node));
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("beta", 1),
+            ("s2", 2),
+            ("s1", 2),
+            ("main", 1),
+        ]
+    );
+
+    // While quick filter is active, Ctrl+Shift+Down must NOT reorder rows.
+    let mut engine = koru_draw::text::TextEngine::new();
+    v.arm_quick_filter(true);
+    assert!(v.quick_filter_key(&mut engine, &Key::Character("s".into()), Some("s"), ModifiersState::empty()));
+    let before_filter_order: Vec<(String, u16)> = agent_labels(&v)
+        .into_iter()
+        .map(|(s, d)| (s.to_owned(), d))
+        .collect();
+    v.focus = Some(s2_node);
+    let _ = v.nav_key_with_modifiers(a, &Key::Named(NamedKey::ArrowDown), move_mods);
+    let after_filter_order: Vec<(String, u16)> = agent_labels(&v)
+        .into_iter()
+        .map(|(s, d)| (s.to_owned(), d))
+        .collect();
+    assert_eq!(after_filter_order, before_filter_order);
+}
+
+#[test]
+fn hiding_inactive_worktrees_collapses_them_preserves_order_and_searches_under_quick_filter() {
+    use winit::keyboard::{Key, ModifiersState};
+    let (mut v, here) = agents_pane();
+    let mut proj = a_project("koru-mono", Some(here));
+    proj.root_directory = Some("D:/repo".to_owned());
+    let pid = proj.id;
+
+    let p_main = "D:/repo";
+    let p_a1 = "D:/repo/.wt/a1-active";
+    let p_inact = "D:/repo/.wt/b-inactive";
+    let p_a2 = "D:/repo/.wt/c-active";
+    let ci = koru_git::platform_case_insensitive();
+
+    let norm_main = koru_git::normalize_path_for_compare(p_main, ci);
+    let norm_a2 = koru_git::normalize_path_for_compare(p_a2, ci);
+    let mut chats = HashMap::new();
+    chats.insert(norm_a2, vec![a_code_chat("chat-a2")]);
+    let mut ended = HashMap::new();
+    ended.insert(norm_main, 5usize);
+    v.set_code_worktree_sessions_summary(chats, ended);
+    v.set_agent_projects(vec![proj]);
+    v.set_agent_sessions(vec![a_session_in("term-a1", pid, p_a1, 1)]);
+    set_project_worktrees(
+        &mut v,
+        pid,
+        vec![
+            a_worktree("main", p_main, true),
+            a_worktree("a1-active", p_a1, false),
+            a_worktree("b-inactive", p_inact, false),
+            a_worktree("c-active", p_a2, false),
+        ],
+    );
+
+    let a = area();
+    let filter_btn = v.code_filter_button_rect(a);
+    let plus_btn = v.code_new_button_rect(a);
+    let more_btn = v.actions_button(a);
+    assert_eq!(filter_btn.w, 30.0, "heading icons match Bots 30x30 size");
+    assert_eq!(filter_btn.h, 30.0);
+    assert_eq!(plus_btn.w, 30.0);
+    assert_eq!(more_btn.w, 30.0);
+    assert!(
+        ((plus_btn.x - (filter_btn.x + filter_btn.w)) - 2.0).abs() < 0.01,
+        "filter-to-plus gap matches Bots Space::S0_5 (2px)"
+    );
+    assert!(
+        ((more_btn.x - (plus_btn.x + plus_btn.w)) - 2.0).abs() < 0.01,
+        "plus-to-more gap matches Bots Space::S0_5 (2px)"
+    );
+    // Hovering each heading button yields its tooltip at the button's rect.
+    let (_, tip_rect, tip_label) = v
+        .heading_tooltip(a, filter_btn.centre().0, filter_btn.centre().1)
+        .expect("filter button has a tooltip");
+    assert_eq!(tip_rect, filter_btn);
+    assert_eq!(tip_label, "Hide inactive worktrees");
+    let (_, _, plus_tip) = v
+        .heading_tooltip(a, plus_btn.centre().0, plus_btn.centre().1)
+        .expect("plus button has a tooltip");
+    assert_eq!(plus_tip, "Open project");
+    let (_, _, more_tip) = v
+        .heading_tooltip(a, more_btn.centre().0, more_btn.centre().1)
+        .expect("more button has a tooltip");
+    assert_eq!(more_tip, "More actions");
+
+    // Click heading filter button -> hides `main` (5 ended only) and `b-inactive`.
+    assert_eq!(
+        v.mouse_down(a, VIEW, filter_btn.centre().0, filter_btn.centre().1, false),
+        Outcome::Consumed
+    );
+    assert!(v.code_hide_inactive());
+    let (_, _, active_tip) = v
+        .heading_tooltip(a, filter_btn.centre().0, filter_btn.centre().1)
+        .expect("active filter button updates tooltip");
+    assert_eq!(active_tip, "Show all worktrees");
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("a1-active", 1),
+            ("term-a1", 2),
+            ("c-active", 1),
+            ("chat-a2", 2),
+            ("2 inactive hidden", 1),
+        ]
+    );
+
+    // Reorder `c-active` (index 3) above `a1-active` (index 1) while inactive worktrees are hidden.
+    let above_a1 = row_centre(&v, a, 1) - 10.0;
+    assert_eq!(drag_row_to_y(&mut v, a, 3, above_a1), Outcome::Consumed);
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("c-active", 1),
+            ("chat-a2", 2),
+            ("a1-active", 1),
+            ("term-a1", 2),
+            ("2 inactive hidden", 1),
+        ]
+    );
+
+    // Typing a quick filter searches and surfaces hidden inactive worktrees too.
+    let mut engine = koru_draw::text::TextEngine::new();
+    v.arm_quick_filter(true);
+    for ch in ["m", "a", "i", "n"] {
+        assert!(v.quick_filter_key(
+            &mut engine,
+            &Key::Character(ch.into()),
+            Some(ch),
+            ModifiersState::empty()
+        ));
+    }
+    assert_eq!(
+        agent_labels(&v),
+        vec![("koru-mono", 0), ("main", 1)],
+        "quick filter surfaces hidden home worktree"
+    );
+    assert!(v.clear_quick_filter());
+
+    // Clicking the quiet "2 inactive hidden" row turns the filter off and restores
+    // hidden worktrees in their exact original relative slots!
+    let hidden_idx = v.rows.len() - 1;
+    let (_, hidden_rect) = v.row_rects(a)[hidden_idx];
+    assert_eq!(
+        v.mouse_down(
+            a,
+            VIEW,
+            on_label(hidden_rect),
+            hidden_rect.centre().1,
+            false
+        ),
+        Outcome::Consumed
+    );
+    assert!(!v.code_hide_inactive());
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("main", 1),
+            ("c-active", 1),
+            ("chat-a2", 2),
+            ("b-inactive", 1),
+            ("a1-active", 1),
+            ("term-a1", 2),
+        ],
+        "main (slot 0) and b-inactive (slot 2) kept their exact slots while c-active and a1-active swapped"
+    );
+
+    // The `[…]` button opens the shell's Bots-style context menu anchored
+    // at its bottom-left corner (like Bots and Files).
+    let more = v.actions_button(a);
+    assert_eq!(
+        v.mouse_down(a, VIEW, more.centre().0, more.centre().1, false),
+        Outcome::LibraryMenu {
+            at: (more.x, more.y + more.h),
+        }
+    );
+    assert!(v.popover.is_none(), "shell owns the Projects heading menu");
+
+    // Toggle back on and round-trip persisted state into a fresh ExploreView.
+    assert!(v.toggle_code_hide_inactive());
+    assert!(v.code_hide_inactive());
+
+    let (wt_raw, sess_raw, hide) = v.code_sidebar_state_storage();
+    assert!(!wt_raw.is_empty());
+    assert!(hide);
+    let mut restored = ExploreView::new();
+    restored.restore_code_sidebar_state(&wt_raw, &sess_raw, hide);
+    assert!(restored.code_hide_inactive());
+    assert!(restored.has_custom_code_worktree_order(pid));
+}
+
+#[test]
+fn code_drag_never_claims_pane_drop_and_escape_cancels_cleanly() {
+    let (mut v, here) = agents_pane();
+    let mut proj = a_project("koru-mono", Some(here));
+    proj.root_directory = Some("D:/repo".to_owned());
+    let pid = proj.id;
+    v.set_agent_projects(vec![proj]);
+    v.set_agent_sessions(vec![a_session_in("s-beta", pid, "D:/repo/.wt/beta", 1)]);
+    set_project_worktrees(
+        &mut v,
+        pid,
+        vec![
+            a_worktree("main", "D:/repo", true),
+            a_worktree("beta", "D:/repo/.wt/beta", false),
+        ],
+    );
+    let a = area();
+    let (_, r) = v.row_rects(a)[2];
+    let x = on_label(r);
+    let from_y = row_centre(&v, a, 2);
+    let to_y = row_centre(&v, a, 1) - 10.0;
+    v.mouse_down(a, VIEW, x, from_y, false);
+    v.mouse_move(a, VIEW, x, to_y);
+    assert!(v.drag_armed());
+    assert!(
+        !v.drag_can_drop_into_pane(),
+        "Code sidebar drags never drop into editor panes"
+    );
+    assert!(v.cancel_drag());
+    assert!(!v.has_custom_code_worktree_order(pid));
+    assert_eq!(
+        agent_labels(&v),
+        vec![("koru-mono", 0), ("main", 1), ("beta", 1), ("s-beta", 2)],
+        "cancelling restores pre-drag order and unfolded sessions"
+    );
+}
+
 /// The pane's local answers the container's menu reads: which project a row
 /// names, its current name and folder, whether it still has running sessions,
 /// and the scope a create carries — the window's own `(profile, workspace)`.

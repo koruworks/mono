@@ -17,6 +17,7 @@ pub mod file_view;
 pub mod files_pane;
 pub mod header;
 pub mod home;
+pub mod order;
 pub mod projection;
 pub mod refresh;
 pub mod remove;
