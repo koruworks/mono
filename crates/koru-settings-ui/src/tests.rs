@@ -1589,6 +1589,14 @@ fn custom_color_popover_previews_commits_cancels_and_resets_for_base_and_accent(
         accent_dark: theme::accent_color(true),
     };
     theme::set_dark(false);
+    theme::set_base_color(false, Some(0xAAABAC));
+    koru_ui::color_popover::ColorHistory::default().restore_with_theme();
+    theme::set_base_color(false, Some(theme::BASE_TINTS_LIGHT[0]));
+    assert_eq!(
+        ColorPopoverMode::Base { dark: false }.theme_swatch(),
+        Some(0xAAABAC)
+    );
+    koru_ui::color_popover::ColorHistory::default().restore();
     theme::set_base_color(false, None);
     theme::set_accent_color(true, None);
 
@@ -1720,4 +1728,14 @@ fn custom_color_popover_previews_commits_cancels_and_resets_for_base_and_accent(
     ));
     assert!(!surface.color_popover_open());
     assert_eq!(theme::accent_color(true), None);
+    assert_eq!(
+        ColorPopoverMode::Accent { dark: true }.last_custom(),
+        Some(0xF472B6)
+    );
+    assert!(press_rect(&mut surface, accent_rect));
+    assert_eq!(
+        surface.color_popover.as_ref().unwrap().popover.rgb(),
+        0xF472B6
+    );
+    koru_ui::color_popover::ColorHistory::default().restore();
 }

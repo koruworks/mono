@@ -11,7 +11,7 @@
 //! - a live readability guard tuned to the target theme — accent buttons check
 //!   WCAG AA text contrast (`>= 4.5:1`) against `on_accent`, while window-frame
 //!   base colors check contrast against muted rail icons (`>= 2.6:1`) with
-//!   a one-click **Fix** nudge that preserves hue;
+//!   an inline **fix** action that preserves hue;
 //! - **Reset to default** and **Done** actions.
 //!
 //! Geometry is computed once in [`ColorPopoverLayout`] and shared between
@@ -32,6 +32,9 @@ use crate::popover::{PopoverAlign, PopoverShell};
 use crate::text_field::Typed;
 use crate::text_input::{InputStyle, TextInput};
 
+mod history;
+pub use history::ColorHistory;
+
 /// Width of the color popover panel.
 pub const PANEL_W: f32 = 276.0;
 const PAD: f32 = 14.0;
@@ -47,9 +50,9 @@ const HEX_GAP: f32 = 8.0;
 const PREVIEW_PAD: f32 = 10.0;
 const PREVIEW_TOP_H: f32 = 26.0;
 const PREVIEW_RADIUS: f32 = 8.0;
-const WARN_GAP: f32 = 8.0;
-const WARN_H: f32 = 24.0;
-const FIX_H: f32 = 22.0;
+// A single row keeps the panel and drag target stable across contrast changes.
+const PREVIEW_H: f32 = PREVIEW_PAD * 2.0 + PREVIEW_TOP_H;
+const FIX_LABEL: &str = "fix";
 const BASE_STRIP_W: f32 = 136.0;
 
 /// Minimum WCAG contrast ratio for text on a primary accent button (AA).
@@ -70,12 +73,14 @@ pub enum ColorPopoverMode {
     Accent { dark: bool },
     /// Window frame base color for light (`dark = false`) or dark (`dark = true`).
     Base { dark: bool },
+    /// A profile or workspace tile with an adaptive letter color.
+    Tile { dark: bool },
 }
 
 impl ColorPopoverMode {
     pub fn is_dark(self) -> bool {
         match self {
-            Self::Accent { dark } | Self::Base { dark } => dark,
+            Self::Accent { dark } | Self::Base { dark } | Self::Tile { dark } => dark,
         }
     }
 
@@ -83,6 +88,7 @@ impl ColorPopoverMode {
         match self {
             Self::Accent { .. } => "Custom accent",
             Self::Base { .. } => "Custom base color",
+            Self::Tile { .. } => "Custom color",
         }
     }
 
@@ -108,13 +114,14 @@ impl ColorPopoverMode {
         match self {
             Self::Accent { .. } => color_to_rgb(p.accent),
             Self::Base { .. } => color_to_rgb(p.ground),
+            Self::Tile { .. } => color_to_rgb(p.panel_bg),
         }
     }
 
     /// Minimum WCAG contrast ratio required by this role.
     pub fn min_contrast(self) -> f32 {
         match self {
-            Self::Accent { .. } => ACCENT_MIN_CONTRAST,
+            Self::Accent { .. } | Self::Tile { .. } => ACCENT_MIN_CONTRAST,
             Self::Base { .. } => BASE_MIN_CONTRAST,
         }
     }
@@ -125,6 +132,7 @@ impl ColorPopoverMode {
         let bg = theme::rgb_hex(rgb);
         match self {
             Self::Accent { .. } => inspect::contrast(p.on_accent, bg).unwrap_or(1.0),
+            Self::Tile { .. } => inspect::contrast(theme::tile_ink(bg), bg).unwrap_or(1.0),
             Self::Base { .. } => {
                 // Rail icons draw muted icons in `text_dim` and the active icon
                 // in `text`; check the tighter of the two so neither disappears.
@@ -132,14 +140,6 @@ impl ColorPopoverMode {
                 let active = inspect::contrast(p.text, bg).unwrap_or(1.0);
                 dim.min(active)
             }
-        }
-    }
-
-    fn low_contrast_message(self) -> &'static str {
-        match self {
-            Self::Accent { dark: false } => "Low contrast on white text",
-            Self::Accent { dark: true } => "Low contrast on dark text",
-            Self::Base { .. } => "Low contrast for rail icons",
         }
     }
 }
@@ -185,8 +185,8 @@ pub struct ColorPopoverLayout {
     pub preview_box: Rect,
     pub preview_sample: Rect,
     pub preview_badge: Rect,
-    pub warning_row: Option<Rect>,
     pub fix_button: Option<Rect>,
+    pub recent: Rect,
     pub reset_button: Rect,
     pub done_button: Rect,
 }
@@ -211,6 +211,7 @@ pub struct ColorPopover {
     drag: Option<Drag>,
     pointer: (f32, f32),
     last_layout: Option<ColorPopoverLayout>,
+    show_recents: bool,
 }
 
 impl ColorPopover {
@@ -229,12 +230,10 @@ impl ColorPopover {
         let hex_text = format_hex_rgb(start_rgb);
         let hex_input = TextInput::with_text(engine, theme::role::row(), &hex_text);
 
-        let ratio = mode.contrast_ratio(start_rgb);
-        let passes = ratio >= mode.min_contrast();
-        let est_h = panel_height(!passes);
         let recipe = theme::overlay::popover();
         let below = anchor.y + anchor.h + recipe.anchor_gap;
-        let opened_above = below + est_h > viewport.1 - recipe.viewport_inset;
+        let show_recents = !ColorHistory::current().recent.is_empty();
+        let opened_above = below + panel_height(show_recents) > viewport.1 - recipe.viewport_inset;
 
         let mut this = Self {
             mode,
@@ -252,6 +251,7 @@ impl ColorPopover {
             drag: None,
             pointer: (-1.0, -1.0),
             last_layout: None,
+            show_recents,
         };
         this.last_layout = Some(this.layout(engine, viewport));
         this
@@ -284,8 +284,11 @@ impl ColorPopover {
 
     /// Measure and position every part of the popover for `viewport`.
     pub fn layout(&self, engine: &mut TextEngine, viewport: (f32, f32)) -> ColorPopoverLayout {
-        let show_warning = !self.contrast_passes();
-        let total_h = panel_height(show_warning);
+        let total_h = panel_height(self.show_recents);
+        // Keep the footer reachable in short windows, with stable drag geometry.
+        let shrink = (total_h + 2.0 * theme::overlay::popover().viewport_inset - viewport.1)
+            .clamp(0.0, SV_H - 48.0);
+        let total_h = total_h - shrink;
         let vp = Rect::new(0.0, 0.0, viewport.0, viewport.1);
         let shell = if self.opened_above {
             PopoverShell::anchored_above(self.anchor, vp, PANEL_W, total_h, self.align)
@@ -299,8 +302,8 @@ impl ColorPopover {
         let header = Rect::new(x, y, INNER_W, HEADER_H);
         y += HEADER_H + SECTION_GAP;
 
-        let sv = Rect::new(x, y, INNER_W, SV_H);
-        y += SV_H + SECTION_GAP;
+        let sv = Rect::new(x, y, INNER_W, SV_H - shrink);
+        y += sv.h + SECTION_GAP;
 
         let hue = Rect::new(x, y, INNER_W, HUE_H);
         y += HUE_H + SECTION_GAP;
@@ -314,51 +317,50 @@ impl ColorPopover {
         );
         y += HEX_H + SECTION_GAP;
 
-        let preview_h = preview_box_height(show_warning);
-        let preview_box = Rect::new(x, y, INNER_W, preview_h);
+        let preview_box = Rect::new(x, y, INNER_W, PREVIEW_H);
         let top_y = y + PREVIEW_PAD;
         let inner_x = x + PREVIEW_PAD;
         let inner_w = INNER_W - PREVIEW_PAD * 2.0;
 
         let ratio = self.contrast_ratio();
-        let badge_text = badge_label(self.mode, ratio, !show_warning);
+        let passes = ratio >= self.mode.min_contrast();
+        let fix_button = (!passes).then(|| {
+            // Keep the full row height clickable even though only the label is drawn.
+            let width =
+                (engine.simple_layout(FIX_LABEL, theme::role::meta()).width() + 12.0).max(26.0);
+            Rect::new(inner_x + inner_w - width, top_y, width, PREVIEW_TOP_H)
+        });
+        let badge_right = fix_button.map_or(inner_x + inner_w, |fix| fix.x);
+        let badge_text = badge_label(self.mode, ratio, passes);
         let badge_w = engine
             .simple_layout(&badge_text, theme::role::meta())
             .width()
             + 16.0;
         let badge_h = 20.0;
         let preview_badge = Rect::new(
-            inner_x + inner_w - badge_w,
+            badge_right - badge_w,
             top_y + (PREVIEW_TOP_H - badge_h) * 0.5,
             badge_w,
             badge_h,
         );
+        let available = preview_badge.x - inner_x - 8.0;
         let sample_w = match self.mode {
+            ColorPopoverMode::Tile { .. } => PREVIEW_TOP_H,
             ColorPopoverMode::Accent { .. } => {
                 let label_w = engine
                     .simple_layout("Primary action", theme::role::meta())
                     .width();
-                (label_w + 20.0).min((inner_w - badge_w - 8.0).max(60.0))
+                (label_w + 20.0).min(available)
             }
-            ColorPopoverMode::Base { .. } => BASE_STRIP_W.min((inner_w - badge_w - 8.0).max(60.0)),
+            ColorPopoverMode::Base { .. } => BASE_STRIP_W.min(available),
         };
         let preview_sample = Rect::new(inner_x, top_y, sample_w, PREVIEW_TOP_H);
 
-        let (warning_row, fix_button) = if show_warning {
-            let wy = top_y + PREVIEW_TOP_H + WARN_GAP;
-            let row = Rect::new(inner_x, wy, inner_w, WARN_H);
-            let fix_w = (engine.simple_layout("Fix", theme::role::meta()).width() + 18.0).max(40.0);
-            let fix = Rect::new(
-                inner_x + inner_w - fix_w,
-                wy + (WARN_H - FIX_H) * 0.5,
-                fix_w,
-                FIX_H,
-            );
-            (Some(row), Some(fix))
-        } else {
-            (None, None)
-        };
-        y += preview_h + SECTION_GAP;
+        y += PREVIEW_H + SECTION_GAP;
+        let recent = Rect::new(x, y, INNER_W, RECENT_H);
+        if self.show_recents {
+            y += RECENT_H + SECTION_GAP;
+        }
 
         let reset_w = ActionButton::new("Reset to default", ActionStyle::Ghost, None).width(engine);
         let done_w = ActionButton::new("Done", ActionStyle::Primary, None)
@@ -377,8 +379,8 @@ impl ColorPopover {
             preview_box,
             preview_sample,
             preview_badge,
-            warning_row,
             fix_button,
+            recent,
             reset_button,
             done_button,
         }
@@ -392,6 +394,7 @@ impl ColorPopover {
         x: f32,
         y: f32,
     ) -> ColorPopoverOutcome {
+        let previous = self.pointer;
         self.pointer = (x, y);
         let laid = self.layout(engine, viewport);
         self.last_layout = Some(laid);
@@ -401,6 +404,23 @@ impl ColorPopover {
             } else {
                 ColorPopoverOutcome::Cancel
             };
+        }
+        if let Some((rgb, remove)) = self.recent_hit(&laid, x, y) {
+            if remove
+                && self
+                    .recent_hit(&laid, previous.0, previous.1)
+                    .is_some_and(|hit| hit.0 == rgb)
+            {
+                ColorHistory::remove(rgb);
+                // Done without a new selection must not restore the deleted entry.
+                if self.initial == Some(rgb) {
+                    self.initial = None;
+                }
+                return ColorPopoverOutcome::Redraw;
+            }
+            self.blur_hex(engine);
+            self.apply_rgb(engine, rgb, true);
+            return ColorPopoverOutcome::Preview(rgb);
         }
         if laid.sv.contains(x, y) {
             self.blur_hex(engine);
@@ -443,7 +463,8 @@ impl ColorPopover {
         x: f32,
         y: f32,
     ) -> ColorPopoverOutcome {
-        let moved = self.pointer != (x, y);
+        let previous = self.pointer;
+        let moved = previous != (x, y);
         self.pointer = (x, y);
         let laid = self.layout(engine, viewport);
         self.last_layout = Some(laid);
@@ -459,7 +480,9 @@ impl ColorPopover {
             None => {
                 if self.hex_input.drag(engine, laid.hex, x) {
                     ColorPopoverOutcome::Redraw
-                } else if moved && laid.shell.contains(x, y) {
+                } else if moved
+                    && (laid.shell.contains(x, y) || laid.shell.contains(previous.0, previous.1))
+                {
                     ColorPopoverOutcome::Redraw
                 } else {
                     ColorPopoverOutcome::None
@@ -592,7 +615,8 @@ impl ColorPopover {
             CursorIcon::Crosshair
         } else if laid.hex.contains(x, y) {
             CursorIcon::Text
-        } else if laid.done_button.contains(x, y)
+        } else if self.recent_hit(&laid, x, y).is_some()
+            || laid.done_button.contains(x, y)
             || laid.reset_button.contains(x, y)
             || laid.fix_button.is_some_and(|r| r.contains(x, y))
         {
@@ -818,6 +842,20 @@ impl ColorPopover {
                 let sample = laid.preview_sample;
                 let sample_shape = scene::rrect(sample.x, sample.y, sample.w, sample.h, 6.0);
                 match self.mode {
+                    ColorPopoverMode::Tile { .. } => {
+                        let fill = theme::rgb_hex(rgb);
+                        scene::fill(canvas, root, fill, &sample_shape);
+                        let label = engine.simple_layout("A", theme::role::row());
+                        let (lx, ly) = scene::centre_in(&label, sample);
+                        scene::draw_layout(
+                            canvas,
+                            root,
+                            &label,
+                            lx,
+                            ly,
+                            Some(theme::tile_ink(fill)),
+                        );
+                    }
                     ColorPopoverMode::Accent { .. } => {
                         scene::fill(canvas, root, theme::rgb_hex(rgb), &sample_shape);
                         let label = engine.simple_layout("Primary action", theme::role::meta());
@@ -894,39 +932,18 @@ impl ColorPopover {
                 let (bx, by) = scene::centre_in(&badge_layout, badge_rect);
                 scene::draw_layout(canvas, root, &badge_layout, bx, by, Some(badge_ink));
 
-                // Conditional low-contrast warning + 1-click Fix button
-                if let (Some(row), Some(fix)) = (laid.warning_row, laid.fix_button) {
-                    let warn_icon = engine.icon_layout(icons::WARNING, 12.0);
-                    let icon_box = Rect::new(row.x, row.y, 14.0, row.h);
-                    let (ix, iy) = scene::centre_in(&warn_icon, icon_box);
-                    scene::draw_layout(canvas, root, &warn_icon, ix, iy, Some(p.notice_fg));
-
-                    let msg =
-                        engine.simple_layout(self.mode.low_contrast_message(), theme::role::meta());
-                    let (_, my) = scene::centre_in(&msg, row);
-                    scene::draw_layout(canvas, root, &msg, row.x + 17.0, my, Some(p.notice_fg));
-
+                if let Some(fix) = laid.fix_button {
                     let fix_hot = fix.contains(self.pointer.0, self.pointer.1);
-                    let fix_shape = scene::rrect(fix.x, fix.y, fix.w, fix.h, 5.0);
-                    let fix_bg = if fix_hot {
-                        p.notice_fg.multiply_alpha(0.22)
-                    } else {
-                        p.notice_fg.multiply_alpha(0.12)
-                    };
-                    scene::fill(canvas, root, fix_bg, &fix_shape);
-                    scene::stroke(
-                        canvas,
-                        root,
-                        p.notice_fg.multiply_alpha(0.45),
-                        theme::BORDER_W,
-                        &fix_shape,
-                    );
-                    let fix_label = engine.simple_layout("Fix", theme::role::meta());
+                    let ink = if fix_hot { p.text } else { p.notice_fg };
+                    let fix_label = engine.simple_layout(FIX_LABEL, theme::role::meta());
                     let (fx, fy) = scene::centre_in(&fix_label, fix);
-                    scene::draw_layout(canvas, root, &fix_label, fx, fy, Some(p.notice_fg));
+                    scene::draw_layout(canvas, root, &fix_label, fx, fy, Some(ink));
                 }
             }
 
+            if self.show_recents {
+                self.draw_recents(canvas, root, engine, &laid);
+            }
             // 6. Footer actions: Reset to default + Done
             let reset_hot = laid.reset_button.contains(self.pointer.0, self.pointer.1);
             ActionButton::new("Reset to default", ActionStyle::Ghost, None).draw(
@@ -945,6 +962,77 @@ impl ColorPopover {
                 done_hot,
             );
         });
+    }
+
+    fn recent_rects(row: Rect, index: usize) -> (Rect, Rect) {
+        let pitch = row.w / history::LIMIT as f32;
+        let side = crate::Swatch::SIZE;
+        let swatch = Rect::new(
+            row.x + index as f32 * pitch + 2.0,
+            row.y + row.h - side,
+            side,
+            side,
+        );
+        let remove = Rect::new(swatch.x + side - 8.0, swatch.y - 8.0, 16.0, 16.0);
+        (swatch, remove)
+    }
+
+    fn recent_hit(&self, laid: &ColorPopoverLayout, x: f32, y: f32) -> Option<(u32, bool)> {
+        if !self.show_recents || !laid.recent.contains(x, y) {
+            return None;
+        }
+        ColorHistory::current()
+            .recent
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, rgb)| {
+                let (swatch, remove) = Self::recent_rects(laid.recent, i);
+                let deleting = remove.contains(x, y);
+                (deleting || swatch.contains(x, y)).then_some((rgb, deleting))
+            })
+    }
+
+    fn draw_recents(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        laid: &ColorPopoverLayout,
+    ) {
+        let p = theme::p();
+        let (x, y) = self.pointer;
+        for (i, rgb) in ColorHistory::current().recent.into_iter().enumerate() {
+            let (swatch, remove) = Self::recent_rects(laid.recent, i);
+            let hovered = swatch.contains(x, y) || remove.contains(x, y);
+            crate::Swatch::draw(
+                canvas,
+                root,
+                swatch,
+                Some(theme::rgb_hex(rgb)),
+                self.rgb() == rgb,
+                hovered,
+                false,
+                1.0,
+            );
+            if hovered {
+                let (cx, cy) = remove.centre();
+                let circle = Circle::new((cx as f64, cy as f64), f64::from(remove.w * 0.5));
+                scene::fill(
+                    canvas,
+                    root,
+                    if remove.contains(x, y) {
+                        p.hover_tint
+                    } else {
+                        p.panel_bg
+                    },
+                    &circle,
+                );
+                scene::stroke(canvas, root, p.control_border, theme::BORDER_W, &circle);
+                let cross = engine.simple_layout("×", theme::role::meta());
+                let (cx, cy) = scene::centre_in(&cross, remove);
+                scene::draw_layout(canvas, root, &cross, cx, cy, Some(p.text));
+            }
+        }
     }
 
     fn finish_done(&self) -> ColorPopoverOutcome {
@@ -1021,16 +1109,9 @@ fn draw_thumb(canvas: &mut Scene, root: Affine, cx: f64, cy: f64, radius: f64, f
     );
 }
 
-fn preview_box_height(show_warning: bool) -> f32 {
-    let base = PREVIEW_PAD * 2.0 + PREVIEW_TOP_H;
-    if show_warning {
-        base + WARN_GAP + WARN_H
-    } else {
-        base
-    }
-}
+const RECENT_H: f32 = 30.0;
 
-fn panel_height(show_warning: bool) -> f32 {
+fn panel_height(recents: bool) -> f32 {
     PAD * 2.0
         + HEADER_H
         + SECTION_GAP
@@ -1040,7 +1121,8 @@ fn panel_height(show_warning: bool) -> f32 {
         + SECTION_GAP
         + HEX_H
         + SECTION_GAP
-        + preview_box_height(show_warning)
+        + PREVIEW_H
+        + if recents { RECENT_H + SECTION_GAP } else { 0.0 }
         + SECTION_GAP
         + ActionButton::H
 }
@@ -1048,7 +1130,7 @@ fn panel_height(show_warning: bool) -> f32 {
 fn badge_label(mode: ColorPopoverMode, ratio: f32, passes: bool) -> String {
     if passes {
         let prefix = match mode {
-            ColorPopoverMode::Accent { .. } => "AA",
+            ColorPopoverMode::Accent { .. } | ColorPopoverMode::Tile { .. } => "AA",
             ColorPopoverMode::Base { .. } => "UI",
         };
         format!("{prefix} · {ratio:.1}:1")

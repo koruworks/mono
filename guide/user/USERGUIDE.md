@@ -4085,11 +4085,17 @@ settings and follows you to your other computers.
 
 Select **+** at the end of either row to preview a custom color. Drag on the
 color field and hue strip, or enter a six-digit hex value such as `#3B6BB5`.
-If the preview warns of low contrast, **Fix** adjusts the color for readability.
+If contrast is low, click **fix** beside the ratio to improve readability.
 Choose **Done** or click outside to save your change. Press **Escape** to
 cancel or choose **Reset to default** to restore the theme's color. The last
-swatch shows your custom color and opens the picker again. You can also
+swatch keeps your last custom color even when you switch to a preset. Select
+it and choose **Done** to use that color again. You can also
 choose a custom accent from the **Customize** card on the welcome page.
+
+The bottom of the picker shows up to seven recent custom colors, most recent
+first. Base, accent, profile and workspace pickers share this row. Select a
+color to preview it, or hover over it and click **×** to remove it from
+the row. Removing a color leaves any place already using it unchanged.
 
 **The chat font** is the row under the app font. It sets the face of the
 messages in a chat — yours, the agent's answers, its notes between tools, a
@@ -4407,6 +4413,12 @@ is made. If a step fails it stops there with Git's own message under it;
 **Retry** tries the same worktree again and **Back to form** returns to the
 form as you filled it in. Drag a
 session onto a project to move it.
+
+While Koru looks for worktrees, the sidebar shows **Loading worktrees…**
+under the project. After five seconds the message changes to **Still loading
+worktrees…**. Names appear first, with status and session counts filling in
+as they arrive. When you reopen a project, the previous list stays available
+while the spinner runs. If the lookup fails, choose **Retry loading worktrees**.
 
 **A tab that works in a project says which.** An agent or a terminal started in
 a worktree is titled with it, as in *evernote / Claude*, and one in the
@@ -6528,6 +6540,12 @@ profile avatar without a status badge. Its background matches the profile's
 chosen color, or the default background shown in Settings. Each menu row shows its name, email
 or *No sign-in*, and workspace count when known. The current profile has a
 checkmark and a tinted background.
+
+In **Change Icon & Color** for a profile or workspace, select **+** at the end
+of the color row to pick a custom color. Drag in the picker, enter a hex value
+or select a recent color. The tile previews the change. Choose **Done** to
+return to the panel, then **Save** to keep it. **Escape** closes the picker
+and restores the previous choice.
 
 Choose another profile's name to switch this window to its usable workspace,
 or its waiting/recovery screen. Choose its **Open profile in a new window**

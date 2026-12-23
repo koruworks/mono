@@ -2423,7 +2423,7 @@ pub fn highlight_names() -> [&'static str; 4] {
     p().highlights.map(|(n, _)| n)
 }
 
-/// A workspace colour by the name the profile stores.
+/// A workspace or profile color stored as a preset name or a custom `#RRGGBB`.
 ///
 /// `None` for a name this build does not know — the opposite of
 /// [`highlight`], and deliberately. A highlight falls back to the first swatch
@@ -2432,10 +2432,31 @@ pub fn highlight_names() -> [&'static str; 4] {
 /// different workspace than it is, which is worse than showing none. The caller
 /// draws a neutral dot instead, and a build that knows the name draws it right.
 pub fn workspace_color(name: &str) -> Option<Color> {
-    p().workspace_colors
+    workspace_color_in(name, p())
+}
+
+pub fn workspace_color_in(name: &str, palette: &Palette) -> Option<Color> {
+    if let Some(hex) = name.strip_prefix('#') {
+        return (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| u32::from_str_radix(hex, 16).ok().map(rgb_hex))
+            .flatten();
+    }
+    palette
+        .workspace_colors
         .iter()
         .find(|(n, _)| *n == name)
         .map(|(_, c)| *c)
+}
+
+/// Pick a readable letter color on an arbitrary tile background.
+pub fn tile_ink(background: Color) -> Color {
+    let black = rgb_hex(0);
+    let white = rgb_hex(0xffffff);
+    if crate::inspect::contrast(black, background) >= crate::inspect::contrast(white, background) {
+        black
+    } else {
+        white
+    }
 }
 
 /// The workspace swatch names, in the order the picker offers them.

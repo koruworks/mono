@@ -237,6 +237,9 @@ impl OpenColorPopover {
         match self.popover.mode() {
             ColorPopoverMode::Base { dark } => PreviewSlot::BaseColor(dark),
             ColorPopoverMode::Accent { dark } => PreviewSlot::AccentColor(dark),
+            ColorPopoverMode::Tile { .. } => {
+                unreachable!("tiles preview inside the appearance panel")
+            }
         }
     }
 
@@ -1803,10 +1806,7 @@ impl SettingsSurface {
             anchor_content.w,
             anchor_content.h,
         );
-        let initial = match mode {
-            ColorPopoverMode::Base { dark } => theme::base_color(dark),
-            ColorPopoverMode::Accent { dark } => theme::accent_color(dark),
-        };
+        let initial = mode.theme_swatch();
         let popover = ColorPopover::open(
             &mut self.engine,
             mode,
@@ -1835,8 +1835,10 @@ impl SettingsSurface {
                 if let Some(open) = self.color_popover.take() {
                     let mode = open.popover.mode();
                     drop(open);
+                    mode.remember(rgb);
                     match mode {
                         ColorPopoverMode::Base { dark } => theme::set_base_color(dark, Some(rgb)),
+                        ColorPopoverMode::Tile { .. } => unreachable!(),
                         ColorPopoverMode::Accent { dark } => {
                             theme::set_accent_color(dark, Some(rgb))
                         }
@@ -1851,6 +1853,7 @@ impl SettingsSurface {
                     drop(open);
                     match mode {
                         ColorPopoverMode::Base { dark } => theme::set_base_color(dark, None),
+                        ColorPopoverMode::Tile { .. } => unreachable!(),
                         ColorPopoverMode::Accent { dark } => theme::set_accent_color(dark, None),
                     }
                     self.relayout();

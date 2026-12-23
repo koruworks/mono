@@ -266,6 +266,7 @@ impl MainView {
         }
         let mut changed = false;
         self.sync_code_visibility();
+        self.code.refresh.mark_slow(now);
 
         // 1. Poll off-thread *Start agent* completion.
         if let Some(finished) = self.code.poll_start_agent() {
@@ -663,13 +664,21 @@ impl MainView {
         if self.explore.navigator_mode() != NavigatorMode::Code {
             self.show_navigator(NavigatorMode::Code);
         }
-        // Asked for again: what Git said about it before may be stale, and a
-        // new project has not been asked about at all.
-        self.code.worktrees.remove(&project);
         self.code.opening_project = Some(project);
         self.code.opening_from_link = false;
+        self.explore.reveal_code_item(project, None, None);
+        if known.is_some() {
+            self.refresh_opened_project(project);
+        }
+        true
+    }
+
+    pub(super) fn refresh_opened_project(&mut self, project: ProjectId) -> bool {
+        self.code.refresh.set_visible(true);
+        self.code.refresh.schedule(project, true, Instant::now());
+        let sender = self.session_verbs();
+        self.code.refresh.dispatch(sender.as_ref());
         self.sync_code_surfaces();
-        self.trigger_code_refresh();
         true
     }
 
@@ -694,10 +703,8 @@ impl MainView {
         }
         self.code.opening_project = Some(project);
         self.code.opening_from_link = true;
-        self.sync_code_surfaces();
-        if !self.code.worktrees.contains_key(&project) {
-            self.trigger_code_refresh();
-        }
+        self.explore.reveal_code_item(project, None, None);
+        self.refresh_opened_project(project);
         let _ = self.show_opened_project();
         true
     }
@@ -709,15 +716,25 @@ impl MainView {
         let Some(project) = self.code.opening_project else {
             return false;
         };
+        if !self.code.refresh.is_visible() {
+            return false;
+        }
         let Some(root) = self.explore.agent_project_root(project).map(str::to_owned) else {
             // Not in the catalog yet: the session service has not answered.
             return false;
         };
+        // Cached rows are usable while refreshing. Don't auto-start a task
+        // based on stale folder metadata, or retry a failed read every frame.
+        if self.code.refresh.discovery.contains_key(&project)
+            && (!self.code.opening_from_link || !self.code.worktrees.contains_key(&project))
+        {
+            return false;
+        }
         let home = match self.code.worktrees.get(&project) {
             None => {
                 // Known, and not asked about: a refresh that left before the
                 // project existed did not include it.
-                self.trigger_code_refresh();
+                self.refresh_opened_project(project);
                 return false;
             }
             Some(WorktreeListOutcome::Worktrees { worktrees, .. }) => worktrees
@@ -1409,13 +1426,14 @@ impl MainView {
             return None;
         }
         // A creation in flight is asked about sooner than the list is reread.
-        match (
+        [
             self.code.refresh.next_deadline(),
+            self.code.refresh.slow_deadline(),
             self.code.create_poll_deadline(),
-        ) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Push Code worktrees, statuses and open-chat activity to `ExploreView` and
@@ -1815,6 +1833,7 @@ impl MainView {
         }
         if self.explore.set_code_projection_inputs(
             self.code.worktrees.clone(),
+            self.code.refresh.discovery.clone(),
             self.code.statuses.clone(),
             chat_activity,
             self.code.row_errors.clone(),

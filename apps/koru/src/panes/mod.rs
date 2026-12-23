@@ -128,6 +128,7 @@ pub enum Outcome {
     NewAgentProject,
     /// A Code project row's trailing `+`: create a new Git worktree in that project.
     NewWorktree(ProjectId),
+    RetryWorktrees(ProjectId),
     /// A chat row in the **Chats** navigator was chosen. The container
     /// focuses the tab already showing that chat, or opens one on it
     /// (`open_ai_chat_tab_for`).

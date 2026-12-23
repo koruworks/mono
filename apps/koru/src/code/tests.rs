@@ -240,6 +240,28 @@ fn projection_places_sessions_most_specifically_hides_chat_and_run_sessions_and_
 }
 
 #[test]
+fn worktree_discovery_has_a_single_slow_deadline_and_recovers_from_send_failure() {
+    use super::refresh::Discovery;
+    let mut refresh = RefreshCoordinator::new();
+    refresh.set_visible(true);
+    let project = ProjectId::mint();
+    let now = Instant::now();
+    refresh.schedule(project, true, now);
+    let due = now + std::time::Duration::from_secs(5);
+    assert_eq!(refresh.slow_deadline(), Some(due));
+    refresh.mark_slow(due);
+    assert_eq!(refresh.discovery[&project], Discovery::Slow(now));
+    assert_eq!(refresh.slow_deadline(), None);
+    refresh.dispatch(None);
+    assert_eq!(refresh.discovery[&project], Discovery::Failed);
+    assert!(!refresh.is_in_flight());
+    refresh.schedule(project, true, due);
+    assert_eq!(refresh.discovery[&project], Discovery::Loading(due));
+    refresh.set_visible(false);
+    assert!(refresh.discovery.is_empty());
+}
+
+#[test]
 fn refresh_coordinator_coalesces_triggers_and_drops_stale_answers() {
     let mut rc = RefreshCoordinator::new();
     rc.set_visible(true);

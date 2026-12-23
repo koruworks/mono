@@ -378,7 +378,10 @@ fn base_row(b: &mut Builder<'_>, lang: Lang, dark: bool) {
         swatches,
         crate::page::CustomSwatchSpec {
             mode: koru_ui::ColorPopoverMode::Base { dark },
-            active: is_custom.then(|| now.map(theme::rgb_hex)).flatten(),
+            active: now
+                .filter(|_| is_custom)
+                .or_else(|| koru_ui::ColorPopoverMode::Base { dark }.last_custom())
+                .map(theme::rgb_hex),
             selected: is_custom,
         },
     );
@@ -417,7 +420,10 @@ fn accent_row(b: &mut Builder<'_>, lang: Lang, dark: bool) {
         swatches,
         crate::page::CustomSwatchSpec {
             mode: koru_ui::ColorPopoverMode::Accent { dark },
-            active: is_custom.then(|| now.map(theme::rgb_hex)).flatten(),
+            active: now
+                .filter(|_| is_custom)
+                .or_else(|| koru_ui::ColorPopoverMode::Accent { dark }.last_custom())
+                .map(theme::rgb_hex),
             selected: is_custom,
         },
     );

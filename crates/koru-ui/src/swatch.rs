@@ -114,9 +114,8 @@ impl Swatch {
         );
     }
 
-    /// A trailing custom-color swatch: shows a bordered `+` square while a
-    /// preset or default is active (`custom_color` is `None`), or a filled
-    /// swatch wearing the chosen custom color when `custom_color` is `Some`.
+    /// Show the last custom color or a bordered `+` if none is saved.
+    /// The selection ring is independent so a preset can be active.
     #[allow(clippy::too_many_arguments)]
     #[track_caller]
     pub fn draw_custom(

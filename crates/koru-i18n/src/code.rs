@@ -25,6 +25,9 @@ macro_rules! catalog {
 }
 
 catalog! {
+    LoadingWorktrees => ["Loading worktrees…", "Cargando árboles de trabajo…", "Carregando árvores de trabalho…", "Arbeitsbäume werden geladen…", "Chargement des arbres de travail…", "جارٍ تحميل أشجار العمل…", "正在加载工作树…", "作業ツリーを読み込み中…"],
+    StillLoadingWorktrees => ["Still loading worktrees…", "Aún se están cargando los árboles de trabajo…", "Ainda carregando árvores de trabalho…", "Arbeitsbäume werden noch geladen…", "Chargement des arbres de travail en cours…", "لا يزال تحميل أشجار العمل جاريًا…", "仍在加载工作树…", "作業ツリーの読み込みを継続中…"],
+    RetryWorktrees => ["Retry loading worktrees", "Reintentar cargar los árboles de trabajo", "Tentar carregar as árvores de trabalho novamente", "Arbeitsbäume erneut laden", "Réessayer de charger les arbres de travail", "إعادة محاولة تحميل أشجار العمل", "重新加载工作树", "作業ツリーの読み込みを再試行"],
     Title => ["Projects", "Proyectos", "Projetos", "Projekte", "Projets", "المشاريع", "项目", "プロジェクト"],
     NewWorktree => ["New worktree", "Nuevo árbol de trabajo", "Nova árvore de trabalho", "Neuer Worktree", "Nouvel arbre de travail", "شجرة عمل جديدة", "新建工作树", "新しいワークツリー"],
     RemoveWorktree => ["Remove worktree", "Eliminar árbol de trabajo", "Remover árvore de trabalho", "Worktree entfernen", "Supprimer l’arbre de travail", "إزالة شجرة العمل", "移除工作树", "ワークツリーを削除"],

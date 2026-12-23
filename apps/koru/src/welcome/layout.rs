@@ -865,7 +865,7 @@ fn measure_quick(
     accent_options.push(QuickOption {
         target: Target::QuickAccentCustom,
         rect: dots[quick::ACCENTS],
-        chosen: custom_accent.is_some(),
+        chosen: accent_now.is_none(),
         look: QuickLook::CustomSwatch(custom_accent),
     });
     lines.push(QuickLine {

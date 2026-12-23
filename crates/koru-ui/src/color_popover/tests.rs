@@ -148,6 +148,126 @@ fn drag_sv_and_hue_live_preview_and_commit_or_cancel() {
 }
 
 #[test]
+fn recent_colors_are_bounded_deduplicated_and_removable_without_changing_the_preview() {
+    let base = ColorPopoverMode::Base { dark: false };
+    let accent = ColorPopoverMode::Accent { dark: true };
+    ColorHistory::default().restore();
+    base.remember(0x123456);
+    for rgb in 0..10 {
+        accent.remember(rgb);
+    }
+    accent.remember(7);
+    let history = ColorHistory::current();
+    assert_eq!(history.recent, [7, 9, 8, 6, 5, 4, 3]);
+    assert_eq!(base.last_custom(), Some(0x123456));
+    assert_eq!(accent.last_custom(), Some(7));
+    assert_eq!(ColorHistory::parse(&history.encode()), history);
+    let mut engine = TextEngine::new();
+    let viewport = (900.0, 650.0);
+    let mut picker = ColorPopover::open(
+        &mut engine,
+        base,
+        Rect::new(300., 60., 22., 22.),
+        viewport,
+        PopoverAlign::End,
+        Some(0x123456),
+    );
+    let layout = picker.layout(&mut engine, viewport);
+    let (swatch, remove) = ColorPopover::recent_rects(layout.recent, 0);
+    let (x, y) = swatch.centre();
+    picker.mouse_move(&mut engine, viewport, x, y);
+    let (dx, dy) = remove.centre();
+    assert_eq!(
+        picker.mouse_down(&mut engine, viewport, dx, dy),
+        ColorPopoverOutcome::Redraw
+    );
+    assert_eq!(picker.rgb(), 0x123456);
+    assert_eq!(accent.last_custom(), None);
+    assert_eq!(
+        picker.mouse_down(&mut engine, viewport, x, y),
+        ColorPopoverOutcome::Preview(9)
+    );
+    assert_eq!(base.last_custom(), Some(0x123456));
+    assert_eq!(
+        picker.layout(&mut engine, viewport).shell.rect,
+        layout.shell.rect
+    );
+    ColorHistory::default().restore();
+}
+
+#[test]
+fn deleting_the_open_color_and_pressing_done_leaves_it_out_of_recents() {
+    ColorHistory::default().restore();
+    let mode = ColorPopoverMode::Accent { dark: false };
+    mode.remember(0x123456);
+    let mut engine = TextEngine::new();
+    let viewport = (800.0, 380.0);
+    let mut picker = ColorPopover::open(
+        &mut engine,
+        mode,
+        Rect::new(300., 60., 22., 22.),
+        viewport,
+        PopoverAlign::End,
+        mode.last_custom(),
+    );
+    let layout = picker.layout(&mut engine, viewport);
+    assert!(layout.done_button.y + layout.done_button.h <= viewport.1);
+    let (swatch, remove) = ColorPopover::recent_rects(layout.recent, 0);
+    let (x, y) = swatch.centre();
+    picker.mouse_move(&mut engine, viewport, x, y);
+    let (x, y) = remove.centre();
+    picker.mouse_down(&mut engine, viewport, x, y);
+    let (x, y) = layout.done_button.centre();
+    assert_eq!(
+        picker.mouse_down(&mut engine, viewport, x, y),
+        ColorPopoverOutcome::Cancel
+    );
+    assert_eq!(ColorHistory::current(), ColorHistory::default());
+}
+
+#[test]
+fn contrast_changes_never_move_the_picker_under_a_drag() {
+    let mut engine = TextEngine::new();
+    let viewport = (800.0, 700.0);
+    for y in [32.0, 350.0, 640.0] {
+        let mut picker = ColorPopover::open(
+            &mut engine,
+            ColorPopoverMode::Accent { dark: false },
+            Rect::new(500.0, y, 22.0, 22.0),
+            viewport,
+            PopoverAlign::End,
+            Some(0x000000),
+        );
+        let before = picker.layout(&mut engine, viewport);
+        assert!(before.fix_button.is_none());
+        let x = before.sv.x + 1.0;
+        let y = before.sv.y + 1.0;
+        picker.mouse_down(&mut engine, viewport, x, y);
+        let light = picker.rgb();
+        let warning = picker.layout(&mut engine, viewport);
+        let fix = warning.fix_button.expect("inline fix for low contrast");
+        assert_eq!(fix.centre().1, warning.preview_badge.centre().1);
+        assert!(fix.x >= warning.preview_badge.x + warning.preview_badge.w);
+        assert!(warning.preview_sample.x + warning.preview_sample.w < warning.preview_badge.x);
+        assert_eq!(
+            warning.preview_box.h,
+            warning.preview_sample.h + 2.0 * PREVIEW_PAD
+        );
+        assert_eq!(before.preview_box, warning.preview_box);
+        assert_eq!(before.shell.rect, warning.shell.rect);
+        assert_eq!(before.sv, warning.sv);
+        assert_eq!(before.hue, warning.hue);
+        assert_eq!(before.done_button, warning.done_button);
+        picker.mouse_move(&mut engine, viewport, x, y);
+        assert_eq!(picker.rgb(), light);
+        picker.mouse_move(&mut engine, viewport, x, y + before.sv.h - 2.0);
+        let dark = picker.layout(&mut engine, viewport);
+        assert!(dark.fix_button.is_none());
+        assert_eq!(dark.shell.rect, before.shell.rect);
+    }
+}
+
+#[test]
 fn low_contrast_shows_fix_button_and_clicking_fix_resolves_it() {
     let mut engine = TextEngine::new();
     let viewport = (1000.0, 800.0);

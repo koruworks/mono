@@ -360,8 +360,7 @@ pub(crate) mod quick {
         }
     }
 
-    /// The active theme's custom accent color when it is neither the default
-    /// nor one of the built-in presets.
+    /// The active theme's custom accent, even while a preset is selected.
     pub fn custom_accent() -> Option<vello::peniko::Color> {
         let dark = theme::is_dark();
         let choices = if dark {
@@ -371,7 +370,9 @@ pub(crate) mod quick {
         };
         match theme::rendered_accent_color(dark) {
             Some(rgb) if !choices.contains(&rgb) => Some(theme::rgb_hex(rgb)),
-            _ => None,
+            _ => koru_ui::ColorPopoverMode::Accent { dark }
+                .last_custom()
+                .map(theme::rgb_hex),
         }
     }
 
@@ -982,7 +983,7 @@ impl WelcomeView {
         };
         let anchor = Rect::new(rect.x, rect.y - self.scroll, rect.w, rect.h);
         let dark = theme::is_dark();
-        let initial = theme::accent_color(dark);
+        let initial = ColorPopoverMode::Accent { dark }.theme_swatch();
         let popover = ColorPopover::open(
             &mut self.engine,
             ColorPopoverMode::Accent { dark },
@@ -1012,6 +1013,7 @@ impl WelcomeView {
                 if let Some(open) = self.accent_popover.take() {
                     let dark = open.popover.mode().is_dark();
                     drop(open);
+                    ColorPopoverMode::Accent { dark }.remember(rgb);
                     theme::set_accent_color(dark, Some(rgb));
                     self.laid = None;
                 }
