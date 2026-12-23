@@ -797,7 +797,11 @@ impl ChatSurface {
                 Some(TooltipContent::new(
                     TOOLTIP_BASE - 1,
                     self.send_button(),
-                    self.send_button_name(),
+                    if self.awaiting_model() {
+                        t(self.lang, Key::AiSelectModelFirst)
+                    } else {
+                        self.send_button_name()
+                    },
                 ))
             }
             _ => None,

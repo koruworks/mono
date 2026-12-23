@@ -6622,9 +6622,9 @@ impl ChatSurface {
     }
 
     /// **No chat yet, and none on its way from a link**: the chat view is
-    /// waiting for a model. Its chip asks for one, send is off, and Enter
-    /// opens the picker.
-    fn awaiting_model(&self) -> bool {
+    /// waiting for a model. Send and dictation are off, and Enter opens
+    /// the picker.
+    pub fn awaiting_model(&self) -> bool {
         self.transcript.is_none() && self.pending_link_chat.is_none()
     }
 
@@ -7904,6 +7904,7 @@ impl ChatSurface {
             inline,
             koru_i18n::t(self.lang, koru_i18n::Key::AiComposerAddContext),
             self.send_button_name(),
+            self.awaiting_model(),
             right,
             review_name
                 .as_ref()
@@ -8256,14 +8257,11 @@ impl ChatSurface {
         }
     }
 
-    /// The Manual/Automatic chip, left of the model chip. **Not on an agent
-    /// chat**: the policy is enforced only by Koru's own tool loop, and an
-    /// agent asks through its own choices, so there the chip would do
-    /// nothing.
+    /// Only a chosen model using Koru's tool loop has a Manual/Automatic
+    /// policy. Agents have their own approval choices.
     fn tool_mode_button(&self) -> Option<Rect> {
-        if self.transcript.as_ref().is_some_and(|transcript| {
-            agents::is_agent_provider(&transcript.chat.current_model.provider)
-        }) {
+        let transcript = self.transcript.as_ref()?;
+        if agents::is_agent_provider(&transcript.chat.current_model.provider) {
             return None;
         }
         let toolbar = self.composer_toolbar_rect();
@@ -9250,10 +9248,7 @@ impl ChatSurface {
             return false;
         }
         self.composer_rect();
-        if self.dictation.microphone.offered
-            && !self.dictating()
-            && self.mic_button().is_some_and(|mic| mic.contains(x, y))
-        {
+        if self.microphone_choice_at(x, y) {
             self.response_menu = None;
             self.response_menu_anchor = None;
             self.dismiss_review_menu();
@@ -9313,9 +9308,7 @@ impl ChatSurface {
         {
             return None;
         }
-        if self.dictation.microphone.offered
-            && self.mic_button().is_some_and(|mic| mic.contains(x, y))
-        {
+        if self.microphone_choice_at(x, y) {
             return Some(ComposerDwellTarget::Microphone);
         }
         if self
