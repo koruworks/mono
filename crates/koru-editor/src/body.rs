@@ -269,10 +269,10 @@ impl Pending {
 /// Where a [`Body`] takes its text scale from.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub enum TextScale {
-    /// The person's document size, read when the body lays out.
+    /// The person's document size and density, read when the body lays out.
     #[default]
     Follow,
-    /// This factor of the base ramp, whatever the setting says.
+    /// This factor of the base ramp (at Normal density), whatever the setting says.
     Fixed(f32),
     /// The chat's own text — the chat font, at the app's size following
     /// density — for an editor that is part of the app, not a document: the
@@ -289,7 +289,9 @@ impl Body {
     /// The document measurements at this body's [`scale`](Self::scale).
     pub fn metrics(&self) -> theme::DocMetrics {
         match self.text_scale {
-            TextScale::Follow => theme::DocMetrics::at(theme::doc_scale()),
+            TextScale::Follow => {
+                theme::DocMetrics::at_density(theme::doc_scale(), theme::density())
+            }
             TextScale::Fixed(scale) => theme::DocMetrics::at(scale),
             TextScale::Chat => theme::DocMetrics::chat(),
         }

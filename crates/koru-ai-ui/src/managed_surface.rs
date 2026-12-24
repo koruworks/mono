@@ -50,6 +50,7 @@ impl ChatSurface {
             .filter(|member| member.active && !member.deleted)
             .map(|member| ExtraChoice {
                 id: member.bot_id.to_string(),
+                face: None,
                 title: member.name.clone(),
                 note: None,
                 folder: None,

@@ -919,7 +919,7 @@ fn draw_entity_panel(
             );
         }
     }
-    let hits = picker.hits.clone();
+    let hits = &picker.hits;
     let sel = picker.sel;
     let doc_capacity = picker.doc_capacity();
     let has_create_row = picker.has_create_row();
@@ -929,6 +929,17 @@ fn draw_entity_panel(
 
     let rows_y = py + band + theme::PANEL_PAD;
     draw_entity_footer(scene, root, engine, picker, px, py, pw);
+    let draw_face = |scene: &mut Scene, engine: &mut TextEngine, face, name: &str, y: f32| {
+        let size = theme::IconSize::L.px(theme::Profile::Desktop);
+        let x = px + theme::Space::S2.px(theme::Profile::Desktop);
+        let y = y + (theme::ROW_H - size) / 2.0;
+        koru_draw::face::Face::new(face, name).draw(
+            scene,
+            root,
+            engine,
+            koru_draw::geometry::Rect::new(x, y, size, size),
+        );
+    };
     if let super::entity_picker::Stage::BotThreads(threads) = &picker.stage {
         for (i, thread) in threads
             .shown
@@ -947,17 +958,23 @@ fn draw_entity_panel(
                 pw,
                 index == sel || hovered_row == Some(index),
             );
+            let inset = if let Some(face) = thread.face {
+                draw_face(scene, engine, face, &threads.anchor.title, ry);
+                32.0
+            } else {
+                theme::PANEL_PAD
+            };
             let fitted = engine.elided(
                 &thread.title,
                 theme::role::ui(),
-                pw - 2.0 * theme::PANEL_PAD,
+                pw - inset - theme::PANEL_PAD,
             );
             let row = engine.simple_layout(&fitted, theme::role::ui());
             draw_layout(
                 scene,
                 root,
                 &row,
-                px + theme::PANEL_PAD,
+                px + inset,
                 ry + (theme::ROW_H - row.height()) / 2.0,
                 Some(theme::p().text),
             );
@@ -1067,27 +1084,12 @@ fn draw_entity_panel(
     // The host's section stands above the documents and scrolls with them
     // as one list. With no section this is the document list alone.
     let lead = picker.lead();
-    let extras = picker.extra_shown.clone();
-    // Each row wears its own section's kind word and glyph.
-    let sections: Vec<(String, char)> = (0..lead)
-        .map(|row| {
-            picker
-                .section_of(row)
-                .map(|section| {
-                    (
-                        section.label.clone(),
-                        section.icon.unwrap_or(icons::DOCUMENT),
-                    )
-                })
-                .unwrap_or_else(|| (String::new(), icons::DOCUMENT))
-        })
-        .collect();
     let listed = lead + hits.len();
     for i in 0..listed.saturating_sub(first).min(doc_capacity) {
         let index = first + i;
         let ry = rows_y + i as f32 * theme::ROW_H;
         let on = index == sel || hovered_row == Some(index);
-        if let Some(choice) = extras.get(index).filter(|_| index < lead) {
+        if let Some(choice) = picker.extra_shown.get(index).filter(|_| index < lead) {
             let _row = koru_draw::inspect::scope(
                 "EntityExtraChoice",
                 "part",
@@ -1096,23 +1098,29 @@ fn draw_entity_panel(
                 |_| {},
             );
             draw_row_bg(scene, root, px, ry, pw, on);
-            let (extra_label, extra_icon) = sections
-                .get(index)
-                .map_or(("", icons::DOCUMENT), |(label, icon)| {
-                    (label.as_str(), *icon)
-                });
+            let section = picker.section_of(index);
             // A folder of the host's wears the folder mark in its own color
             // and says where it is kept; any other row is its section's.
-            let (icon, icon_color, label) = match &choice.folder {
+            let (label, folder_mark) = match &choice.folder {
                 Some(folder) => (
-                    icons::FOLDER,
-                    folder.tint.color().unwrap_or(theme::p().row_hint),
                     folder.label.as_str(),
+                    Some(folder.tint.color().unwrap_or(theme::p().row_hint)),
                 ),
-                None => (extra_icon, theme::p().row_hint, extra_label),
+                None => (section.map_or("", |s| s.label.as_str()), None),
             };
-            let glyph = engine.icon_layout(icon, 15.0);
-            draw_layout(scene, root, &glyph, px + 10.0, ry + 7.0, Some(icon_color));
+            if let Some(face) = choice.face {
+                draw_face(scene, engine, face, &choice.title, ry);
+            } else {
+                let (icon, icon_color) = match folder_mark {
+                    Some(color) => (icons::FOLDER, color),
+                    None => (
+                        section.and_then(|s| s.icon).unwrap_or(icons::DOCUMENT),
+                        theme::p().row_hint,
+                    ),
+                };
+                let glyph = engine.icon_layout(icon, 15.0);
+                draw_layout(scene, root, &glyph, px + 10.0, ry + 7.0, Some(icon_color));
+            }
             // What the row is, then its state: `Bot · Paused`.
             let meta = match &choice.note {
                 Some(note) if label.is_empty() => note.clone(),

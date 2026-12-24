@@ -484,6 +484,7 @@ impl MainView {
             icon,
             choices: vec![ExtraChoice {
                 id: NEW_CHAT.into(),
+                face: None,
                 title: t(lang, Key::ChatsNew).into(),
                 note: None,
                 folder: None,
@@ -502,6 +503,7 @@ impl MainView {
                 .filter(|chat| !chat.private && chat.bot.is_none() && !chat.title.trim().is_empty())
                 .map(|chat| ExtraChoice {
                     id: chat.id.as_uuid().to_string(),
+                    face: None,
                     title: chat.title.trim().to_owned(),
                     note: None,
                     folder: None,
@@ -531,6 +533,7 @@ impl MainView {
                 .filter(|project| !project.name.trim().is_empty())
                 .map(|project| ExtraChoice {
                     id: project.id.to_string(),
+                    face: None,
                     title: project.name.trim().to_owned(),
                     note: None,
                     folder: None,
@@ -547,6 +550,7 @@ impl MainView {
                 .running_sessions(Some(&claimed))
                 .map(|session| ExtraChoice {
                     id: session.id.to_string(),
+                    face: None,
                     title: match session.display_name.trim() {
                         "" => t(lang, Key::ObjectKindTerminal).to_owned(),
                         name => name.to_owned(),

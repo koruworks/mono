@@ -4751,7 +4751,7 @@ impl ChatSurface {
             dots.draw(
                 canvas,
                 root,
-                Rect::new(x - 12.5, y - 4., 25., 8.),
+                Rect::new(x - PulsingDots::WIDTH * 0.5, y - 4., PulsingDots::WIDTH, 8.),
                 now,
                 p.accent,
             );
@@ -10872,18 +10872,13 @@ impl ChatSurface {
                                 );
                             }
                         } else if let Some(pulse) = &self.pulse {
-                            pulse.draw(
-                                canvas,
-                                root,
-                                Rect::new(
-                                    card.x + message.padding_x(),
-                                    card.y + message.padding_y(),
-                                    20.0,
-                                    role::ui().metrics.line_height,
-                                ),
-                                now,
-                                p.text_dim,
+                            let dots = Rect::new(
+                                card.x + message.padding_x(),
+                                card.y + message.padding_y(),
+                                PulsingDots::WIDTH,
+                                role::ui().metrics.line_height,
                             );
+                            pulse.draw(canvas, root, dots, now, p.text_dim);
                             let status = thinking_status::label(
                                 self.lang,
                                 &self.live_reasoning,
@@ -10891,8 +10886,9 @@ impl ChatSurface {
                                 seed,
                             );
                             let label = self.engine.simple_layout(&status, role::ui());
-                            let label_x = card.x + message.padding_x() + 26.0;
-                            let label_y = card.y + message.padding_y();
+                            let label_x =
+                                dots.x + dots.w + theme::Space::S2.px(theme::Profile::Desktop);
+                            let label_y = dots.y;
                             scene::draw_layout(
                                 canvas,
                                 root,
@@ -17158,7 +17154,7 @@ pub(crate) mod tests {
         // A composer line is a line of the app's text; a break is a new
         // paragraph, with the editor's small gap between paragraphs.
         let line = chat_line_height();
-        let gaps = theme::TASK_GAP * (COMPOSER_MAX_LINES - 1) as f32;
+        let gaps = theme::DocMetrics::chat().row_gap * (COMPOSER_MAX_LINES - 1) as f32;
         assert!(grown > base);
         assert!(
             grown

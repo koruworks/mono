@@ -1757,7 +1757,13 @@ impl MainView {
                 }
                 if operation == "launch"
                     && session_id.is_none()
-                    && failure.code != ErrorCode::ControllerConflict
+                    // Never fall back to a fresh session on an account refusal:
+                    // the account shown is the account used, or the work stops
+                    // (agent-accounts D12).
+                    && !matches!(
+                        failure.code,
+                        ErrorCode::ControllerConflict | ErrorCode::ProviderUnavailable
+                    )
                     && let Some(tab) = self.session_attaching
                     && self.retry_session_resume(tab)
                 {

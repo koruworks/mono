@@ -1259,6 +1259,8 @@ pub struct Settings {
     /// workspace. Kept out of Loro because usage ranking is a preference, not
     /// collaborative document state.
     pub emoji_recents: Vec<String>,
+    /// Confirmed custom colors, local to this profile like emoji recents.
+    pub color_history: koru_ui::color_popover::ColorHistory,
     /// Preferred Fitzpatrick tone applied when inserting a tone-capable emoji
     /// from the picker. Token names match `koru_editor::emoji::skin_tone_token`.
     pub emoji_skin_tone: String,
@@ -1731,6 +1733,7 @@ impl Default for Settings {
             doc_view_prefs: Vec::new(),
             popout_close: PopoutClose::default(),
             emoji_recents: Vec::new(),
+            color_history: Default::default(),
             // Empty, not `"default"` — the registry's default, which
             // `koru_editor::emoji::parse_skin_tone` reads as the default tone
             // anyway. `crate::preferences::tests` pins the two together, so a
@@ -2773,6 +2776,9 @@ impl Settings {
                     }
                 }
                 "show_archived" => s.show_archived = value == "true",
+                "color_history" => {
+                    s.color_history = koru_ui::color_popover::ColorHistory::parse(value);
+                }
                 // **Relocated here from `preferences.conf` (ADR-266).** Neither
                 // is a preference: one is a usage ranking the picker derives,
                 // the other is where a file dialog last was. They belong to the
@@ -3037,6 +3043,9 @@ impl Settings {
                 "recents_cleared_at_ms={}\n",
                 self.recents_cleared_at_ms
             ));
+        }
+        if self.color_history != Default::default() {
+            out.push_str(&format!("color_history={}\n", self.color_history.encode()));
         }
         // The two that came *in* from `preferences.conf` (ADR-266). Written
         // only when they hold something, so a fresh session file does not grow
@@ -4665,6 +4674,23 @@ mod tests {
         let old = Settings::from_text("x=10\ny=20\nw=800\nh=600\nai_w=500\n");
         assert_eq!(old.pos, Some((10, 20)));
         assert_eq!(old.ai_w, 500.0);
+    }
+
+    #[test]
+    fn custom_color_history_round_trips_in_profile_settings() {
+        let colors =
+            koru_ui::color_popover::ColorHistory::parse("#abcdef,,,#00feff,#00feff,#abcdef");
+        let settings = Settings {
+            color_history: colors.clone(),
+            ..Settings::default()
+        };
+        let body = settings.profile_body();
+        assert_eq!(Settings::from_text(&body).color_history, colors);
+        assert!(
+            !Settings::default()
+                .profile_body()
+                .contains("color_history=")
+        );
     }
 
     /// **The two that came the other way** (ADR-266). Neither is a preference,

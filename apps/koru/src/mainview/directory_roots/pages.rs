@@ -380,6 +380,7 @@ impl MainView {
                 id: id.to_string(),
                 title: name,
                 note: None,
+                face: None,
                 folder: Some(koru_editor::components::entity_picker::ExtraFolder {
                     role: koru_core::attributes::ROLE_DIRECTORY_FOLDER.into(),
                     label: kind.into(),

@@ -672,7 +672,7 @@ fn position_rows(
         let gap = if row.kind == Kind::Table {
             0.0
         } else {
-            theme::TASK_GAP
+            row.metrics.row_gap
         };
         y += row.height + gap + gap_below;
         // The title owns the air below it — prose has no depth to separate the

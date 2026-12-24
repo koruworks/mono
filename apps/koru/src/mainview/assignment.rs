@@ -334,6 +334,7 @@ impl MainView {
                 .iter()
                 .map(|bot| ExtraChoice {
                     id: bot.id.as_uuid().to_string(),
+                    face: Some(bot.avatar),
                     title: bot.name.clone(),
                     note: None,
                     folder: None,

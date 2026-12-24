@@ -7523,6 +7523,39 @@ fn code_quick_filter_narrows_projects_worktrees_and_recorded_chat_titles() {
 }
 
 #[test]
+fn worktree_listing_shows_progress_then_an_actionable_retry() {
+    use crate::code::refresh::Discovery;
+    let mut view = ExploreView::new();
+    view.set_navigator_mode(NavigatorMode::Code);
+    let mut project = a_project("Test", None);
+    project.root_directory = Some("D:/work/test".into());
+    let id = project.id;
+    view.set_agent_projects(vec![project]);
+    let now = Instant::now();
+    view.code_discovery.insert(id, Discovery::Loading(now));
+    view.rebuild_agent_rows();
+    let node = ExploreView::code_info_node(id, true);
+    assert_eq!(view.code_loading.get(&node), Some(&now));
+    assert!(view.runs_turning());
+    let label = |view: &ExploreView| {
+        view.rows
+            .iter()
+            .find(|r| r.node == node)
+            .unwrap()
+            .label
+            .clone()
+    };
+    let initial = label(&view);
+    view.code_discovery.insert(id, Discovery::Slow(now));
+    view.rebuild_agent_rows();
+    assert_ne!(initial, label(&view));
+    view.code_discovery.insert(id, Discovery::Failed);
+    view.rebuild_agent_rows();
+    assert!(!view.runs_turning());
+    assert_eq!(view.agents_row_pressed(node), Outcome::RetryWorktrees(id));
+}
+
+#[test]
 fn code_project_row_plus_button_requests_new_worktree_without_folding() {
     use koru_session_protocol::{
         ProjectId, ProjectSummary, WorktreeHead, WorktreeListOutcome, WorktreeSummary,
@@ -7557,7 +7590,17 @@ fn code_project_row_plus_button_requests_new_worktree_without_folding() {
             default_base: Some("main".into()),
         },
     );
+    view.code_discovery.insert(
+        project_id,
+        crate::code::refresh::Discovery::Loading(Instant::now()),
+    );
     view.rebuild_agent_rows();
+    assert!(view.agent_runs_working.contains(&project_node));
+    assert!(view.code_loading.is_empty());
+    assert!(view.rows.iter().any(|row| row.label == "main"));
+    view.code_discovery.clear();
+    view.rebuild_agent_rows();
+    assert!(!view.agent_runs_working.contains(&project_node));
     let a = area();
     let project_row_idx = view
         .rows

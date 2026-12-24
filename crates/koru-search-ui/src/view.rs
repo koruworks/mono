@@ -162,8 +162,7 @@ impl LauncherSurface {
     pub(crate) fn row_height() -> f32 {
         match theme::density() {
             theme::Density::Compact => 32.0,
-            theme::Density::Normal => 35.0,
-            theme::Density::Comfortable => 40.0,
+            theme::Density::Normal | theme::Density::Comfortable => 35.0,
         }
     }
 

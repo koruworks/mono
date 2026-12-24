@@ -240,6 +240,28 @@ fn projection_places_sessions_most_specifically_hides_chat_and_run_sessions_and_
 }
 
 #[test]
+fn worktree_discovery_has_a_single_slow_deadline_and_recovers_from_send_failure() {
+    use super::refresh::Discovery;
+    let mut refresh = RefreshCoordinator::new();
+    refresh.set_visible(true);
+    let project = ProjectId::mint();
+    let now = Instant::now();
+    refresh.schedule(project, true, now);
+    let due = now + std::time::Duration::from_secs(5);
+    assert_eq!(refresh.slow_deadline(), Some(due));
+    refresh.mark_slow(due);
+    assert_eq!(refresh.discovery[&project], Discovery::Slow(now));
+    assert_eq!(refresh.slow_deadline(), None);
+    refresh.dispatch(None);
+    assert_eq!(refresh.discovery[&project], Discovery::Failed);
+    assert!(!refresh.is_in_flight());
+    refresh.schedule(project, true, due);
+    assert_eq!(refresh.discovery[&project], Discovery::Loading(due));
+    refresh.set_visible(false);
+    assert!(refresh.discovery.is_empty());
+}
+
+#[test]
 fn refresh_coordinator_coalesces_triggers_and_drops_stale_answers() {
     let mut rc = RefreshCoordinator::new();
     rc.set_visible(true);
@@ -1293,6 +1315,7 @@ fn worktree_session_discovery_helpers_and_cache() {
         provider_id: "agent-codex".into(),
         provider_label: "Codex".into(),
         surface_label: "CLI".into(),
+        account_label: None,
         updated_at_ms: 200,
         is_live: false,
         target: WorktreeSessionTarget::ExternalCli {
@@ -1334,6 +1357,7 @@ fn worktree_session_discovery_helpers_and_cache() {
         provider_id: "agent-codex".into(),
         provider_label: "Codex".into(),
         surface_label: "CLI".into(),
+        account_label: None,
         updated_at_ms: 100,
         is_live: false,
         target: WorktreeSessionTarget::ExternalCli {
@@ -1825,6 +1849,7 @@ fn filter_running_in_koru_hides_live_open_chats_and_resumed_cli_sessions() {
             provider_id: "agent-codex".to_owned(),
             provider_label: "Codex".to_owned(),
             surface_label: "Running in Koru".to_owned(),
+            account_label: None,
             updated_at_ms: 500,
             is_live: true,
             target: WorktreeSessionTarget::LiveSession(SessionId::mint()),
@@ -1834,6 +1859,7 @@ fn filter_running_in_koru_hides_live_open_chats_and_resumed_cli_sessions() {
             provider_id: "agent-codex".to_owned(),
             provider_label: "Codex".to_owned(),
             surface_label: "CLI".to_owned(),
+            account_label: None,
             updated_at_ms: 400,
             is_live: false,
             target: WorktreeSessionTarget::ExternalCli {
@@ -1847,6 +1873,7 @@ fn filter_running_in_koru_hides_live_open_chats_and_resumed_cli_sessions() {
             provider_id: "agent-claude".to_owned(),
             provider_label: "Claude".to_owned(),
             surface_label: "CLI".to_owned(),
+            account_label: None,
             updated_at_ms: 300,
             is_live: false,
             target: WorktreeSessionTarget::ExternalCli {
@@ -1860,6 +1887,7 @@ fn filter_running_in_koru_hides_live_open_chats_and_resumed_cli_sessions() {
             provider_id: "agent-claude".to_owned(),
             provider_label: "Claude".to_owned(),
             surface_label: "Koru Chat".to_owned(),
+            account_label: None,
             updated_at_ms: 200,
             is_live: false,
             target: WorktreeSessionTarget::KoruChat(open_chat_id),
@@ -1869,6 +1897,7 @@ fn filter_running_in_koru_hides_live_open_chats_and_resumed_cli_sessions() {
             provider_id: "agent-claude".to_owned(),
             provider_label: "Claude".to_owned(),
             surface_label: "Koru Chat".to_owned(),
+            account_label: None,
             updated_at_ms: 100,
             is_live: false,
             target: WorktreeSessionTarget::KoruChat(closed_chat_id),
@@ -2027,6 +2056,7 @@ fn worktree_overview_empty_and_sessions_actions_and_state_mapping() {
         provider_id: "agent-codex".into(),
         provider_label: "Codex".into(),
         surface_label: "CLI".into(),
+        account_label: None,
         updated_at_ms: 200,
         is_live: false,
         target: WorktreeSessionTarget::ExternalCli {
@@ -2045,4 +2075,163 @@ fn worktree_overview_empty_and_sessions_actions_and_state_mapping() {
         false,
         (0.0, 0.0),
     );
+}
+
+#[test]
+fn worktree_session_sources_cover_all_accounts_and_label_when_multiple() {
+    use koru_agent_accounts::{Accounts, CLAUDE, CODEX, State};
+
+    use super::sessions::{
+        WorktreeSessionItem, WorktreeSessionTarget, collect_agent_session_sources,
+        discover_claude_sessions, encode_claude_project_dir,
+    };
+    use super::worktree_view::ended_session_subtitle;
+
+    let dir = tempfile::tempdir().unwrap();
+    let person = dir.path().join("person");
+    std::fs::create_dir_all(person.join(CLAUDE)).unwrap();
+    std::fs::create_dir_all(person.join(CODEX)).unwrap();
+    let accounts = Accounts::in_root(&dir.path().join("root")).with_person_homes(person.clone());
+
+    // 1. Single account (no managed accounts): no account_label suffix.
+    let single = collect_agent_session_sources(
+        CLAUDE,
+        None,
+        person.join(CLAUDE),
+        Some(&accounts),
+        "Default",
+        "Account",
+        true,
+    );
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0].dir, person.join(CLAUDE));
+    assert_eq!(single[0].account_label, None);
+
+    // 2. Add Ready ("SL"), NeedsSignIn (email fallback), SigningIn (ignored), Removing (ignored).
+    let sl = accounts.add(CLAUDE).unwrap();
+    let expired = accounts.add(CLAUDE).unwrap();
+    let pending = accounts.add(CLAUDE).unwrap();
+    let removing = accounts.add(CLAUDE).unwrap();
+    accounts
+        .update(|reg| {
+            for acc in &mut reg.accounts {
+                if acc.id == sl.id {
+                    acc.state = State::Ready;
+                    acc.name = Some("SL".into());
+                } else if acc.id == expired.id {
+                    acc.state = State::NeedsSignIn;
+                    acc.identity.email = Some("koru@example.com".into());
+                } else if acc.id == pending.id {
+                    acc.state = State::SigningIn;
+                } else if acc.id == removing.id {
+                    acc.state = State::Removing;
+                }
+            }
+        })
+        .unwrap();
+
+    let multi = collect_agent_session_sources(
+        CLAUDE,
+        None,
+        person.join(CLAUDE),
+        Some(&accounts),
+        "Default",
+        "Account",
+        true,
+    );
+    assert_eq!(multi.len(), 3);
+    assert_eq!(multi[0].dir, person.join(CLAUDE));
+    assert_eq!(multi[0].account_label.as_deref(), Some("Default"));
+    assert_eq!(multi[1].dir, accounts.home(CLAUDE, &sl.id));
+    assert_eq!(multi[1].account_label.as_deref(), Some("SL"));
+    assert_eq!(multi[2].dir, accounts.home(CLAUDE, &expired.id));
+    assert_eq!(multi[2].account_label.as_deref(), Some("koru@example.com"));
+
+    // 3. Respects custom default account name (e.g. Codex default renamed to "SL").
+    let codex_koru = accounts.add(CODEX).unwrap();
+    accounts
+        .update(|reg| {
+            reg.default_names.insert(CODEX.into(), "SL".into());
+            let acc = reg
+                .accounts
+                .iter_mut()
+                .find(|a| a.id == codex_koru.id)
+                .unwrap();
+            acc.state = State::Ready;
+            acc.name = Some("Koru".into());
+        })
+        .unwrap();
+    let codex_sources = collect_agent_session_sources(
+        CODEX,
+        Some(person.join(CODEX)),
+        person.join(CODEX),
+        Some(&accounts),
+        "Default",
+        "Account",
+        true,
+    );
+    assert_eq!(
+        codex_sources.len(),
+        2,
+        "deduplicates env override == default"
+    );
+    assert_eq!(codex_sources[0].account_label.as_deref(), Some("SL"));
+    assert_eq!(codex_sources[1].account_label.as_deref(), Some("Koru"));
+
+    // 4. Discovering across System default + managed account finds sessions in both homes
+    //    and labels their subtitles cleanly.
+    let wt_path = r"D:\work\demo\launcher";
+    let bucket = encode_claude_project_dir(wt_path);
+    let default_bucket = person.join(CLAUDE).join("projects").join(&bucket);
+    let sl_bucket = accounts.home(CLAUDE, &sl.id).join("projects").join(&bucket);
+    std::fs::create_dir_all(&default_bucket).unwrap();
+    std::fs::create_dir_all(&sl_bucket).unwrap();
+    std::fs::write(
+        default_bucket.join("1452ac5b-17eb-4cc2-a74e-487b9f36f238.jsonl"),
+        "{\"type\":\"custom-title\",\"customTitle\":\"From default\"}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sl_bucket.join("99999999-17eb-4cc2-a74e-487b9f36f238.jsonl"),
+        "{\"type\":\"custom-title\",\"customTitle\":\"From SL\"}\n",
+    )
+    .unwrap();
+
+    let mut discovered = Vec::new();
+    for src in &multi {
+        let (mut found, _, _) = discover_claude_sessions(&src.dir, wt_path, true);
+        for item in &mut found {
+            item.account_label = src.account_label.clone();
+        }
+        discovered.extend(found);
+    }
+    assert_eq!(discovered.len(), 2);
+    let by_title = |title: &str| {
+        discovered
+            .iter()
+            .find(|item| item.title == title)
+            .expect(title)
+    };
+    let from_default = by_title("From default");
+    assert_eq!(
+        ended_session_subtitle(from_default),
+        "Claude · CLI · Default"
+    );
+    assert!(matches!(
+        &from_default.target,
+        WorktreeSessionTarget::ExternalCli { config_dir: Some(dir), .. } if *dir == person.join(CLAUDE)
+    ));
+    let from_sl = by_title("From SL");
+    assert_eq!(ended_session_subtitle(from_sl), "Claude · CLI · SL");
+    assert!(matches!(
+        &from_sl.target,
+        WorktreeSessionTarget::ExternalCli { config_dir: Some(dir), .. } if *dir == accounts.home(CLAUDE, &sl.id)
+    ));
+
+    // Single-account item omits the account suffix.
+    let single_item = WorktreeSessionItem {
+        account_label: None,
+        ..from_default.clone()
+    };
+    assert_eq!(ended_session_subtitle(&single_item), "Claude · CLI");
 }
