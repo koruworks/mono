@@ -1098,6 +1098,7 @@ fn selected_pages_are_added_through_the_picker_and_removed_by_their_row() {
             title: "Sources".into(),
             breadcrumb: String::new(),
             is_file: false,
+            folder: None,
         }],
         false,
     );

@@ -1449,6 +1449,7 @@ const DRAWING_RECORDS: [Entry; 19] = [
                     &[
                         literal("Document"),
                         literal("File"),
+                        literal("Folder"),
                         literal("Contact"),
                         literal("Date"),
                         literal("Link"),

@@ -1479,6 +1479,14 @@ pub fn visit_pills(
     cache: &PillCache,
     mut f: impl FnMut(AttrId, &PillInfo, &PillVisual, f32, f32, f32, f32),
 ) {
+    // **A row with no pills has none to visit**, and most rows have none.
+    // Finding the boxes means walking every line's items, which parley
+    // positions cluster by cluster: 3.5 ms for a two-thousand-line code block,
+    // paid by the draw, the hover and the click of every frame it was on
+    // screen, to find nothing.
+    if row.pills.is_empty() {
+        return;
+    }
     let step = row.type_step();
     let style = PillTextStyle::new(step.size, step.size * step.line_height)
         .with_stack(row.font_choice().stack())

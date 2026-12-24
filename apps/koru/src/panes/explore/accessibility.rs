@@ -78,6 +78,8 @@ pub(crate) mod parts {
     pub const CODE_FILTER: ControlPart = ControlPart::new("code-filter");
     pub const CODE_NEW: ControlPart = ControlPart::new("code-new");
     pub const ACTIONS: ControlPart = ControlPart::new("actions");
+    /// The Library heading's `+`.
+    pub const NEW: ControlPart = ControlPart::new("new");
     pub const BOTS_MORE: ControlPart = ControlPart::new("bots-more");
     /// The tree of rows, and what stands in its place when there are none.
     pub const TREE: ControlPart = ControlPart::new("tree");
@@ -125,7 +127,7 @@ impl Context {
         Occurrence::surface(self.window, self.view, name, part)
     }
 
-    fn model(&self, id: uuid::Uuid, part: ControlPart) -> Occurrence {
+    pub(crate) fn model(&self, id: uuid::Uuid, part: ControlPart) -> Occurrence {
         Occurrence::model(self.window, self.view, id, part)
     }
 }
@@ -353,7 +355,9 @@ impl ExploreView {
         if self.showing_bots() {
             return bots::focus_occurrence(&self.bots, cx);
         }
-        let node = self.focused()?;
+        // The row itself, an external one included: `focused` answers only
+        // for document nodes, and a reader's focus is on whatever row it is.
+        let node = self.focus?;
         Some(cx.model(node.as_uuid(), ControlPart::ROOT))
     }
 
@@ -427,7 +431,7 @@ impl ExploreView {
             }
             Action::Expand => {
                 let row = self.rows.get(i)?;
-                if !row.has_children || !self.fold_set_ref().contains(&node) {
+                if !row.has_children || !self.row_is_shut(row) {
                     return None;
                 }
                 self.focus = Some(node);
@@ -435,7 +439,7 @@ impl ExploreView {
             }
             Action::Collapse => {
                 let row = self.rows.get(i)?;
-                if !row.has_children || self.fold_set_ref().contains(&node) {
+                if !row.has_children || self.row_is_shut(row) {
                     return None;
                 }
                 self.focus = Some(node);
@@ -447,7 +451,21 @@ impl ExploreView {
                 self.scroll_into_view(area, i);
                 Some(Outcome::Consumed)
             }
+            // An external row's own menu, the one its `…` and Shift+F10 raise.
+            Action::ShowContextMenu => {
+                self.focus = Some(node);
+                self.focused_directory_menu(area).map(Outcome::Directory)
+            }
             _ => None,
+        }
+    }
+
+    /// Whether `row`'s fold is shut: the fold set for the workspace's own
+    /// rows, the listing's own state for an external folder's.
+    fn row_is_shut(&self, row: &super::Row) -> bool {
+        match self.directory_row(row.node) {
+            Some(entry) => !entry.expanded,
+            None => self.fold_set_ref().contains(&row.node),
         }
     }
 
@@ -498,6 +516,9 @@ impl ExploreView {
                     .with_level(row.depth as usize + 1)
                     .with_position(i)
                     .with_actions([Action::Click, Action::Focus, Action::ScrollIntoView]);
+                if self.directory_row(row.node).is_some() {
+                    node = node.with_action(Action::ShowContextMenu);
+                }
                 // **`Some(true)` on the open row, and nothing on the rest.**
                 // `selected` here means *this is the document the active tab
                 // shows*, and AccessKit's own guidance is to omit the flag
@@ -517,7 +538,7 @@ impl ExploreView {
                     // because setting it would take Invoke away and give
                     // nothing back. Left advertised so that the day the
                     // adapter grows the pattern, the routing is already here.
-                    node = node.with_action(if self.fold_set_ref().contains(&row.node) {
+                    node = node.with_action(if self.row_is_shut(row) {
                         Action::Expand
                     } else {
                         Action::Collapse
@@ -566,10 +587,7 @@ impl ExploreView {
             NavigatorMode::Tasks => (t(lang, Key::A11yEmptySessions), None),
             NavigatorMode::Code => (
                 t(lang, Key::TerminalNoProjects),
-                Some(koru_i18n::code::t(
-                    lang,
-                    koru_i18n::code::Key::OpenProjectTab,
-                )),
+                Some(t(lang, Key::SidebarEmptyOpenProject)),
             ),
             NavigatorMode::Artifacts => (t(lang, Key::ArtifactsEmpty), None),
             NavigatorMode::Chats => (t(lang, Key::ChatsEmpty), None),
@@ -582,15 +600,8 @@ impl ExploreView {
                 Some(t(lang, Key::CreateWorkspace)),
             ),
             NavigatorMode::Bots => (t(lang, Key::BotsNoneYet), None),
-            NavigatorMode::Files => (
-                t(lang, Key::A11yEmptyFiles),
-                Some(t(lang, Key::A11yAddFiles)),
-            ),
             NavigatorMode::Canvases => (t(lang, Key::CanvasesEmpty), Some(t(lang, Key::CanvasNew))),
-            NavigatorMode::Documents => (
-                t(lang, Key::A11yEmptyDocuments),
-                Some(t(lang, Key::A11yCreateDocument)),
-            ),
+            NavigatorMode::Library => (t(lang, Key::LibraryEmpty), Some(t(lang, Key::LibraryAdd))),
         }
     }
 
@@ -1020,6 +1031,12 @@ impl ExploreView {
                     })
                 }
                 p if p == parts::ACTIONS => Some(self.open_heading_actions(area)),
+                p if p == parts::NEW => {
+                    let button = self.new_button(area);
+                    Some(Outcome::LibraryNew {
+                        at: (button.x, button.y + button.h),
+                    })
+                }
                 p if p == parts::TRASH => Some(Outcome::OpenTrash),
                 p if p == parts::EMPTY_ACTION => Some(self.empty_state().2),
                 _ => None,

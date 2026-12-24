@@ -59,6 +59,10 @@ pub struct Body {
     // assignments, even in a large document. Never rescan Loro on a tick.
     pub(crate) assignments: HashMap<NodeId, crate::assignments::AssignmentRow>,
     pub(crate) assignment_captions: HashMap<uuid::Uuid, crate::assignments::Caption>,
+    /// Which referenced documents are folders, as the host last said
+    /// ([`Editing::set_entity_folders`](crate::editor::Editing)). Kept so a
+    /// row rebuilt from the document draws its folders as folders at once.
+    pub(crate) entity_folders: std::sync::Arc<HashMap<String, koru_draw::pill::FolderTint>>,
     pub(crate) assignment_heights: HashMap<NodeId, (usize, f32, f32)>,
     /// Whether this body's text follows the person's document size.
     ///

@@ -461,6 +461,7 @@ fn tab_kind(v: &MainView) -> &'static str {
         TabView::NewTab(_) => "new-tab",
         TabView::Home(_) => "home",
         TabView::Trash(_) => "trash",
+        TabView::Library(_) => "library",
         TabView::Settings(_) => "settings",
         TabView::Tasks(_) => "tasks",
         TabView::Reminders(_) => "reminders",
@@ -481,6 +482,7 @@ fn tab_kind(v: &MainView) -> &'static str {
         TabView::Ocr(_) => "ocr",
         TabView::Canvas(_) => "canvas",
         TabView::Leaf(_) => "leaf",
+        TabView::Notepad(_) => "directory_file",
         TabView::MiniApp(_) => "mini-app",
     }
 }

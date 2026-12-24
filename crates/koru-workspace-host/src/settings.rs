@@ -23,7 +23,12 @@
 mod floating;
 pub use floating::FloatingWindow;
 
+use crate::directory_roots::session::{FileTabRef, FolderMentions, RecentFiles};
+use crate::library_view::{LastOpened, LibraryViews};
+mod directory_cleanup;
+mod directory_rename;
 use koru_settings::FontSetting;
+use koru_store_core::directory_roots::{DirectoryPath, DirectoryRootId};
 use std::fs;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -51,6 +56,11 @@ use koru_voice_models::ModelTier;
 // a handful of tabs on a save path can well afford.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabRef {
+    /// A device-local file binding. Never a native document or an absolute path.
+    DirectoryFile {
+        root: DirectoryRootId,
+        relative_path: DirectoryPath,
+    },
     /// The welcome screen — recents, and the ways in.
     Welcome,
     /// A node, opened by whatever view its kind calls for.
@@ -370,6 +380,12 @@ impl TasksTabRef {
 impl TabRef {
     fn to_storage(&self) -> String {
         match self {
+            Self::DirectoryFile {
+                root,
+                relative_path,
+            } => FileTabRef::new(*root, relative_path.clone())
+                .map(|file| file.to_storage())
+                .unwrap_or_default(),
             Self::Welcome => "welcome".to_string(),
             Self::Workspaces => "workspaces".to_string(),
             Self::ManageProfiles => "profiles".to_string(),
@@ -421,6 +437,13 @@ impl TabRef {
 
     fn parse(s: &str) -> Option<Self> {
         match s {
+            token if token.starts_with("dirfile:") => FileTabRef::parse(token).map(|file| {
+                let (root, relative_path) = file.into_parts();
+                Self::DirectoryFile {
+                    root,
+                    relative_path,
+                }
+            }),
             "welcome" => Some(Self::Welcome),
             "workspaces" => Some(Self::Workspaces),
             "profiles" => Some(Self::ManageProfiles),
@@ -1151,6 +1174,18 @@ pub struct Settings {
     /// switch and is resolved through the store rather than against whichever
     /// document happens to be under the caret.
     pub recents: Vec<DocumentId>,
+    /// Independent local file recents, bounded independently of native documents.
+    pub directory_recents: RecentFiles,
+    /// The folders on disk this device's documents mention, by the id each
+    /// mention's pill carries. Local, like the recents: a document never
+    /// says where a folder is.
+    pub directory_mentions: FolderMentions,
+    /// How each folder's page is looked at on this device: grid or list,
+    /// and its sort (Library PLAN.final §5.3). Local, like the recents.
+    pub library_views: LibraryViews,
+    /// When each page, canvas or file was last opened on this device: what
+    /// the Library's *Last opened* sort reads (PLAN.final §5.5). Local.
+    pub library_opened: LastOpened,
     /// The last clear of Recent this window acted on, as the gateway told it;
     /// `0` is none. Clearing is profile-wide and can happen while the window
     /// is closed, so it is compared when the window opens. A token: equal or
@@ -1689,6 +1724,10 @@ impl Default for Settings {
             pane_tree: None,
             sessions: Vec::new(),
             recents: Vec::new(),
+            directory_recents: RecentFiles::default(),
+            directory_mentions: FolderMentions::default(),
+            library_views: LibraryViews::default(),
+            library_opened: LastOpened::default(),
             recents_cleared_at_ms: 0,
             pinned_tabs: Vec::new(),
             pinned_tab: None,
@@ -2690,6 +2729,10 @@ impl Settings {
                         .take(MAX_RECENTS)
                         .collect();
                 }
+                "directory_recents" => s.directory_recents = RecentFiles::parse(value),
+                "directory_mentions" => s.directory_mentions = FolderMentions::parse(value),
+                "library_views" => s.library_views = LibraryViews::parse(value),
+                "library_opened" => s.library_opened = LastOpened::parse(value),
                 "recents_cleared_at_ms" => {
                     s.recents_cleared_at_ms = value.trim().parse().unwrap_or(0);
                 }
@@ -2990,6 +3033,32 @@ impl Settings {
         }
         let recents: Vec<String> = self.recents.iter().map(DocumentId::to_storage).collect();
         out.push_str(&format!("recents={}\n", recents.join(",")));
+        out.push_str(&format!(
+            "directory_recents={}\n",
+            self.directory_recents.to_storage()
+        ));
+        // Written only when there is one: a file with no mention is the file
+        // it was before mentions existed.
+        if !self.directory_mentions.is_empty() {
+            out.push_str(&format!(
+                "directory_mentions={}\n",
+                self.directory_mentions.to_storage()
+            ));
+        }
+        // The Library's two records, each written only once it holds
+        // something, for the same reason.
+        if !self.library_views.is_empty() {
+            out.push_str(&format!(
+                "library_views={}\n",
+                self.library_views.to_storage()
+            ));
+        }
+        if !self.library_opened.is_empty() {
+            out.push_str(&format!(
+                "library_opened={}\n",
+                self.library_opened.to_storage()
+            ));
+        }
         if self.recents_cleared_at_ms != 0 {
             out.push_str(&format!(
                 "recents_cleared_at_ms={}\n",
@@ -3157,6 +3226,10 @@ impl Settings {
         out
     }
 }
+
+#[cfg(test)]
+#[path = "settings/directory_tests.rs"]
+mod directory_tests;
 
 #[cfg(test)]
 mod tests {

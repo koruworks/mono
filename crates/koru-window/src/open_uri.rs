@@ -65,17 +65,24 @@
 /// The null verb is deliberate — it means "whatever double-clicking does",
 /// which is the right answer both for a URL and for the temp file the caller
 /// writes when the bytes are not a link.
-#[cfg(windows)]
 pub fn open_uri(uri: &str) -> std::io::Result<()> {
+    open_native(std::ffi::OsStr::new(uri))
+}
+
+/// Open a native filesystem path without replacing unrepresentable code units.
+/// The caller owns authorization and must call this off the UI thread.
+pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
+    open_native(path.as_os_str())
+}
+
+#[cfg(windows)]
+fn open_native(uri: &std::ffi::OsStr) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    let wide: Vec<u16> = std::ffi::OsStr::new(uri)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
+    let wide: Vec<u16> = uri.encode_wide().chain(std::iter::once(0)).collect();
 
     // `open_uri` runs on the file-opening worker, which owns no apartment of
     // its own. An already-initialized apartment answers `RPC_E_CHANGED_MODE`
@@ -115,7 +122,7 @@ fn shell_execute_result(result: isize) -> std::io::Result<()> {
 
 /// See the Windows arm for what success means.
 #[cfg(not(windows))]
-pub fn open_uri(uri: &str) -> std::io::Result<()> {
+fn open_native(uri: &std::ffi::OsStr) -> std::io::Result<()> {
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {

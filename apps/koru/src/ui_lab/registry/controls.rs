@@ -1285,7 +1285,7 @@ const TEXT_RECORDS: [Entry; 9] = [
     ),
 ];
 
-const SUPPORT_RECORDS: [Entry; 6] = [
+const SUPPORT_RECORDS: [Entry; 7] = [
     record(
         "H-CLIPBOARD",
         "koru_ui::clipboard",
@@ -1391,11 +1391,29 @@ const SUPPORT_RECORDS: [Entry; 6] = [
             support("koru_ui::tree_drag::SpringOpen"),
         ],
     ),
+    // Construction: pure geometry — host-fed width, item count and visible
+    // band in; columns, card width, the rows to build and the spacers out
+    // (Library PLAN.final §5.3)
+    record(
+        "H-CARD-GRID",
+        "koru_ui::card_grid",
+        Key::UiLabCardGridName,
+        Key::UiLabCardGridPurpose,
+        Kind::Support,
+        None,
+        &[],
+        ui("koru_ui::card_grid", "crates/koru-ui/src/card_grid.rs"),
+        DESKTOP_NOT_ON_PHONES,
+        &[
+            support("koru_ui::card_grid::CardGrid"),
+            support("koru_ui::card_grid::GridLayout"),
+        ],
+    ),
 ];
 
 /// Every control record, in the order the navigator lists them.
 pub(super) const RECORDS: &[Entry] = &{
-    let mut all = [BUTTON_ENTRY; 59];
+    let mut all = [BUTTON_ENTRY; 60];
     let mut at = 1;
     let groups: [&[Entry]; 8] = [
         &ACTION_RECORDS,

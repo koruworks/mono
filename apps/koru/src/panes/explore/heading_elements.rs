@@ -13,6 +13,9 @@ pub(super) const TITLE: Key = Key::surface("explore", "heading");
 pub(super) const CODE_FILTER: Key = Key::surface("explore", "code-filter");
 pub(super) const CODE_NEW: Key = Key::surface("explore", "code-new");
 pub(super) const ACTIONS: Key = Key::surface("explore", "actions");
+/// The Library's `+`: what can be added here — a document, a folder, an
+/// import, an external folder (Library P1, the user's 2026-12-02 note).
+pub(super) const NEW: Key = Key::surface("explore", "new");
 pub(super) const BOTS_MORE: Key = Key::surface("explore", "bots-more");
 
 struct CodeFilterGlyph {
@@ -114,6 +117,7 @@ impl ExploreView {
         {
             return row("Navigator heading");
         }
+        let label = self.heading_label();
         let code_mode = self.mode == NavigatorMode::Code;
         let mut heading = row("Navigator heading")
             .pad_start(theme::Tagged::new(
@@ -124,7 +128,27 @@ impl ExploreView {
         if code_mode {
             heading = heading.items_center();
         }
-        heading = heading.child(pane_title(TITLE, self.mode.label()));
+        heading = heading.child(pane_title(TITLE, &label));
+        let room = width >= metrics::RAIL_SQUARE.value + Space::S3.px(theme::Profile::Desktop);
+        if room && self.mode == NavigatorMode::Library {
+            heading = heading.child(
+                boxed("Navigator new")
+                    .id(NEW)
+                    .w(metrics::RAIL_SQUARE)
+                    .h(metrics::RAIL_SQUARE)
+                    .items_center()
+                    .hit()
+                    .focusable()
+                    .semantics(Role::Button)
+                    .name(koru_i18n::Key::LibraryAdd)
+                    .action(Action::Click)
+                    .radius(Radius::M)
+                    .states(&crate::panes::sidebar::rail_elements::RAIL_SQUARE_STATES)
+                    .child(spacer())
+                    .child(icon(icons::PLUS, IconSize::Caption).decorative())
+                    .child(spacer()),
+            );
+        }
         // In Code mode, `[filter] [+] […]` mirrors Bots/Chats' heading controls:
         // `30×30` buttons, `Space::S0_5` gap, `IconSize::M` glyphs, and hover
         // tooltips. Filter toggles hiding inactive worktrees, `+` opens a
@@ -333,7 +357,9 @@ impl ExploreView {
         let band = self.heading_band(area);
         let tree = self.heading_tree(band.w);
         let interaction = Interaction {
-            hot: if self.bots_more_hover {
+            hot: if self.new_hover {
+                Some(NEW)
+            } else if self.bots_more_hover {
                 Some(BOTS_MORE)
             } else if self.code_filter_hover {
                 Some(CODE_FILTER)

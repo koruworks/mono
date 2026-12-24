@@ -230,6 +230,22 @@ pub enum MenuSubject {
         document: koru_core::DocumentId,
         title: String,
     },
+    /// **A file's `…`**, over its tab: the tab's id, taken when the menu
+    /// opens, for the reason `Document` takes its document.
+    File {
+        tab: u64,
+    },
+    /// **An external folder, or an entry inside one** (the user, 2026-12-20:
+    /// its menu "should look the same as the regular folder popover"). The
+    /// typed target, never a row index: the tree is a listing another
+    /// process rewrites. `path` is the entry on disk, which *Show in
+    /// Explorer* reveals and wears as its tooltip; `revision` is the catalog
+    /// revision a removal is checked against.
+    DirectoryEntry {
+        target: koru_api_client::directory_roots::DirectoryTarget,
+        path: std::path::PathBuf,
+        revision: u64,
+    },
 }
 
 /// Koru's social account exposed by Help. Its brand name is not translated.
@@ -269,6 +285,37 @@ pub enum MenuAction {
     SelectionHeader(usize),
 
     // --------------------------------------------------------- new content
+    /// The Library `+` menu's rows (the user's 2026-12-02 note): a page in
+    /// the folder in front, a folder — ask for a name, then file it where the
+    /// person is (Library PLAN.final §5.1) — and an attached disk folder.
+    LibraryAddDocument,
+    LibraryAddFolder,
+    LibraryAddExternalFolder,
+    /// An external folder's own rows ([`MenuSubject::DirectoryEntry`]): make
+    /// a file or a folder in it, rename it, show it in the system's file
+    /// manager, and — an attached folder only — take it off the workspace.
+    /// The two notes are lines to read, never chosen.
+    DirectoryNewFile,
+    DirectoryNewFolder,
+    DirectoryRename,
+    /// Move the entry to the system's Recycle Bin, from where it can be
+    /// restored (the user, 2026-12-20: "I should be able to delete files
+    /// too"). Never offered for the attached folder itself.
+    DirectoryRecycle,
+    DirectoryReveal,
+    DirectoryRemoveHint,
+    DirectoryRemove,
+    DirectoryMutationUnavailable,
+    /// **What Bots and agents may do in this attached folder**, carrying
+    /// whether it is open to writing now (the user, 2026-12-22: "MCP access
+    /// -> read | read and write"). Opens the two choices; the one in force
+    /// is named at the row's end, so the answer is read without opening it.
+    DirectoryMcpAccess(bool),
+    /// One of the two: read, or read and write.
+    DirectoryMcpAccessIs {
+        write: bool,
+        selected: bool,
+    },
     /// Parent of the Import list in the Files menu.
     ImportAs,
     /// One registered import format's row, carrying the format's stable id.
@@ -319,6 +366,9 @@ pub enum MenuAction {
     /// **Open in chat**, on a document's `…`: a new Koru AI chat in a split
     /// beside the document, the document already a chip in its composer.
     OpenInChat,
+    /// A file's `…` (a file from an attached folder, open in its tab):
+    /// the four things the pane's button row used to offer.
+    File(crate::notepad_view::Action),
     NewSocialPost,
     /// Parent of the *Move to split* flyout on a tab's menu: the tab moves into
     /// a new pane split off on the chosen side.
@@ -330,7 +380,8 @@ pub enum MenuAction {
     /// *Import files…* — the file picker, files kept as files. The first
     /// row of the New… launcher's Import list, above the content formats.
     ImportFiles,
-    OcrSettings(Option<bool>),
+    /// Read every file of the workspace again. The reader's settings are
+    /// the Library `…`'s *OCR settings* row.
     RescanAllFiles,
     /// **One of a run's results**, by its position in the snapshot the menu
     /// opened with. Picking it opens that version as a tab — the same
@@ -757,6 +808,7 @@ pub enum MenuAction {
 }
 
 thread_local! {
+    static PLUS_FILES: RefCell<(u64, Vec<(u64, koru_api_client::directory_roots::DirectoryTarget, String)>)> = const { RefCell::new((0, Vec::new())) };
     /// The look the session tab whose menu is open has, `(theme, font)` tokens,
     /// so its flyouts can mark the current choice: snapshotted as the menu
     /// opens, for the reason [`SESSION_PROJECT_NAMES`] is.
@@ -767,6 +819,19 @@ thread_local! {
 /// Record the look the menu about to open belongs to.
 pub fn set_terminal_look_snapshot(look: (Option<String>, Option<String>)) {
     TERMINAL_LOOK.with(|cell| *cell.borrow_mut() = look);
+}
+
+/// The name of a folder's access for Bots and agents.
+fn directory_access_value(write: bool) -> &'static str {
+    use koru_i18n::{Key, t};
+    t(
+        crate::format::lang(),
+        if write {
+            Key::DirectoryMcpAccessReadWrite
+        } else {
+            Key::DirectoryMcpAccessRead
+        },
+    )
 }
 
 fn chat_filter_value(unread: bool) -> &'static str {
@@ -1234,6 +1299,40 @@ impl MenuAction {
                     koru_editor::SplitSide::Left => koru_i18n::Key::LchSideLeft,
                 },
             ),
+            MenuAction::LibraryAddDocument => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::LibraryAddDocument)
+            }
+            MenuAction::LibraryAddFolder => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::LibraryAddFolder)
+            }
+            MenuAction::LibraryAddExternalFolder => koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::LibraryAddExternalFolder,
+            ),
+            MenuAction::DirectoryNewFile => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryNewFile)
+            }
+            MenuAction::DirectoryNewFolder => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryNewFolder)
+            }
+            MenuAction::DirectoryRename => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryRenameEntry)
+            }
+            MenuAction::DirectoryRecycle => koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::DirectoryMoveToRecycleBin,
+            ),
+            MenuAction::DirectoryReveal => super::directory_roots::reveal_label(),
+            MenuAction::DirectoryRemoveHint => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryRemoveHint)
+            }
+            MenuAction::DirectoryRemove => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryRemove)
+            }
+            MenuAction::DirectoryMutationUnavailable => koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::DirectoryMutationUnavailable,
+            ),
             MenuAction::NewShell => "Shell",
             MenuAction::NewAgent => "Agents",
             MenuAction::ManageAgents => {
@@ -1255,6 +1354,8 @@ impl MenuAction {
             MenuAction::OpenInChat => {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::DocumentOpenInChat)
             }
+            // The same words the file's banner buttons say.
+            MenuAction::File(action) => crate::notepad_view::action_label(action),
             MenuAction::NewSocialPost => {
                 koru_i18n::socials::t(crate::format::lang(), koru_i18n::socials::Key::NewPost)
             }
@@ -1433,6 +1534,14 @@ impl MenuAction {
             MenuAction::ChatUnread { unread, .. } => {
                 return Cow::Borrowed(chat_filter_value(unread));
             }
+            // Spoken whole: the row and the choice in force.
+            MenuAction::DirectoryMcpAccess(write) => {
+                let name = koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryMcpAccess);
+                return Cow::Owned(format!("{name}, {}", directory_access_value(write)));
+            }
+            MenuAction::DirectoryMcpAccessIs { write, .. } => {
+                return Cow::Borrowed(directory_access_value(write));
+            }
             MenuAction::ShowBotBubble(key) => {
                 return Cow::Owned(crate::bots::roster::threads::published_label(key));
             }
@@ -1582,16 +1691,11 @@ impl MenuAction {
                     koru_i18n::Key::TerminalTerminate,
                 ));
             }
-            MenuAction::ImportAs => "Import",
+            // No ellipsis after the word (the user, 2026-12-03).
+            MenuAction::ImportAs => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::LauncherImport)
+            }
             MenuAction::ImportFiles => "Import files",
-            MenuAction::OcrSettings(enabled) => koru_i18n::t(
-                crate::format::lang(),
-                match enabled {
-                    Some(true) => koru_i18n::Key::FilesOcrSettingsOn,
-                    Some(false) => koru_i18n::Key::FilesOcrSettingsOff,
-                    None => koru_i18n::Key::FilesOcrSettings,
-                },
-            ),
             MenuAction::RescanAllFiles => {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::FilesRescanAll)
             }
@@ -1892,6 +1996,14 @@ impl MenuAction {
             MenuAction::RailView { mode, .. } => Some(
                 crate::panes::explore::ExploreView::navigator_mode_icon(mode),
             ),
+            MenuAction::LibraryAddFolder => Some(koru_draw::icons::FOLDER),
+            MenuAction::LibraryAddDocument => Some(koru_draw::icons::DOCUMENT),
+            MenuAction::LibraryAddExternalFolder => Some(koru_draw::icons::FOLDER),
+            MenuAction::DirectoryReveal => Some(koru_draw::icons::FOLDER),
+            MenuAction::DirectoryRemove => Some(koru_draw::icons::LINK_SIMPLE_BREAK),
+            MenuAction::DirectoryRecycle => Some(koru_draw::icons::TRASH),
+            // Who the setting is about: Bots and agents.
+            MenuAction::DirectoryMcpAccess(_) => Some(koru_draw::icons::ROBOT),
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
             MenuAction::ChatList(koru_i18n::Key::InboxSearch)
@@ -1947,6 +2059,23 @@ impl MenuAction {
             },
             // Koru AI's mark, the one the ✦ button this menu replaced wore.
             MenuAction::OpenInChat => Some(koru_draw::icons::SPARKLE),
+            MenuAction::File(action) => Some(match action {
+                crate::notepad_view::Action::Reload => koru_draw::icons::ARROWS_CLOCKWISE,
+                crate::notepad_view::Action::SaveCopy => koru_draw::icons::COPY,
+                crate::notepad_view::Action::OpenInApp => koru_draw::icons::POP_OUT,
+                crate::notepad_view::Action::ShowPlain => koru_draw::icons::FILE_CODE,
+                crate::notepad_view::Action::ShowFormatted => koru_draw::icons::FILE_MD,
+                crate::notepad_view::Action::Convert => koru_draw::icons::NOTE_PENCIL,
+                crate::notepad_view::Action::AddToFolder => koru_draw::icons::FOLDER,
+                crate::notepad_view::Action::ImportFile => koru_draw::icons::IMPORT,
+                crate::notepad_view::Action::Rename => koru_draw::icons::PENCIL,
+                crate::notepad_view::Action::ShowInFolder => koru_draw::icons::FOLDER,
+                crate::notepad_view::Action::CopyPath => koru_draw::icons::LINK,
+                crate::notepad_view::Action::KeepMine
+                | crate::notepad_view::Action::TryAgain
+                | crate::notepad_view::Action::Reopen => koru_draw::icons::ARROWS_CLOCKWISE,
+                crate::notepad_view::Action::CopyDetails => koru_draw::icons::COPY,
+            }),
             MenuAction::NewSocialPost => Some(koru_draw::icons::MEGAPHONE),
             MenuAction::Move => Some(koru_draw::icons::ARROWS_IN_SIMPLE),
             MenuAction::MoveToSplit(side) => Some(match side {
@@ -1955,7 +2084,10 @@ impl MenuAction {
                 koru_editor::SplitSide::Down => koru_draw::icons::CARET_DOWN,
                 koru_editor::SplitSide::Left => koru_draw::icons::CARET_LEFT,
             }),
-            MenuAction::ImportAs | MenuAction::ImportFiles => Some(koru_draw::icons::IMPORT),
+            // The row that opens the list. The list itself is names only —
+            // *Import files* is its first, and wears nothing the formats
+            // below it do not.
+            MenuAction::ImportAs => Some(koru_draw::icons::IMPORT),
             MenuAction::AssignTask | MenuAction::AssignDocument => Some(koru_draw::icons::ROBOT),
             MenuAction::Assignment(verb) => Some(verb.icon()),
             // A result is a document, and it opens as one.
@@ -1981,7 +2113,9 @@ impl MenuAction {
             }
             MenuAction::CodeNewSession => Some(koru_draw::icons::PLUS),
             MenuAction::CodeShowInFolder => Some(koru_draw::icons::FOLDER),
-            MenuAction::CodeCopyPath => Some(koru_draw::icons::COPY),
+            // A path is copied as a link is: the glyph a file's own *Copy
+            // path* and a document's *Copy URL* wear.
+            MenuAction::CodeCopyPath => Some(koru_draw::icons::LINK),
             MenuAction::CodeRemoveWorktree => Some(koru_draw::icons::TRASH),
             MenuAction::MoveToTrash
             | MenuAction::MoveNodesToTrash(_)
@@ -2026,6 +2160,87 @@ impl MenuAction {
             MenuAction::HeaderStartRecording => Some(koru_draw::icons::RECORD),
             // …and its square while the capture is live.
             MenuAction::HeaderStopRecording => Some(koru_draw::icons::STOP),
+            // ---- One glyph for one verb, in every menu that offers it.
+            //
+            // A popover with a glyph on some rows and none on the rest reads
+            // as unfinished (the user, 2026-12-20: "icon and no icon together
+            // looks strange"), so a menu's rows all carry one or none does —
+            // `a_menu_never_mixes_rows_with_and_without_icons` holds that.
+            // Every glyph here is one the app already draws for the same
+            // thing somewhere else: the pencil a file's own Rename wears, the
+            // folder and page of the Library's `+`, the tab strip's ×.
+            MenuAction::Rename
+            | MenuAction::DirectoryRename
+            | MenuAction::RenameAiChat
+            | MenuAction::ListRename
+            | MenuAction::ScheduleRename => Some(koru_draw::icons::PENCIL),
+            // What the Library's `+` wears for the same two kinds; a folder
+            // on disk is blue there and here ([`icon_accent`]).
+            MenuAction::DirectoryNewFile => Some(koru_draw::icons::FILE),
+            MenuAction::DirectoryNewFolder | MenuAction::SetProjectFolder => {
+                Some(koru_draw::icons::FOLDER)
+            }
+            MenuAction::OpenInNewTab
+            | MenuAction::RailOpenInNewTab
+            | MenuAction::SessionOpenInNewTab => Some(koru_draw::icons::TABS),
+            // Out of this window: another one, or another app.
+            MenuAction::OpenInNewWindow
+            | MenuAction::OpenDocumentInNewWindow
+            | MenuAction::OpenFileInApp => Some(koru_draw::icons::POP_OUT),
+            MenuAction::Open => Some(koru_draw::icons::ARROW_RIGHT),
+            // Sent somewhere else, as a forwarded message is.
+            MenuAction::MoveTo
+            | MenuAction::MoveNodesTo(_)
+            | MenuAction::MoveToProfile
+            | MenuAction::SessionMoveToProject => Some(koru_draw::icons::FORWARD),
+            MenuAction::ExportAs | MenuAction::Export => Some(koru_draw::icons::FILE_ARROW_UP),
+            MenuAction::SaveFileAs => Some(koru_draw::icons::FLOPPY_DISK),
+            MenuAction::ViewExtractedText | MenuAction::ShowTabTitle => Some(koru_draw::icons::EYE),
+            MenuAction::HideTabTitle => Some(koru_draw::icons::EYE_SLASH),
+            MenuAction::ReadAllPages => Some(koru_draw::icons::FILES),
+            MenuAction::ReadAgain | MenuAction::RescanAllFiles => {
+                Some(koru_draw::icons::ARROWS_CLOCKWISE)
+            }
+            MenuAction::ForceOcr => Some(koru_draw::icons::SEARCH),
+            MenuAction::Close
+            | MenuAction::CloseOthers
+            | MenuAction::CloseLeft
+            | MenuAction::CloseRight
+            | MenuAction::CloseAll
+            | MenuAction::TaskRemove => Some(koru_draw::icons::WINDOW_CLOSE),
+            MenuAction::RevealInExplore => Some(koru_draw::icons::PANEL_LEFT),
+            MenuAction::TerminalTheme => Some(koru_draw::icons::CIRCLE_HALF),
+            MenuAction::TerminalFont => Some(koru_draw::icons::HEADING),
+            MenuAction::SessionTerminate => Some(koru_draw::icons::STOP),
+            MenuAction::InstallMcp | MenuAction::UninstallMcp => Some(koru_draw::icons::WRENCH),
+            MenuAction::ActiveShells => Some(koru_draw::icons::TERMINAL),
+            MenuAction::ActiveAgents => Some(koru_draw::icons::SPARKLE),
+            MenuAction::CodeNewWorktree => Some(koru_draw::icons::GIT_BRANCH),
+            MenuAction::DeleteProject
+            | MenuAction::DeleteRun
+            | MenuAction::ScheduleDelete
+            | MenuAction::Delete => Some(koru_draw::icons::TRASH),
+            MenuAction::Pin
+            | MenuAction::Unpin
+            | MenuAction::PinAiChat
+            | MenuAction::UnpinAiChat => Some(koru_draw::icons::PUSH_PIN),
+            MenuAction::ScheduleEdit => Some(koru_draw::icons::CLOCK),
+            MenuAction::SchedulePause => Some(koru_draw::icons::PAUSE),
+            MenuAction::ScheduleResume => Some(koru_draw::icons::PLAY),
+            MenuAction::ChangeIconAndColor => Some(koru_draw::icons::PALETTE),
+            MenuAction::ProfileSettings => Some(koru_draw::icons::GEAR),
+            MenuAction::MoveWorkspaceUp => Some(koru_draw::icons::CARET_UP),
+            MenuAction::MoveWorkspaceDown => Some(koru_draw::icons::CARET_DOWN),
+            MenuAction::CopyWorkspaceId => Some(koru_draw::icons::COPY),
+            MenuAction::Archive => Some(koru_draw::icons::ARCHIVE),
+            MenuAction::Unarchive => Some(koru_draw::icons::UNARCHIVE),
+            MenuAction::DetachFromPage => Some(koru_draw::icons::LINK_SIMPLE_BREAK),
+            MenuAction::TaskComplete => Some(koru_draw::icons::CHECK_SQUARE),
+            MenuAction::TaskReopen => Some(koru_draw::icons::SQUARE),
+            MenuAction::TaskPinToday | MenuAction::TaskUnpinToday => Some(koru_draw::icons::SUN),
+            MenuAction::TaskDue => Some(koru_draw::icons::DATE),
+            MenuAction::TaskPriority => Some(koru_draw::icons::FLAG),
+            MenuAction::TaskList => Some(koru_draw::icons::LIST_CHECKS),
             _ => None,
         }
     }
@@ -2067,6 +2282,8 @@ impl MenuAction {
                 | MenuAction::HeaderZoom
                 | MenuAction::HeaderTheme
                 | MenuAction::HeaderBranch
+                | MenuAction::DirectoryRemoveHint
+                | MenuAction::DirectoryMutationUnavailable
         )
     }
 
@@ -2152,6 +2369,7 @@ impl koru_ui::MenuItem for MenuAction {
             Self::BotArchived(on) => Some(*on),
             Self::CodeHideInactiveWorktrees(on) => Some(*on),
             Self::ChatUnread { selected, .. } => Some(*selected),
+            Self::DirectoryMcpAccessIs { selected, .. } => Some(*selected),
             Self::ThreadPick(pick) => pick.selected,
             Self::TerminalThemeIs(token) => {
                 Some(TERMINAL_LOOK.with(|look| look.borrow().0.as_deref() == *token))
@@ -2172,6 +2390,13 @@ impl koru_ui::MenuItem for MenuAction {
                 koru_i18n::Key::TerminalDetailStatus,
             ));
         }
+        // Drawn as its name, with the choice in force at the row's end.
+        if matches!(self, MenuAction::DirectoryMcpAccess(_)) {
+            return Cow::Borrowed(koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::DirectoryMcpAccess,
+            ));
+        }
         (*self).label()
     }
 
@@ -2189,6 +2414,16 @@ impl koru_ui::MenuItem for MenuAction {
 
     fn icon(&self) -> Option<char> {
         (*self).icon()
+    }
+
+    /// An external folder wears the external-folder colour wherever it is
+    /// offered, the same colour its row wears in the tree.
+    fn icon_accent(&self) -> Option<&str> {
+        matches!(
+            self,
+            MenuAction::LibraryAddExternalFolder | MenuAction::DirectoryNewFolder
+        )
+        .then_some(crate::panes::directory_tree::EXTERNAL_FOLDER_ACCENT)
     }
 
     /// **A Bot to forward to wears its face** (2026-12-01: "Show the
@@ -2244,6 +2479,9 @@ impl koru_ui::MenuItem for MenuAction {
         }
         if let Self::ChatStatus(unread) = self {
             return Some(chat_filter_value(*unread).to_owned());
+        }
+        if let Self::DirectoryMcpAccess(write) = self {
+            return Some(directory_access_value(*write).to_owned());
         }
         if matches!(self, MenuAction::HeaderBranch) {
             return Some("dev".into());
@@ -2549,6 +2787,14 @@ pub fn node_items(count: usize) -> Vec<MenuAction> {
             MenuAction::NewSocialPost,
         ]
     }
+}
+
+/// A Koru folder's menu: a page's, without *Attributes* — tags, color, due
+/// and priority belong to a page, and a folder carries none of them.
+pub fn folder_items() -> Vec<MenuAction> {
+    let mut items = node_items(1);
+    items.retain(|action| *action != MenuAction::Attributes);
+    items
 }
 
 /// A workspace file is opaque content, not a page. Opening and copying remain
@@ -2968,6 +3214,74 @@ pub fn session_items() -> Vec<MenuAction> {
     ]
 }
 
+/// **An external folder's menu, or an entry's inside one**, in the regular
+/// folder menu's order: where it is, its name, what can be made in it, then
+/// — below a hairline — what takes it away: an entry goes to the Recycle Bin,
+/// an attached folder comes off the workspace, with the line that says its
+/// files stay.
+///
+/// `mutations` is whether this connection can create and rename on disk:
+/// `Some(false)` says so in a line of its own, `None` (not yet known) offers
+/// nothing and says nothing.
+///
+/// `access` is the attached folder's own setting for Bots and agents —
+/// `Some(true)` when they may write in it — and `None` for an entry inside
+/// one, which has no setting of its own. It is the folder's whether or not
+/// its disk can be reached now, so it is offered either way.
+pub fn directory_entry_items(
+    reveal: bool,
+    root: bool,
+    directory: bool,
+    available: bool,
+    mutations: Option<bool>,
+    access: Option<bool>,
+) -> Vec<MenuAction> {
+    let mut items = Vec::new();
+    if reveal {
+        items.push(MenuAction::DirectoryReveal);
+    }
+    if available && mutations == Some(true) {
+        if !root {
+            items.push(MenuAction::DirectoryRename);
+        }
+        if directory {
+            items.extend([MenuAction::DirectoryNewFile, MenuAction::DirectoryNewFolder]);
+        }
+        // Below a hairline, where the regular folder menu has *Move to
+        // trash*. The attached folder itself is never deleted from here: it
+        // is taken off the workspace, which leaves its files.
+        if !root {
+            items.extend([MenuAction::Divider, MenuAction::DirectoryRecycle]);
+        }
+    } else if mutations == Some(false) {
+        items.push(MenuAction::DirectoryMutationUnavailable);
+    }
+    if let Some(write) = access.filter(|_| root) {
+        items.extend([MenuAction::Divider, MenuAction::DirectoryMcpAccess(write)]);
+    }
+    if root {
+        items.extend([
+            MenuAction::Divider,
+            MenuAction::DirectoryRemoveHint,
+            MenuAction::DirectoryRemove,
+        ]);
+    }
+    items
+}
+
+/// The Library `+`: a document, a folder and an external folder, then the one
+/// Import list — what can be added where the person is (the user's 2026-12-02
+/// notes). The external folder sits under the folder, its sibling, in its own
+/// colour; it is offered only where this build can attach one.
+pub fn library_add_items(external_folders: bool) -> Vec<MenuAction> {
+    let mut items = vec![MenuAction::LibraryAddDocument, MenuAction::LibraryAddFolder];
+    if external_folders {
+        items.push(MenuAction::LibraryAddExternalFolder);
+    }
+    items.extend([MenuAction::Divider, MenuAction::ImportAs]);
+    items
+}
+
 /// Formats behind *Import…* / *Import content…*. A projection of the shell's
 /// format registry (`koru_workspace_host::formats`): registering an importer with a
 /// `menu_name` lists it here, and nothing else has to change.
@@ -3011,6 +3325,32 @@ pub fn trash_items() -> Vec<MenuAction> {
 /// A document's `…`, in its title row.
 pub fn document_items() -> Vec<MenuAction> {
     shown(vec![MenuAction::OpenInChat, MenuAction::AssignDocument])
+}
+
+/// A file's `…` (the koru-file-status design): a copy elsewhere, a new
+/// name, the disk's version; then where the file lives — in the file
+/// manager, in its own app, as a path. A Markdown file also offers the other
+/// way to show it (`view`). There is no Save: edits save themselves.
+///
+/// A preview offers what its file can become first — the banner's buttons,
+/// reachable from the keyboard and a screen reader here — and keeps only
+/// the rows that read it: nothing in a preview can be saved or renamed.
+pub fn open_file_items(
+    view: Option<crate::notepad_view::Action>,
+    preview: &[crate::notepad_view::Action],
+) -> Vec<MenuAction> {
+    let [copy, rename, reload, reveal, open, path] =
+        crate::notepad_view::Action::ALL.map(MenuAction::File);
+    let mut items: Vec<_> = if preview.is_empty() {
+        vec![copy, rename, reload]
+    } else {
+        let mut items: Vec<_> = preview.iter().copied().map(MenuAction::File).collect();
+        items.extend([MenuAction::Divider, reload]);
+        items
+    };
+    items.extend(view.map(MenuAction::File));
+    items.extend([MenuAction::Divider, reveal, open, path]);
+    items
 }
 
 /// A rail list's menu: the three things you can do to a list.
@@ -3376,6 +3716,17 @@ pub fn submenu(self_: MenuAction) -> Option<Vec<MenuAction>> {
                 .collect(),
         );
     }
+    if let MenuAction::DirectoryMcpAccess(current) = self_ {
+        return Some(
+            [false, true]
+                .into_iter()
+                .map(|write| MenuAction::DirectoryMcpAccessIs {
+                    write,
+                    selected: write == current,
+                })
+                .collect(),
+        );
+    }
     if self_ == MenuAction::TerminalTheme {
         return Some(vec![
             MenuAction::TerminalThemeIs(None),
@@ -3563,6 +3914,10 @@ impl MenuSubject {
                 | Self::RunPill { .. }
                 | Self::Routine { .. }
                 | Self::BotConversation { .. }
+                // A folder kept on disk, or an entry in one: the same
+                // right-click menu a Koru folder's row opens (`Nodes`), so
+                // it is drawn the same way.
+                | Self::DirectoryEntry { .. }
         )
     }
 }

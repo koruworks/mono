@@ -2190,6 +2190,11 @@ second
 notification-area icon. The plain ✕ still quits. Your work is saved on the
 way in, so a machine shut down overnight loses nothing.
 
+Store backups contain Koru documents and imported files. Attached local folders
+and their original files stay outside the backup. After restoring a full Store
+backup, add those folders again on this device; the previous Store is preserved
+by the restore operation.
+
 **Which build is this?** One row above *Quit* names it — *Koru 0.4.0 ·
 build 214* — and clicking it opens that exact version's release-notes page.
 A build nobody published has no page, so its row is greyed and does nothing;
@@ -6046,6 +6051,238 @@ and nobody has installed one and shared to it end to end. Everything on
 either side of the row is built and checked; the row itself is the
 unproven step.
 
+## Folders
+
+**A folder holds pages, canvases, files and other folders.** Choose **+** in
+the heading above the tree and pick **Folder**, type a name and press Enter. The folder is made inside the folder whose page is in
+front, or at the top of the workspace when none is. **New folder** in the
+tree's **…** menu and a right-click on the tree's empty space do the same.
+
+Drag a row onto a folder to file it there. A folder takes anything; a page
+takes pages only; nothing can be filed inside a file or a canvas. A drop that
+would break that changes nothing.
+
+A Bot, a Koru chat and an agent connected through MCP can tell you what
+folders a workspace has, an empty one included, and which folder a page or a
+file is in. They can put a new page in a folder. Making, renaming and moving
+folders is done in Koru.
+
+### A folder's page
+
+**Clicking a folder opens its page and unfolds its row.** The page shows the
+path down to the folder, its name, and what it holds:
+
+- **Folders first, as a shelf of one-line tiles.** Each tile has the folder's
+  mark in the color you gave it, its name, and how many things it holds.
+- **Everything else as a card with a preview**: a page's first screen, a
+  canvas in miniature, a picture, or a file's icon.
+
+A page, a canvas or a folder opens on one click. A file is chosen by a click
+and opened by a double-click, because it opens in another app. The arrow keys
+move through the tiles and the cards as one grid and Enter opens the one the
+keyboard is on. **Back** and **Forward** step through the folder pages you
+came by. A right-click on a tile or a card opens the menu its row in the tree
+opens; **Rename** from there puts the name field on the card. A right-click
+on the page's empty space opens the folder's own menu, and on Home the menu
+of the tree's empty space.
+
+**Home** is the same page for the top of the workspace. It opens when the last
+tab is closed, from the heading above the tree, which carries the workspace's
+name, and from the Launcher's **Home**.
+
+### As a list, and in another order
+
+Two controls sit at the top right of a folder's page.
+
+**The button turns the cards into a list, and back.** A list is one row an
+item: its name, when it last changed and, in a folder on disk, its size. A
+date reads as how long ago for a
+month ("3 days ago") and as the day after that. The **…** at the end of a row
+opens the menu a right-click opens. On a narrow page the list keeps the names
+and drops the other columns.
+
+**Sort** chooses the order:
+
+| Order | What comes first |
+| --- | --- |
+| **Last opened** | What you opened most recently on this device. What you never opened here follows, most recently changed first. |
+| **Last modified** | What changed most recently. A Koru folder counts as changed when anything inside it changed. |
+| **Name** | A to Z. |
+| **Manual** | The order you arranged in the tree. |
+| **Size** | The largest file. Offered for a folder on disk, which has no Manual and no Last opened. |
+
+Folders stay first in every order. Home opens by **Last opened**, a folder as
+you arranged it, and a folder on disk by **Name**.
+
+**Each folder remembers its own view and order, on this device.** Two tabs
+showing the same folder change together. Another device, and anyone the
+workspace is shared with, keeps its own. What you opened and when is kept on
+this device too, and is never sent anywhere.
+
+### Mentioning a folder
+
+Type `@` and part of a folder's name to mention it in a page. The pill wears
+the folder's mark in its color, and a click opens the folder's page. A folder
+on disk can be mentioned once the tree or an open folder page has shown it.
+Its pill saves the folder's name and nothing about where it is on disk, so on
+another device, or after the folder is removed from the workspace, the pill
+keeps the name, drawn dimmed, and says **Folder unavailable** when clicked.
+
+### External folders: a folder on this computer's disk
+
+On Windows, a workspace can show an existing folder beside its own pages.
+Choose **+** → **External folder** and pick the folder; it is attached to the
+workspace in front. Running `koru .` in a folder (with the full executable
+path if Koru is not on PATH) or choosing **Open with Koru** on it in Explorer
+attaches it too, and asks which workspace: an existing one, or a new one named
+after the folder. A folder that is already attached opens its workspace, and a
+folder inside one is shown in its place in the tree.
+
+**These are the original files on this device.** Attaching a folder does not
+import copies or sync its contents, and a Store backup does not include them.
+The folder and what is inside it are rows of the same tree, after the
+workspace's own rows; a blue folder mark says a row lives on disk. Koru
+follows the folder's `.gitignore` rules and hides files and folders whose
+names start with a dot. A linked folder is shown as a link and opens in its
+app instead of being unfolded.
+
+**A folder on disk opens the page a Koru folder opens.** A Markdown or text
+file's card shows its first lines, a picture's card a thumbnail, and anything
+else its icon. A file that is not on this device (a cloud-only file) is never
+read for a card. A text file's card opens the file where the page stood, and
+Back returns to the page.
+
+In the tree, one click on a text file opens it in the tab in front, so walking
+through a folder leaves one tab, not one per file. A tab with unsaved text is
+kept and the next file opens beside it. A picture, a PDF or any other file is
+selected by a click and opened in its own app by a double-click.
+
+**The menu.** Right-click a row or a card, press **Shift+F10**, or use the row's
+**…**. A right-click on a folder page's empty space opens the menu of the
+folder the page shows:
+
+- **Show in Explorer**, with the full path as its tooltip.
+- **Rename** changes the name in the row. Koru refuses a name that is taken,
+  including a change of letter case alone on a typical Windows volume; go
+  through an unused name if you need that.
+- **New file** and **New folder**. A new folder is made at once as "New
+  folder" and its name is ready to type over.
+- **Move to Recycle Bin**, for a file or a folder inside an attached folder. A
+  file goes at once. A folder asks first and says that everything inside goes
+  with it, including files Koru does not show; Cancel is the default. Nothing
+  is deleted permanently: where an item cannot go to the Recycle Bin, Koru
+  refuses and leaves it alone. Tabs showing what was removed close, except a
+  tab with edits that are not saved.
+- **MCP access**, for the attached folder itself: what Bots, Koru chats and
+  agents connected through MCP may do in it. **Read**, where every folder
+  starts, lets them list the folder, search it and read its files. **Read
+  and write** also lets them create a file or a folder, save over a file,
+  rename, and move to the Recycle Bin. The row shows the choice in force.
+- **Remove from workspace**, for the attached folder itself. This leaves the
+  folder and its files on disk. Koru asks about unsaved edits from that
+  folder across open windows, then closes its file tabs and folder pages and
+  forgets its recent files. Other attached folders stay in place.
+
+These change the original files on disk. A folder deleted in Explorer while
+Koru shows it simply leaves the tree, and a page showing it moves up to the
+folder that held it.
+
+**What a Bot or an agent can do in a folder.** A folder attached to a
+workspace can be read by that workspace's Bots, by a Koru chat that may read
+the workspace, and by agents connected through MCP. They change nothing in
+it until you set its **MCP access** to **Read and write**, and you set that
+for each folder on its own: nothing a Bot or an agent does can change it.
+Then they work on the original files as the menu above does, within the same
+limits. Nothing is deleted permanently. To save over a file they have to
+have read it, and the save is refused when the file changed since, so an
+edit you made in between is not written over. A folder that is not attached
+to a workspace stays out of their reach. A Bot reaches the folders of the
+workspace it works in, and a Koru chat those of the workspaces it may read.
+
+**Editing a file.** UTF-8 text of up to 1 MiB and 20,000 lines opens for
+editing. A Markdown file opens as a formatted page; saving it writes back only
+the blocks you changed, so every untouched line keeps its exact bytes, its
+line endings, its frontmatter and its link definitions. The file's **…** menu
+has **Open as plain text** and **Open formatted** to switch between the page
+and the raw text, which sit in the same column at the same size, and unsaved
+edits come across. Any other text opens as plain text, keeping its line
+endings and byte-order mark. Binary files, other encodings and larger files
+offer **Open in default app**. A file's page takes pasted text; it cannot hold
+a picture, so it does not offer images. A file with attributes Koru cannot
+keep safely through a save, such as compression, encryption or a cloud
+provider's special attributes, has to be saved from its own app or with
+**Save a copy**. Editing a file never turns it into a Koru document.
+
+**A file saves itself**, a second after your last edit. There is no Save. A
+quiet label beside the **…** speaks only when there is something to say:
+*Saving…*, *Updated from disk*, *Not saved, retrying…*, *Not saved*, *Changed
+outside Koru*. When a save cannot go through, a banner across the top of the
+file says why and offers the way out:
+
+- **Changed outside Koru.** Saving pauses so nothing is overwritten. **Reload
+  from disk** takes the disk's version; **Keep mine** writes your edits over
+  it on purpose.
+- **Save failed.** The first failure is retried once, quietly. The second
+  shows the reason, with **Try again** and **Save a copy**.
+- **No longer connected to its file.** The file is unavailable, its folder was
+  removed, or a rename could not be confirmed. Your edits stay in the tab;
+  **Save a copy**, and **Try again** or **Reopen file** where they can work.
+- **Something went wrong with this file.** **Save a copy** and **Copy
+  details**.
+
+**Save a copy** never overwrites an existing file. A tab that could not save
+to its own file goes on editing the copy.
+
+**A save leaves nothing beside the file.** The one exception: if another
+program changed the file's hidden streams while Koru was saving, the previous
+version is kept beside it as `.koru-original-<id>.tmp` and the file says
+where, so nothing that program wrote is lost. Koru hides these copies from
+its tree and its search. An earlier build kept one after every save; those
+are not removed for you and can be deleted.
+
+Renaming keeps the text you are editing, and you can go on typing while a
+rename finishes. If Koru cannot confirm the rename it keeps your text in the
+tab with **Save a copy** and **Reload from disk**, and does not write to the
+old name on its own. A folder's rename also reaches its files in search.
+
+**Opening a file that no attached folder holds.** **Open with Koru** on a text
+file opens a read-only preview with a banner offering what it can become:
+**Convert to Koru doc** where Koru can import the format, **Add to folder** to
+copy it into an attached folder and edit the copy, or **Import as file**. Any
+other file asks **Import this file?**. A preview never writes and is not
+reopened with the session.
+
+**Search.** Workspace search shows a separate **Local files** group with where
+each result sits inside its folder and whether its name or its contents
+matched. It searches included file and folder names, plus already-local UTF-8
+text up to 5 MiB a file; binary and larger files are found by name. Opening a
+hit lands on the words and marks the file's row in the tree. Searching never
+asks for a cloud-only file to be downloaded. Global search and filters that
+only Koru's own documents have, such as tags or Trash, do not include this
+group. Koru indexes a folder when it is opened and checks the folders in view
+and the open files when you return to the window; **Refresh** rescans the
+rest, and a message says when a scan is incomplete and results may be behind.
+When another app changes a file, its old content matches are hidden until it
+is read again; its name can still be found. Removing a folder from the workspace removes its results without
+touching its files; the index is a disposable cache, separate from your
+documents.
+
+**Folders kept in a cloud provider's folder.** A supported Cloud Files folder
+can be browsed when its contents are already available locally. If the folder
+itself still needs downloading, make it available in Explorer or your
+provider's app first; until then Koru can refuse to open what is inside.
+Opening one cloud-only file can ask for its download. Restoring tabs and
+checking on return never do.
+
+File tabs, the pages of folders inside an attached folder and eight recent
+files are remembered on this device. An attached folder that is disconnected
+shows as unavailable; it is not treated as empty. A trashed workspace's
+attached folder offers **Restore** or **Use elsewhere**; neither deletes
+files.
+
+An agent connected to this computer's Koru over MCP can read an attached
+folder's files. It cannot change them.
+
 ## Moving a document to Trash
 
 Deleting a document does not remove it. It goes to the **Trash**, and stays
@@ -6306,10 +6543,33 @@ than bringing back something they removed.
 
 ## Installing Koru
 
-**A release is one zip file, and there is nothing to install.** Download it,
-extract it wherever you like — a folder in your documents, a second drive, a
-memory stick — and run **`koru.bat`**, or `koru.exe` directly. No installer, no
-administrator, no registry.
+**On Windows, use Setup or the portable zip.** Setup installs for your user
+without administrator rights. The zip can be extracted wherever you like;
+run **`koru.bat`** or `koru.exe` directly.
+
+Setup offers **Add Koru to PATH and the right-click menu**, checked on the
+first installation. It remembers the last choice for that channel on upgrades
+and reinstalls; uninstall removes owned integration without changing that choice.
+With integration enabled, open a new terminal and use `koru .`, or right-click
+one folder (or its background) and choose **Open in Koru**. For an individual
+file, choose **Open with Koru**. This does not change default file associations
+or offer multiple-selection opening.
+
+You can enable or disable it later in the Agent tray's **Links → Terminal and
+right-click menus** section. The tray shows whether this installation is in PATH and
+which installation owns the file and folder menus. Existing PATH entries keep their order,
+so an earlier entry can still decide which `koru` a terminal runs. Enabling a
+different installation changes the menu owner; disabling or uninstalling
+one removes only the entries it still owns, preserving other channels and PATH
+entries you added yourself. An isolated development `--root` cannot change this
+integration. If cleanup cannot complete safely, uninstall keeps the installed
+programs and reports the failure so you can resolve it and retry.
+
+Before installing, upgrading or uninstalling, save your edits and close all Koru
+windows, including other copies or channels. Setup checks this before stopping
+background services, so an unsaved window keeps the service it needs to save.
+If a process remains in the installation folder, Setup stops and preserves the
+programs instead of forcing it to quit.
 
 Inside the zip are six programs and everything they need: `koru.exe`, which is
 the workspace window; `koru-agent.exe`, which owns the notification-area icon, global shortcuts,
@@ -6531,6 +6791,10 @@ A **profile** is you — personal, work, or school. A **workspace** is a place t
 put things, and a profile has as many as you like. Both are held by the Koru
 Store, not by a folder you chose — see
 [Where your work is kept](#where-your-work-is-kept).
+
+On Windows, a workspace can also show a folder that stays on this computer's
+disk, beside its own pages: see
+[External folders](#external-folders-a-folder-on-this-computers-disk).
 
 **The top of the pane is two buttons onto one switcher.** Your avatar answers
 for *who*; the workspace name beside it answers for *where*. The switcher has
@@ -6933,6 +7197,10 @@ Document edits and task changes save continuously. A
 [task/document mini app](TASK-DOCUMENT.md) has a separate **Save mini app**
 action for its arrangement and linked choices; source content keeps saving
 normally whether or not that arrangement is saved or pinned.
+
+A text file opened from an
+[external folder](#external-folders-a-folder-on-this-computers-disk) saves
+itself too, a second after your last edit, and stays where it is on disk.
 
 ## Usage data
 
@@ -8207,6 +8475,14 @@ several choices with different scopes. Read the offered label and choose the
 specific option you want. Use Tab or Shift+Tab to move between choices, then
 Enter or Space to answer. Scroll to read long details and labels. Escape
 closes the review without granting permission.
+
+**Always allow, when the agent has no such choice.** Some agents offer only
+*Allow* and *Deny*, so they ask again on every call. Koru adds **Always
+allow** beside *Allow* for them. Choose it and Koru answers that same
+request (the same tool with the same wording, and for a command the same
+command line) for you for the rest of the chat's agent session. A new chat,
+or the agent restarting, asks again; nothing is saved. An agent that offers
+its own remembered permission keeps its own choice, and Koru adds nothing.
 
 If the details are too large to review safely, granting choices are disabled;
 you can still reject. An older connection shows its two original answers.

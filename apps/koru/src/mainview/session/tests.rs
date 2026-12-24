@@ -1964,27 +1964,27 @@ fn rail_square(
 /// comes back on the next launch.
 #[test]
 fn a_rail_order_dragged_with_the_pointer_survives_a_restart() {
-    use crate::panes::explore::NavigatorMode::{Documents, Files};
+    use crate::panes::explore::NavigatorMode::{Library, Tasks};
     let (mut v, mut workspace) = on_document();
     v.toggle_sidebar();
-    let (x, y) = rail_square(&v, Files).centre();
+    let (x, y) = rail_square(&v, Tasks).centre();
     v.mouse_down(&mut workspace.ws, x, y, false);
     assert_eq!(
         v.explore.navigator_mode(),
-        Files,
+        Tasks,
         "the press shows the view"
     );
-    // Half a square and the gap above it: Files is half over Documents.
+    // Half a square and the gap above it: Tasks is half over Library.
     let half =
         crate::panes::sidebar::apps_rail::SQUARE * 0.5 + crate::panes::sidebar::apps_rail::GAP;
     v.mouse_move(x, y - half);
     v.mouse_up(&mut workspace.ws);
-    assert_eq!(&v.explore.rail_modes()[..2], &[Files, Documents]);
+    assert_eq!(&v.explore.rail_modes()[..2], &[Tasks, Library]);
 
     let mut settings = Settings::default();
     v.capture(&mut settings);
     assert!(
-        settings.rail_order.contains("files,documents"),
+        settings.rail_order.contains("tasks,library"),
         "{}",
         settings.rail_order
     );
@@ -1995,14 +1995,14 @@ fn a_rail_order_dragged_with_the_pointer_survives_a_restart() {
 /// **Esc mid-drag puts the view back**, and the session has nothing to save.
 #[test]
 fn escape_mid_drag_leaves_the_rail_as_it_was() {
-    use crate::panes::explore::NavigatorMode::Files;
+    use crate::panes::explore::NavigatorMode::Tasks;
     let (mut v, mut workspace) = on_document();
     v.toggle_sidebar();
     let before = v.explore.rail_modes();
-    let (x, y) = rail_square(&v, Files).centre();
+    let (x, y) = rail_square(&v, Tasks).centre();
     v.mouse_down(&mut workspace.ws, x, y, false);
     v.mouse_move(x, y - 60.0);
-    assert_ne!(v.explore.rail_modes(), before, "carried past Documents");
+    assert_ne!(v.explore.rail_modes(), before, "carried past Library");
     assert!(v.key(
         &mut workspace.ws,
         &winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape),

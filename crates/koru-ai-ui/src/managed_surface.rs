@@ -53,6 +53,7 @@ impl ChatSurface {
                 face: None,
                 title: member.name.clone(),
                 note: None,
+                folder: None,
             })
             .collect();
         self.composer.set_extras(&ExtraSection {
