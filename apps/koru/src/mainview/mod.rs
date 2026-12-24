@@ -9619,6 +9619,10 @@ impl MainView {
             .explore
             .workspace_import_anchor(self.explore_popover_area(), self.viewport)
             .unwrap_or(self.pointer);
+        self.open_import_menu_at(at)
+    }
+
+    pub(super) fn open_import_menu_at(&mut self, at: (f32, f32)) -> bool {
         let mut menu = ContextMenu::new(
             &mut self.engine,
             MenuSubject::NewTab,
@@ -12946,19 +12950,26 @@ impl MainView {
                 )
             );
             let shut = !door && self.explore.close_popover();
-            let was_code =
-                self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code;
             let hit_app = matches!(
                 self.explore.rail_hit(self.rail_area(), x, y),
                 Some(crate::panes::sidebar::apps_rail::Hit::App(_))
             );
             let out = self.explore.apps_rail_mouse_down(self.rail_area(), x, y);
             let revealed_bots_empty = hit_app && self.reveal_bots_empty();
-            let now_code =
-                self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code;
+            let now_mode = self.explore.navigator_mode();
             self.sync_code_visibility();
-            let opened_home = if !was_code && now_code && !self.has_open_code_tab() {
-                self.open_code_home_tab(false)
+            let opened_home = if hit_app {
+                match now_mode {
+                    crate::panes::explore::NavigatorMode::Tasks => self.open_tasks_tab(
+                        crate::panes::explore::rail::RailTarget::Bucket(
+                            crate::panes::explore::rail::Bucket::Today,
+                        ),
+                        false,
+                    ),
+                    crate::panes::explore::NavigatorMode::Code => self.open_code_home_tab(false),
+                    crate::panes::explore::NavigatorMode::Chats => self.open_default_chat_tab(),
+                    _ => false,
+                }
             } else {
                 false
             };

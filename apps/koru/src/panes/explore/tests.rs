@@ -4109,7 +4109,9 @@ fn the_empty_column_offers_a_way_to_make_a_document() {
     assert!(cta.w > 0.0 && cta.h > 0.0);
     assert_eq!(
         v.mouse_down(a, VIEW, cta.centre().0, cta.centre().1, false),
-        Outcome::NewDocument
+        Outcome::LibraryNew {
+            at: (cta.x, cta.y + cta.h),
+        }
     );
 }
 
@@ -4132,6 +4134,26 @@ fn a_profile_without_a_workspace_offers_workspace_creation_first() {
     assert_eq!(
         v.mouse_down(a, VIEW, cta.centre().0, cta.centre().1, false),
         Outcome::NewWorkspace
+    );
+}
+
+#[test]
+fn empty_library_sidebar_add_button_opens_library_new_menu() {
+    let mut v = with_rows(0);
+    v.current = Some(WorkspaceId::new());
+    v.mode = NavigatorMode::Library;
+    let a = area();
+
+    draw_once(&mut v, a);
+    let cta = v.empty_cta.expect("+ Add button laid out");
+    assert!(v.empty_secondary.is_empty(), "menu replaces inline links");
+    assert!(v.mouse_move(a, VIEW, cta.centre().0, cta.centre().1));
+    assert!(v.cta_hover);
+    assert_eq!(
+        v.mouse_down(a, VIEW, cta.centre().0, cta.centre().1, false),
+        Outcome::LibraryNew {
+            at: (cta.x, cta.y + cta.h),
+        }
     );
 }
 

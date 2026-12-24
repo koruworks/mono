@@ -739,3 +739,77 @@ fn a_rows_date_is_relative_for_a_month_and_a_day_after() {
     let last_year = when_text(lang, now - 365 * day, now);
     assert!(last_year.contains("2025"), "{last_year}");
 }
+
+/// **An empty Home hides sort/view controls and shows the quiet drop-zone
+/// placeholder** with its starter actions: Create a document, Create a
+/// folder, Map a drive folder (when available) and Import from….
+#[test]
+fn empty_home_shows_placeholder_and_emits_starter_requests() {
+    let mut page = LibraryPage::home();
+    page.set_contents("Personal".into(), "Personal".into(), Vec::new(), Vec::new());
+    page.set_view(choice(LibraryLayout::Grid, LibrarySort::Manual), KORU_SORTS);
+    assert!(page.set_can_map_folder(true));
+    page.set_viewport(960.0, 640.0);
+    laid_out(&mut page);
+
+    let frame = page.frame.as_ref().unwrap();
+    assert!(
+        frame.node(SORT_KEY).is_none() && frame.node(VIEW_KEY).is_none(),
+        "empty workspace hides sort and view header controls"
+    );
+    assert!(frame.rect_of("Library empty box").is_some());
+
+    let mut ws = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t").unwrap();
+    for (key, expected) in [
+        (EMPTY_DOC_KEY, Request::CreateDocument),
+        (EMPTY_FOLDER_KEY, Request::CreateFolder),
+        (EMPTY_MAP_KEY, Request::MapDriveFolder),
+    ] {
+        let (x, y) = centre(rect_of(&page, key));
+        assert!(page.mouse_down(&mut ws, x, y, false));
+        assert_eq!(page.take_request(), Some(expected));
+    }
+
+    let import_rect = rect_of(&page, EMPTY_IMPORT_KEY);
+    let (ix, iy) = centre(import_rect);
+    assert!(page.mouse_down(&mut ws, ix, iy, false));
+    assert_eq!(
+        page.take_request(),
+        Some(Request::Import {
+            at: (import_rect.x, import_rect.y + import_rect.h + 4.0)
+        })
+    );
+}
+
+/// **Empty subfolders and disk folders keep the standard folder view**:
+/// sort/view header controls stay visible and the workspace empty-state box
+/// does not appear inside ordinary folders.
+#[test]
+fn empty_subfolder_and_disk_folder_keep_standard_folder_view() {
+    let mut sub = page_with(Vec::new());
+    sub.set_view(choice(LibraryLayout::Grid, LibrarySort::Manual), KORU_SORTS);
+    assert!(
+        !sub.set_can_map_folder(true),
+        "only Home maps drive folders"
+    );
+    laid_out(&mut sub);
+    let frame = sub.frame.as_ref().unwrap();
+    assert!(frame.node(SORT_KEY).is_some() && frame.node(VIEW_KEY).is_some());
+    assert!(frame.rect_of("Library empty box").is_none());
+    assert!(frame.node(EMPTY_DOC_KEY).is_none());
+    assert!(frame.node(EMPTY_FOLDER_KEY).is_none());
+    assert!(frame.node(EMPTY_MAP_KEY).is_none());
+    assert!(frame.node(EMPTY_IMPORT_KEY).is_none());
+
+    let mut disk = disk_page_with(Vec::new());
+    disk.set_view(choice(LibraryLayout::Grid, LibrarySort::Name), KORU_SORTS);
+    disk.set_listed();
+    laid_out(&mut disk);
+    let frame = disk.frame.as_ref().unwrap();
+    assert!(frame.node(SORT_KEY).is_some() && frame.node(VIEW_KEY).is_some());
+    assert!(frame.rect_of("Library empty box").is_none());
+    assert!(frame.node(EMPTY_DOC_KEY).is_none());
+    assert!(frame.node(EMPTY_FOLDER_KEY).is_none());
+    assert!(frame.node(EMPTY_MAP_KEY).is_none());
+    assert!(frame.node(EMPTY_IMPORT_KEY).is_none());
+}

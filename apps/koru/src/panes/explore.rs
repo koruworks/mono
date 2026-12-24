@@ -977,10 +977,14 @@ pub struct ExploreView {
     /// Which pinned row the active tab is showing, if any — the footer's
     /// counterpart to [`selected`](Self::selected).
     footer_active: Option<FooterRow>,
-    /// The empty-state "Create document" button, as laid out by the last draw.
+    /// The empty-state primary button, as laid out by the last draw.
     /// `None` when the column is not empty, or before the first frame.
     empty_cta: Option<Rect>,
     cta_hover: bool,
+    /// Optional quiet inline links under the empty-state primary button
+    /// (e.g. *New folder* and *Import…* in an empty Library column).
+    empty_secondary: Vec<(Rect, Outcome)>,
+    empty_secondary_hover: Option<usize>,
     /// The empty-state "Subscribe to Koru Cloud" button under it, when the
     /// sentence offers Cloud. Laid out by the last draw, like `empty_cta`.
     empty_subscribe: Option<Rect>,
@@ -1934,8 +1938,7 @@ impl ExploreView {
         // being typed in. The container drops its field on the same press.
         self.rail.end_new_list();
         self.rail.clear_queue_focus();
-        self.empty_cta = None;
-        self.empty_subscribe = None;
+        self.clear_empty_targets();
         self.clear_hover();
         self.rebuild_manifest_rows();
     }
@@ -5853,6 +5856,8 @@ impl ExploreView {
                 self.set_navigator_mode(mode);
                 if mode == NavigatorMode::Socials {
                     Outcome::OpenSocials
+                } else if mode == NavigatorMode::Library {
+                    Outcome::LibraryHome
                 } else {
                     Outcome::Consumed
                 }
@@ -6623,9 +6628,24 @@ impl ExploreView {
             return Outcome::Consumed;
         }
 
-        // The empty-state button, which stands where the rows would be.
+        // The empty-state controls, which stand where the rows would be.
         if self.rows.is_empty() && self.empty_cta.is_some_and(|cta| cta.contains(x, y)) {
+            if self.mode == NavigatorMode::Library && self.current.is_some() {
+                self.close_popover();
+                let cta = self.empty_cta.expect("checked above");
+                return Outcome::LibraryNew {
+                    at: (cta.x, cta.y + cta.h),
+                };
+            }
             return self.empty_state().2;
+        }
+        if self.rows.is_empty()
+            && let Some((_, outcome)) = self
+                .empty_secondary
+                .iter()
+                .find(|(rect, _)| rect.contains(x, y))
+        {
+            return outcome.clone();
         }
         if koru_features::cloud_sync() && self.empty_subscribe.is_some_and(|cta| cta.contains(x, y))
         {
@@ -7439,6 +7459,13 @@ impl ExploreView {
         let on_cta = popover.is_none()
             && self.rows.is_empty()
             && self.empty_cta.is_some_and(|c| c.contains(x, y));
+        let on_empty_secondary = if popover.is_none() && self.rows.is_empty() {
+            self.empty_secondary
+                .iter()
+                .position(|(rect, _)| rect.contains(x, y))
+        } else {
+            None
+        };
         let on_subscribe =
             popover.is_none() && self.empty_subscribe.is_some_and(|c| c.contains(x, y));
         let scrollbar =
@@ -7534,6 +7561,7 @@ impl ExploreView {
             || bots_more_moved
             || on_footer != self.footer_hover
             || on_cta != self.cta_hover
+            || on_empty_secondary != self.empty_secondary_hover
             || on_subscribe != self.subscribe_hover
             || scrollbar != self.scrollbar_hover;
         self.hover = hover;
@@ -7542,6 +7570,7 @@ impl ExploreView {
         self.new_hover = on_new;
         self.footer_hover = on_footer;
         self.cta_hover = on_cta;
+        self.empty_secondary_hover = on_empty_secondary;
         self.subscribe_hover = on_subscribe;
         self.scrollbar_hover = scrollbar;
         // A closing one keeps whatever it had: repainting a highlight onto a
@@ -8476,6 +8505,7 @@ impl ExploreView {
             || self.bots_more_hover
             || self.footer_hover.is_some()
             || self.cta_hover
+            || self.empty_secondary_hover.is_some()
             || self.subscribe_hover
             || self.scrollbar_hover;
         self.hover = None;
@@ -8486,6 +8516,7 @@ impl ExploreView {
         self.bots_more_hover = false;
         self.footer_hover = None;
         self.cta_hover = false;
+        self.empty_secondary_hover = None;
         self.subscribe_hover = false;
         self.scrollbar_hover = false;
         if let Some(p) = self.popover.as_mut() {
@@ -8599,6 +8630,7 @@ impl ExploreView {
             || self.code_new_hover
             || self.bots_more_hover
             || self.cta_hover
+            || self.empty_secondary_hover.is_some()
             || self.subscribe_hover
             || self.footer_hover.is_some()
             || self.rail.pressable()
@@ -8649,7 +8681,7 @@ impl ExploreView {
             return ("", "", Outcome::Consumed);
         }
         if self.mode == NavigatorMode::Code {
-            return ("No projects yet", "New project", Outcome::NewAgentProject);
+            return ("No projects yet", "Open project", Outcome::NewAgentProject);
         }
         if matches!(
             self.mode,
@@ -8854,15 +8886,13 @@ impl ExploreView {
         // never will, so falling through would draw "Nothing here yet" over it.
         let inner = self.content_area(area);
         if self.mode == NavigatorMode::Tasks {
-            self.empty_cta = None;
-            self.empty_subscribe = None;
+            self.clear_empty_targets();
             self.rail.draw(scene, root, engine, band, top);
             return;
         }
         // Home's nav, for the rail's reason: its rows are never in `self.rows`.
         if self.mode == NavigatorMode::Home {
-            self.empty_cta = None;
-            self.empty_subscribe = None;
+            self.clear_empty_targets();
             self.home_nav.draw(scene, root, engine, band, top);
             return;
         }
@@ -8871,8 +8901,7 @@ impl ExploreView {
         // falling through would draw "Nothing here yet" over a column full
         // of results.
         if self.mode == NavigatorMode::Artifacts {
-            self.empty_cta = None;
-            self.empty_subscribe = None;
+            self.clear_empty_targets();
             self.artifacts.set_lang(crate::format::lang());
             self.artifacts.draw(scene, root, engine, band, top);
             return;
@@ -8880,8 +8909,7 @@ impl ExploreView {
         // The Chats view's whole content, before the empty-state branch for
         // the same reason: its rows are never in `self.rows`.
         if self.mode == NavigatorMode::Chats {
-            self.empty_cta = None;
-            self.empty_subscribe = None;
+            self.clear_empty_targets();
             self.chats.set_lang(crate::format::lang());
             self.chats.draw(scene, root, engine, band, top);
             return;
@@ -8891,15 +8919,14 @@ impl ExploreView {
         // there is a workspace it is about. With none, the empty-state branch
         // below offers Create workspace, as every other view does.
         if self.mode == NavigatorMode::Bots && self.current.is_some() {
-            self.empty_cta = None;
-            self.empty_subscribe = None;
+            self.clear_empty_targets();
             self.bots.set_lang(crate::format::lang());
             self.bots.draw(scene, root, engine, band, top);
             return;
         }
 
         if self.showing_socials() {
-            self.empty_cta = None;
+            self.clear_empty_targets();
             if let Some(surface) = &self.socials {
                 let band = Rect::new(inner.x, top, inner.w, (inner.y + inner.h - top).max(0.));
                 surface.borrow_mut().navigation_draw(scene, root, band);
@@ -8909,96 +8936,22 @@ impl ExploreView {
 
         if self.rows.is_empty() {
             if self.quick.is_some() {
-                self.empty_cta = None;
-                self.empty_subscribe = None;
+                self.clear_empty_targets();
                 return;
             }
             let lead = leading_x(0.0);
             let x = inner.x + lead;
             let max_w = (inner.w - lead * 2.0).max(1.0);
             if let Some(waiting) = &self.workspace_waiting {
-                self.empty_cta = None;
-                self.empty_subscribe = None;
                 let hint = engine.simple_layout_wrapped(waiting, theme::role::meta(), max_w);
+                self.clear_empty_targets();
                 scene::draw_layout(scene, root, &hint, x, top, Some(p.text_dim));
                 return;
             }
-            if self.mode == NavigatorMode::Code {
-                self.empty_subscribe = None;
-                self.empty_cta =
-                    self.draw_code_empty_projects_card(scene, root, engine, area, top, p);
-                return;
-            }
-            let (hint_text, cta_label, _) = self.empty_state();
-            let hint = engine.simple_layout_wrapped(hint_text, theme::role::meta(), max_w);
-            scene::draw_layout(scene, root, &hint, x, top, Some(p.text_dim));
-
-            // The way out of the empty state, under the sentence that describes
-            // it. A column that only explains why it is empty leaves you to
-            // find the answer somewhere else. **No button for Agents**: its
-            // sentence already names the way out, and a second launcher beside
-            // the session menu would be a second place to keep the profile list
-            // correct.
-            //
-            // **Measured here and remembered**, because the hint's height
-            // depends on how the sentence wraps at this column's width and the
-            // hit test has no engine. `WelcomeView` caches its font chips for
-            // the same reason.
-            if matches!(self.mode, NavigatorMode::Tasks | NavigatorMode::Code) {
-                self.empty_cta = None;
-                self.empty_subscribe = None;
-                return;
-            }
-            let label = engine.simple_layout(cta_label, theme::role::row());
-            let cta = Rect::new(
-                x,
-                top + hint.height() + CTA_GAP,
-                (label.width() + CTA_PAD_X * 2.0).min(max_w),
-                CTA_H,
-            );
-            self.empty_cta = Some(cta);
-            // **Cloud, where the sentence offers it**: a profile waiting on
-            // another device's workspaces can also keep them in Koru Cloud.
-            // Filled, because it is the one step this column cannot take for
-            // you; opens the same Pricing page the account card does.
-            self.empty_subscribe = self.empty_state_offers_cloud().then(|| {
-                let label = koru_i18n::t(crate::format::lang(), koru_i18n::Key::CloudSubscribe);
-                let rect = Rect::new(
-                    x,
-                    cta.y + cta.h + SUBSCRIBE_GAP,
-                    koru_ui::button::button_width(engine, label).min(max_w),
-                    CTA_H,
-                );
-                koru_ui::button::draw_button(
-                    scene,
-                    root,
-                    engine,
-                    rect,
-                    label,
-                    koru_ui::button::ButtonRole::Primary,
-                    self.subscribe_hover,
-                    false,
-                );
-                rect
-            });
-            let shape = scene::rrect(cta.x, cta.y, cta.w, cta.h, 6.0);
-            scene::fill(scene, root, p.panel_bg, &shape);
-            scene::stroke(scene, root, p.panel_border, theme::BORDER_W, &shape);
-            if self.cta_hover {
-                scene::fill(scene, root, p.hover_tint, &shape);
-            }
-            scene::draw_layout_first_line(
-                scene,
-                root,
-                &label,
-                cta.x + (cta.w - label.width()) * 0.5,
-                cta.y + (cta.h - scene::first_line_height(&label)) * 0.5,
-                Some(p.text),
-            );
+            self.draw_unified_empty_state(scene, root, engine, inner, top);
             return;
         }
-        self.empty_cta = None;
-        self.empty_subscribe = None;
+        self.clear_empty_targets();
 
         // The rows get their own clip. A row straddling `top` should be *cut* at
         // the header rather than dropped by the cull, or the list would appear
@@ -9107,90 +9060,108 @@ impl ExploreView {
         }
     }
 
-    /// Dashed-border empty state shown beneath the `Projects` heading in Code
-    /// mode when no projects exist yet (Frame 1 of `koru-code-experience.pen`).
-    /// Clicking anywhere inside the card opens the same New project action as `+`.
-    fn draw_code_empty_projects_card(
-        &self,
+    pub(super) fn clear_empty_targets(&mut self) {
+        self.empty_cta = None;
+        self.empty_subscribe = None;
+        self.empty_secondary.clear();
+        self.empty_secondary_hover = None;
+    }
+
+    /// Unified Option B (Borderless Centered) empty state shared across
+    /// Library (*Personal*), Projects (*Code*), Canvases, and no-workspace
+    /// states (`koru-ux.pen` → *Sidebar Empty States*).
+    fn draw_unified_empty_state(
+        &mut self,
         scene: &mut Scene,
         root: Affine,
         engine: &mut TextEngine,
-        area: Rect,
+        inner: Rect,
         top: f32,
-        p: &theme::Palette,
-    ) -> Option<Rect> {
-        let inner = self.content_area(area);
-        let pad_x = 12.0_f32;
-        let card_w = (inner.w - pad_x * 2.0).max(0.0);
-        if card_w < 80.0 {
-            return None;
-        }
-        let card_x = inner.x + pad_x;
-        let card_y = top + 8.0;
-
-        let inner_text_w = (card_w - 32.0).max(40.0);
-        let title = engine.simple_layout("No projects yet", theme::role::section_heading());
-        let subtitle = engine.simple_layout_wrapped_centered(
-            "Projects you open will appear here.",
-            theme::role::meta(),
-            inner_text_w,
-        );
-
-        let badge_s = 40.0_f32;
-        let pad_y = 22.0_f32;
-        let card_h = pad_y + badge_s + 10.0 + title.height() + 4.0 + subtitle.height() + pad_y;
-        let card_rect = Rect::new(card_x, card_y, card_w, card_h);
-
-        let _scope = koru_draw::inspect::scope(
-            "CodeEmptyProjectsCard",
-            "surface",
-            root,
-            scene::rect(card_rect.x, card_rect.y, card_rect.w, card_rect.h),
-            |_| {},
-        );
-
-        let rr = scene::rrect(card_rect.x, card_rect.y, card_rect.w, card_rect.h, 8.0);
-        if self.cta_hover {
-            scene::fill(scene, root, p.hover_tint, &rr);
-        }
-        let dashed = vello::kurbo::Stroke::new(1.0).with_dashes(0.0, [4.0, 4.0]);
-        let border = if self.cta_hover {
-            p.control_border
-        } else {
-            p.panel_border
+    ) {
+        let lang = crate::format::lang();
+        let hover = koru_ui::EmptyStateHover {
+            action_hovered: self.cta_hover,
+            action_focused: false,
+            secondary_hovered: self.empty_secondary_hover,
         };
-        scene.stroke(&dashed, root, border, None, &rr);
+        let receiving = self
+            .current_profile
+            .is_some_and(|id| self.receiving_profiles.contains(&id));
 
-        let mut cy = card_rect.y + pad_y;
+        if self.mode == NavigatorMode::Code {
+            let layout = koru_ui::SidebarEmptyState::new(
+                icons::FOLDER,
+                koru_i18n::t(lang, koru_i18n::Key::TerminalNoProjects),
+                koru_i18n::t(lang, koru_i18n::Key::SidebarEmptyProjectsBody),
+            )
+            .with_action(koru_i18n::t(lang, koru_i18n::Key::SidebarEmptyOpenProject))
+            .draw(scene, root, engine, inner.x, top, inner.w, hover);
+            self.empty_cta = layout.action;
+            self.empty_secondary.clear();
+            self.empty_subscribe = None;
+            return;
+        }
 
-        // Icon badge (40x40 rounded square, fill = p.ground)
-        let badge = Rect::new(
-            card_rect.x + (card_rect.w - badge_s) * 0.5,
-            cy,
-            badge_s,
-            badge_s,
-        );
-        scene::fill(
-            scene,
-            root,
-            p.ground,
-            &scene::rrect(badge.x, badge.y, badge.w, badge.h, 10.0),
-        );
-        let ico = engine.icon_layout(icons::FOLDER, 22.0);
-        let ix = badge.x + (badge.w - ico.width()) * 0.5;
-        let iy = scene::centre_y_in(&ico, badge);
-        scene::draw_layout(scene, root, &ico, ix, iy, Some(p.text_dim));
-        cy += badge_s + 10.0;
+        if self.current.is_none() {
+            let (hint_text, cta_label, _) = self.empty_state();
+            let layout = koru_ui::SidebarEmptyState::new(icons::STACK, "", hint_text)
+                .with_action(cta_label)
+                .draw(scene, root, engine, inner.x, top, inner.w, hover);
+            self.empty_cta = layout.action;
+            self.empty_secondary.clear();
+            let max_w = (inner.w - koru_ui::empty_state::PAD_X * 2.0).max(40.0);
+            self.empty_subscribe = self.empty_state_offers_cloud().then(|| {
+                let label = koru_i18n::t(lang, koru_i18n::Key::CloudSubscribe);
+                let btn_w = koru_ui::button::button_width(engine, label).min(max_w);
+                let cta_bottom = layout
+                    .action
+                    .map_or(layout.bounds.y + layout.bounds.h, |cta| cta.y + cta.h);
+                let rect = Rect::new(
+                    inner.x + (inner.w - btn_w) * 0.5,
+                    cta_bottom + SUBSCRIBE_GAP,
+                    btn_w,
+                    CTA_H,
+                );
+                koru_ui::button::draw_button(
+                    scene,
+                    root,
+                    engine,
+                    rect,
+                    label,
+                    koru_ui::button::ButtonRole::Primary,
+                    self.subscribe_hover,
+                    false,
+                );
+                rect
+            });
+            return;
+        }
 
-        // Title ("No projects yet")
-        let tx = card_rect.x + (card_rect.w - title.width()) * 0.5;
-        scene::draw_layout(scene, root, &title, tx, cy, Some(p.text));
-        cy += title.height() + 4.0;
+        if self.mode == NavigatorMode::Library {
+            let title = koru_i18n::t(lang, koru_i18n::Key::SidebarEmptyLibraryTitle);
+            let body = if receiving {
+                self.empty_state().0
+            } else {
+                koru_i18n::t(lang, koru_i18n::Key::SidebarEmptyLibraryBody)
+            };
+            let layout = koru_ui::SidebarEmptyState::new(icons::DOCUMENT, title, body)
+                .with_action(koru_i18n::t(lang, koru_i18n::Key::LibraryAdd))
+                .draw(scene, root, engine, inner.x, top, inner.w, hover);
+            self.empty_cta = layout.action;
+            self.empty_secondary.clear();
+            self.empty_subscribe = None;
+            return;
+        }
 
-        // Subtitle ("Projects you open or clone will appear here.")
-        let sx = card_rect.x + (card_rect.w - inner_text_w) * 0.5;
-        scene::draw_layout(scene, root, &subtitle, sx, cy, Some(p.text_dim));
-        Some(card_rect)
+        let (hint_text, cta_label, _) = self.empty_state();
+        let mut state = koru_ui::SidebarEmptyState::new(icons::DOCUMENT, "", hint_text);
+        if !cta_label.is_empty() {
+            state = state.with_action(cta_label);
+        }
+        let layout = state.draw(scene, root, engine, inner.x, top, inner.w, hover);
+        self.empty_cta = layout.action;
+        self.empty_secondary.clear();
+        self.empty_subscribe = None;
     }
 
     /// The pinned Trash row at the foot of the column.
@@ -10337,12 +10308,8 @@ fn draw_lifted_row(scene: &mut Scene, root: Affine, r: Rect, p: &theme::Palette)
 /// Air below the last pinned row, so it floats off the floor rather than
 /// sitting on it.
 const FOOTER_PAD: f32 = 6.0;
-/// The empty-state call to action: between the sentence and the button, the
-/// button's height, and the air either side of its label.
-const CTA_GAP: f32 = 14.0;
+/// The empty-state Cloud button height, and the gap above it.
 const CTA_H: f32 = 30.0;
-const CTA_PAD_X: f32 = 14.0;
-/// Between the empty state's two buttons, when it has two.
 const SUBSCRIBE_GAP: f32 = 8.0;
 // There is no emoji-size constant here any more: `koru_draw::tile` derives the
 // glyph from the tile's size, so a caller changes one number. The trap it exists

@@ -381,24 +381,6 @@ impl MainView {
         changed
     }
 
-    /// Whether the focused group already has a Koru Projects tab open
-    /// (`CodeHome`, a Code project/worktree `AiChat`, or a project-linked `Session`).
-    pub(super) fn has_open_code_tab(&self) -> bool {
-        self.tabs().iter().any(|tab| match &tab.view {
-            TabView::CodeHome(_) => true,
-            TabView::AiChat(chat) => chat.shown_chat_id().is_some_and(|cid| {
-                let s = cid.to_string();
-                self.code
-                    .header_for_chat(&s, |pid| {
-                        self.explore.agent_project_name(pid).map(str::to_owned)
-                    })
-                    .is_some()
-            }),
-            TabView::Session(sess) => self.session_project_and_folder(sess).is_some(),
-            _ => false,
-        })
-    }
-
     /// Open or focus the singleton **Open project** (`CodeHomeView`) tab.
     pub(super) fn open_code_home_tab(&mut self, reset: bool) -> bool {
         if !koru_features::code() {

@@ -6432,6 +6432,34 @@ pub enum Key {
     LibraryContents,
     /// A folder page with nothing in it, which says how to fill it.
     LibraryFolderEmpty,
+    /// Heading on an empty workspace Home page.
+    LibraryWorkspaceEmptyHeading,
+    /// Subtitle under the empty workspace heading inviting file drop or starter actions.
+    LibraryEmptyDropHint,
+    /// Empty-state button: create a new document here.
+    LibraryEmptyCreateDocument,
+    /// Empty-state button: create a new folder here.
+    LibraryEmptyCreateFolder,
+    /// Empty-state button: attach/map a folder from disk to this workspace.
+    LibraryEmptyMapFolder,
+    /// Short conjunction before the secondary import trigger.
+    LibraryEmptyOr,
+    /// Empty-state button: open the Import format menu.
+    LibraryEmptyImportFrom,
+    /// Sidebar empty-state title for an empty Library column.
+    SidebarEmptyLibraryTitle,
+    /// Sidebar empty-state body copy for an empty Library column.
+    SidebarEmptyLibraryBody,
+    /// Sidebar empty-state body copy for an empty Projects column.
+    SidebarEmptyProjectsBody,
+    /// Sidebar empty-state primary button for opening a local project.
+    SidebarEmptyOpenProject,
+    /// Sidebar empty-state title for an empty Chats column.
+    ChatsEmptyTitle,
+    /// Sidebar empty-state body copy for an empty Chats column.
+    ChatsEmptyBody,
+    /// Sidebar empty-state body copy for an empty Bots column.
+    BotsEmptyBody,
     /// The folder page's sort field: the word *Sort* and the order in force.
     LibrarySortBy,
     /// Sort a folder page by when each item was last opened on this device.
@@ -6810,7 +6838,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 5066] = [
+    pub const ALL: [Key; 5080] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -11572,6 +11600,20 @@ impl Key {
         Key::LibraryFolderNameHint,
         Key::LibraryContents,
         Key::LibraryFolderEmpty,
+        Key::LibraryWorkspaceEmptyHeading,
+        Key::LibraryEmptyDropHint,
+        Key::LibraryEmptyCreateDocument,
+        Key::LibraryEmptyCreateFolder,
+        Key::LibraryEmptyMapFolder,
+        Key::LibraryEmptyOr,
+        Key::LibraryEmptyImportFrom,
+        Key::SidebarEmptyLibraryTitle,
+        Key::SidebarEmptyLibraryBody,
+        Key::SidebarEmptyProjectsBody,
+        Key::SidebarEmptyOpenProject,
+        Key::ChatsEmptyTitle,
+        Key::ChatsEmptyBody,
+        Key::BotsEmptyBody,
         Key::LibrarySortBy,
         Key::LibrarySortOpened,
         Key::LibrarySortModified,
@@ -21566,14 +21608,14 @@ pub const ROWS: &[Row] = &[
     },
     Row {
         key: Key::ChatsEmpty,
-        en: "No chats yet. Start one with New chat.",
-        es: "Aún no hay chats. Empieza uno con Nuevo chat.",
-        pt_br: "Nenhuma conversa ainda. Comece uma com Nova conversa.",
-        de: "Noch keine Chats. Starte einen mit „Neuer Chat“.",
-        fr: "Aucune discussion pour l’instant. Commencez-en une avec Nouvelle discussion.",
-        ar: "لا توجد محادثات بعد. ابدأ واحدة من «محادثة جديدة».",
-        zh_hans: "还没有对话。用“新对话”开始一个。",
-        ja: "まだチャットはありません。「新しいチャット」から始めましょう。",
+        en: "No chats yet. Ask a question, draft an idea, or chat with your workspace.",
+        es: "Aún no hay chats. Haz una pregunta, esboza una idea o chatea con tu espacio de trabajo.",
+        pt_br: "Nenhuma conversa ainda. Faça uma pergunta, rascunhe uma ideia ou converse com seu espaço de trabalho.",
+        de: "Noch keine Chats. Stelle eine Frage, skizziere eine Idee oder chatte mit deinem Arbeitsbereich.",
+        fr: "Aucune discussion pour l’instant. Posez une question, esquissez une idée ou discutez avec votre espace de travail.",
+        ar: "لا توجد محادثات بعد. اطرح سؤالًا أو اكتب فكرة أو تحدث مع مساحة عملك.",
+        zh_hans: "还没有对话。提出问题、草拟想法，或与你的工作区对话。",
+        ja: "まだチャットはありません。質問したり、アイデアをまとめたり、ワークスペースとチャットできます。",
     },
     Row {
         key: Key::ChatsPrivate,
@@ -30481,6 +30523,20 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::LibraryFolderNameHint, en: "Enter to create · Esc to cancel", es: "Intro para crear · Esc para cancelar", pt_br: "Enter para criar · Esc para cancelar", de: "Eingabe zum Erstellen · Esc zum Abbrechen", fr: "Entrée pour créer · Échap pour annuler", ar: "Enter للإنشاء · Esc للإلغاء", zh_hans: "按 Enter 创建 · 按 Esc 取消", ja: "Enter で作成 · Esc でキャンセル" },
     Row { key: Key::LibraryContents, en: "Contents", es: "Contenido", pt_br: "Conteúdo", de: "Inhalt", fr: "Contenu", ar: "المحتويات", zh_hans: "内容", ja: "内容" },
     Row { key: Key::LibraryFolderEmpty, en: "This folder is empty. Drag pages, canvases or files onto it in the sidebar.", es: "Esta carpeta está vacía. Arrastra páginas, lienzos o archivos sobre ella en la barra lateral.", pt_br: "Esta pasta está vazia. Arraste páginas, telas ou arquivos para ela na barra lateral.", de: "Dieser Ordner ist leer. Ziehe Seiten, Leinwände oder Dateien in der Seitenleiste darauf.", fr: "Ce dossier est vide. Faites glisser des pages, canevas ou fichiers dessus dans la barre latérale.", ar: "هذا المجلد فارغ. اسحب إليه صفحات أو لوحات أو ملفات في الشريط الجانبي.", zh_hans: "此文件夹为空。在侧边栏中将页面、画布或文件拖到它上面。", ja: "このフォルダーは空です。サイドバーでページ、キャンバス、ファイルをドラッグしてください。" },
+    Row { key: Key::LibraryWorkspaceEmptyHeading, en: "This workspace is empty", es: "Este espacio de trabajo está vacío", pt_br: "Este espaço de trabalho está vazio", de: "Dieser Arbeitsbereich ist leer", fr: "Cet espace de travail est vide", ar: "مساحة العمل هذه فارغة", zh_hans: "此工作区为空", ja: "このワークスペースは空です" },
+    Row { key: Key::LibraryEmptyDropHint, en: "Drop a file anywhere here to add it, or start with one of the options below.", es: "Suelta un archivo aquí para añadirlo o empieza con una de las opciones siguientes.", pt_br: "Solte um arquivo aqui para adicioná-lo ou comece com uma das opções abaixo.", de: "Lege eine Datei hier ab, um sie hinzuzufügen, oder starte mit einer der Optionen unten.", fr: "Déposez un fichier ici pour l’ajouter ou commencez avec l’une des options ci-dessous.", ar: "أفلت ملفًا هنا لإضافته، أو ابدأ بأحد الخيارات أدناه.", zh_hans: "将文件拖放到此处即可添加，或从下方选项开始。", ja: "ここにファイルをドロップして追加するか、下のオプションから始めてください。" },
+    Row { key: Key::LibraryEmptyCreateDocument, en: "Create a document", es: "Crear un documento", pt_br: "Criar um documento", de: "Dokument erstellen", fr: "Créer un document", ar: "إنشاء مستند", zh_hans: "创建文档", ja: "ドキュメントを作成" },
+    Row { key: Key::LibraryEmptyCreateFolder, en: "Create a folder", es: "Crear una carpeta", pt_br: "Criar uma pasta", de: "Ordner erstellen", fr: "Créer un dossier", ar: "إنشاء مجلد", zh_hans: "创建文件夹", ja: "フォルダーを作成" },
+    Row { key: Key::LibraryEmptyMapFolder, en: "Map a drive folder", es: "Vincular una carpeta local", pt_br: "Mapear uma pasta local", de: "Lokalen Ordner verknüpfen", fr: "Associer un dossier local", ar: "ربط مجلد محلي", zh_hans: "映射本地文件夹", ja: "ローカルフォルダーをマップ" },
+    Row { key: Key::LibraryEmptyOr, en: "Or", es: "O", pt_br: "Ou", de: "Oder", fr: "Ou", ar: "أو", zh_hans: "或", ja: "または" },
+    Row { key: Key::LibraryEmptyImportFrom, en: "Import from…", es: "Importar desde…", pt_br: "Importar de…", de: "Importieren aus…", fr: "Importer depuis…", ar: "استيراد من…", zh_hans: "导入自…", ja: "インポート…" },
+    Row { key: Key::SidebarEmptyLibraryTitle, en: "Nothing here yet", es: "Aún no hay nada aquí", pt_br: "Nada aqui ainda", de: "Noch nichts hier", fr: "Rien ici pour l’instant", ar: "لا يوجد شيء هنا بعد", zh_hans: "这里还没有内容", ja: "まだ何もありません" },
+    Row { key: Key::SidebarEmptyLibraryBody, en: "Create a document, add a folder, or drop files here.", es: "Crea un documento, añade una carpeta o suelta archivos aquí.", pt_br: "Crie um documento, adicione uma pasta ou solte arquivos aqui.", de: "Erstelle ein Dokument, füge einen Ordner hinzu oder lege Dateien hier ab.", fr: "Créez un document, ajoutez un dossier ou déposez des fichiers ici.", ar: "أنشئ مستندًا أو أضف مجلدًا أو أفلت الملفات هنا.", zh_hans: "创建文档、添加文件夹，或将文件拖放到此处。", ja: "ドキュメントの作成、フォルダーの追加、またはファイルのドロップができます。" },
+    Row { key: Key::SidebarEmptyProjectsBody, en: "Open a local repository to work with coding agents.", es: "Abre un repositorio local para trabajar con agentes de código.", pt_br: "Abra um repositório local para trabalhar com agentes de código.", de: "Öffne ein lokales Repository, um mit Coding-Agenten zu arbeiten.", fr: "Ouvrez un dépôt local pour travailler avec des agents de code.", ar: "افتح مستودعًا محليًا للعمل مع وكلاء البرمجة.", zh_hans: "打开本地仓库以使用编程代理。", ja: "ローカルリポジトリを開いてコーディングエージェントと作業できます。" },
+    Row { key: Key::SidebarEmptyOpenProject, en: "Open project", es: "Abrir proyecto", pt_br: "Abrir projeto", de: "Projekt öffnen", fr: "Ouvrir un projet", ar: "فتح مشروع", zh_hans: "打开项目", ja: "プロジェクトを開く" },
+    Row { key: Key::ChatsEmptyTitle, en: "No chats yet", es: "Aún no hay chats", pt_br: "Nenhuma conversa ainda", de: "Noch keine Chats", fr: "Aucune discussion pour l’instant", ar: "لا توجد محادثات بعد", zh_hans: "还没有对话", ja: "まだチャットはありません" },
+    Row { key: Key::ChatsEmptyBody, en: "Ask a question, draft an idea, or chat with your workspace.", es: "Haz una pregunta, esboza una idea o chatea con tu espacio de trabajo.", pt_br: "Faça uma pergunta, rascunhe uma ideia ou converse com seu espaço de trabalho.", de: "Stelle eine Frage, skizziere eine Idee oder chatte mit deinem Arbeitsbereich.", fr: "Posez une question, esquissez une idée ou discutez avec votre espace de travail.", ar: "اطرح سؤالًا أو اكتب فكرة أو تحدث مع مساحة عملك.", zh_hans: "提出问题、草拟想法，或与你的工作区对话。", ja: "質問したり、アイデアをまとめたり、ワークスペースとチャットできます。" },
+    Row { key: Key::BotsEmptyBody, en: "Give a bot a role, instructions, and workspace access.", es: "Asigna a un bot un rol, instrucciones y acceso al espacio de trabajo.", pt_br: "Dê a um bot uma função, instruções e acesso ao espaço de trabalho.", de: "Gib einem Bot eine Rolle, Anweisungen und Zugriff auf den Arbeitsbereich.", fr: "Donnez à un bot un rôle, des instructions et un accès à l’espace de travail.", ar: "امنح البوت دورًا وتعليمات وصلاحية الوصول إلى مساحة العمل.", zh_hans: "为机器人设置角色、指令和工作区访问权限。", ja: "ボットに役割、指示、ワークスペースへのアクセス権を設定します。" },
     Row { key: Key::LibrarySortBy, en: "Sort: {}", es: "Orden: {}", pt_br: "Ordem: {}", de: "Sortierung: {}", fr: "Tri : {}", ar: "الترتيب: {}", zh_hans: "排序：{}", ja: "並べ替え：{}" },
     Row { key: Key::LibrarySortOpened, en: "Last opened", es: "Última apertura", pt_br: "Última abertura", de: "Zuletzt geöffnet", fr: "Dernière ouverture", ar: "آخر فتح", zh_hans: "上次打开", ja: "最後に開いた日時" },
     Row { key: Key::LibrarySortModified, en: "Last modified", es: "Última modificación", pt_br: "Última modificação", de: "Zuletzt geändert", fr: "Dernière modification", ar: "آخر تعديل", zh_hans: "上次修改", ja: "最終更新" },

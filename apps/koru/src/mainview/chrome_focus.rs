@@ -496,15 +496,36 @@ impl MainView {
                 ExploreChromeFocus::Workspace(Some(id)) if Some(id) != self.current_workspace() => {
                     self.open_workspace(id);
                 }
-                // The open workspace is already answered; the menu is the
-                // `…` under the squares.
-                ExploreChromeFocus::Workspace(Some(_)) => {}
+                // Pressing the open workspace opens or focuses its Home tab.
+                ExploreChromeFocus::Workspace(Some(_)) => {
+                    self.open_library_home();
+                }
                 ExploreChromeFocus::Workspace(None) | ExploreChromeFocus::WorkspaceMenu => {
                     self.open_workspaces_popover();
                 }
                 ExploreChromeFocus::App(i) => {
                     if let Some(mode) = self.explore.rail_mode_at(i) {
                         self.show_navigator(mode);
+                        match mode {
+                            crate::panes::explore::NavigatorMode::Library => {
+                                self.open_library_home();
+                            }
+                            crate::panes::explore::NavigatorMode::Tasks => {
+                                self.open_tasks_tab(
+                                    crate::panes::explore::rail::RailTarget::Bucket(
+                                        crate::panes::explore::rail::Bucket::Today,
+                                    ),
+                                    false,
+                                );
+                            }
+                            crate::panes::explore::NavigatorMode::Code => {
+                                self.open_code_home_tab(false);
+                            }
+                            crate::panes::explore::NavigatorMode::Chats => {
+                                self.open_default_chat_tab();
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 ExploreChromeFocus::RailHelp => {

@@ -103,6 +103,14 @@ const LIST_GLYPH: char = icons::LIST;
 const GRID_GLYPH: char = icons::CANVAS;
 const SORT_KEY: el::Key = el::Key::surface("library-page", "sort");
 const VIEW_KEY: el::Key = el::Key::surface("library-page", "view");
+const EMPTY_DOC_KEY: el::Key = el::Key::surface("library-page", "empty-create-document");
+const EMPTY_FOLDER_KEY: el::Key = el::Key::surface("library-page", "empty-create-folder");
+const EMPTY_MAP_KEY: el::Key = el::Key::surface("library-page", "empty-map-folder");
+const EMPTY_IMPORT_KEY: el::Key = el::Key::surface("library-page", "empty-import");
+/// Widest the centered empty-state drop-zone box grows on large viewports.
+const EMPTY_BOX_MAX_W: f32 = 660.0;
+/// Below this width, empty-state buttons stack instead of sitting in one row.
+const EMPTY_STACK_W: f32 = 560.0;
 
 /// One thing a folder holds, as the container read it from the manifest.
 #[derive(Clone, Debug, PartialEq)]
@@ -216,6 +224,15 @@ pub enum Request {
     /// folder and hands it back to every page showing it
     /// ([`LibraryPage::set_view`]); the page does not change itself.
     View(LibraryChoice),
+    /// Empty-state button: create a document (or disk file) here.
+    CreateDocument,
+    /// Empty-state button: create a folder here.
+    CreateFolder,
+    /// Empty-state button: map/attach a local folder from disk to this workspace.
+    MapDriveFolder,
+    /// Empty-state button: open the Import format menu anchored at `at` in
+    /// this view's coordinates.
+    Import { at: (f32, f32) },
 }
 
 /// A card: the shared [`PreviewTile`] at card size, its preview area showing
@@ -380,6 +397,9 @@ pub struct LibraryPage {
     /// External pictures' thumbnails the container has handed this page,
     /// each with the revision of the file it was made from.
     thumbnails: HashMap<DocumentId, (String, Arc<vello::peniko::ImageBrush>)>,
+    /// Whether this page may offer *Map a drive folder* in its empty state
+    /// (Home only, when external folders are available in this build).
+    can_map_folder: bool,
 }
 
 impl LibraryPage {
@@ -446,7 +466,19 @@ impl LibraryPage {
             in_view: Vec::new(),
             disk_in_view: Vec::new(),
             thumbnails: HashMap::new(),
+            can_map_folder: false,
         }
+    }
+
+    /// Tell the page whether its empty state may offer *Map a drive folder*.
+    pub fn set_can_map_folder(&mut self, can: bool) -> bool {
+        let can = can && self.is_home();
+        if self.can_map_folder == can {
+            return false;
+        }
+        self.can_map_folder = can;
+        self.cache.clear();
+        true
     }
 
     /// **The external files the last layout built that draw a preview** —
@@ -702,6 +734,11 @@ impl LibraryPage {
         Some((frame.node(VIEW_KEY)?.rect, frame.node(SORT_KEY)?.rect))
     }
 
+    #[cfg(test)]
+    pub(crate) fn frame_node_rect_for_test(&self, key: el::Key) -> Option<Rect> {
+        Some(self.frame.as_ref()?.node(key)?.rect)
+    }
+
     pub fn take_request(&mut self) -> Option<Request> {
         self.pending.take()
     }
@@ -824,7 +861,7 @@ impl LibraryPage {
             .gap(Space::S2)
             .items_end()
             .child(heading);
-        if self.sorts.is_empty() {
+        if self.sorts.is_empty() || (self.is_home() && self.order.is_empty()) {
             return header;
         }
         // As wide as its widest value, so choosing an order does not move
@@ -867,10 +904,169 @@ impl LibraryPage {
         )
     }
 
-    /// What an empty folder says, once it is known to be empty.
-    fn empty_hint(&self, lang: Lang) -> Option<el::El> {
-        (self.order.is_empty() && !self.waiting)
-            .then(|| el::text(t(lang, Label::LibraryFolderEmpty)).role(theme::roles::HINT))
+    /// What an empty page shows once it is known to be empty:
+    /// - **Home** (empty workspace): one quiet drop-zone placeholder with
+    ///   direct starter actions.
+    /// - **A folder** (empty subfolder or disk folder): the quiet single-line
+    ///   hint Koru already uses, keeping the header's sort and view controls.
+    fn empty_hint(&mut self, lang: Lang) -> Option<el::El> {
+        if !self.order.is_empty() || self.waiting {
+            return None;
+        }
+        if !self.is_home() {
+            return Some(el::text(t(lang, Label::LibraryFolderEmpty)).role(theme::roles::HINT));
+        }
+        let doc_label = t(lang, Label::LibraryEmptyCreateDocument).to_owned();
+        let folder_label = t(lang, Label::LibraryEmptyCreateFolder).to_owned();
+        let map_label = t(lang, Label::LibraryEmptyMapFolder).to_owned();
+        let import_label = t(lang, Label::LibraryEmptyImportFrom).to_owned();
+
+        let doc_btn = parts::EmptyActionButton::new(
+            &mut self.engine,
+            doc_label.clone(),
+            icons::DOCUMENT,
+            None,
+            false,
+        );
+        let folder_btn = parts::EmptyActionButton::new(
+            &mut self.engine,
+            folder_label.clone(),
+            icons::FOLDER,
+            None,
+            false,
+        );
+        let map_tint = FolderTint::of(Some(crate::panes::directory_tree::EXTERNAL_FOLDER_ACCENT));
+        let map_btn = self.can_map_folder.then(|| {
+            parts::EmptyActionButton::new(
+                &mut self.engine,
+                map_label.clone(),
+                icons::FOLDER,
+                Some(map_tint),
+                false,
+            )
+        });
+        let import_btn = parts::EmptyActionButton::new(
+            &mut self.engine,
+            import_label.clone(),
+            icons::IMPORT,
+            None,
+            true,
+        );
+
+        let narrow = self.width() < EMPTY_STACK_W;
+        let mut actions = if narrow {
+            el::col("Library empty actions")
+                .gap(Space::S2)
+                .items_center()
+        } else {
+            el::row("Library empty actions")
+                .gap(Space::S2_5)
+                .items_center()
+        };
+        actions = actions
+            .child(
+                el::leaf("Empty create document", doc_btn)
+                    .semantic()
+                    .id(EMPTY_DOC_KEY)
+                    .semantics(el::Role::Button)
+                    .name_text(doc_label)
+                    .hit()
+                    .focusable()
+                    .action(el::Action::Click),
+            )
+            .child(
+                el::leaf("Empty create folder", folder_btn)
+                    .semantic()
+                    .id(EMPTY_FOLDER_KEY)
+                    .semantics(el::Role::Button)
+                    .name_text(folder_label)
+                    .hit()
+                    .focusable()
+                    .action(el::Action::Click),
+            );
+        if let Some(btn) = map_btn {
+            actions = actions.child(
+                el::leaf("Empty map drive folder", btn)
+                    .semantic()
+                    .id(EMPTY_MAP_KEY)
+                    .semantics(el::Role::Button)
+                    .name_text(map_label)
+                    .hit()
+                    .focusable()
+                    .action(el::Action::Click),
+            );
+        }
+
+        let mut import_row = el::row("Library empty import")
+            .gap(Space::S2)
+            .items_center()
+            .child(
+                el::text(t(lang, Label::LibraryEmptyOr))
+                    .role(theme::roles::HINT)
+                    .ink(theme::Ink::Hint),
+            )
+            .child(
+                el::leaf("Empty import", import_btn)
+                    .semantic()
+                    .id(EMPTY_IMPORT_KEY)
+                    .semantics(el::Role::Button)
+                    .name_text(import_label)
+                    .hit()
+                    .focusable()
+                    .action(el::Action::Click),
+            );
+        if !narrow {
+            let sources = import_sources_hint();
+            if !sources.is_empty() {
+                import_row = import_row.child(
+                    el::text(sources)
+                        .role(theme::roles::HINT)
+                        .ink(theme::Ink::Hint),
+                );
+            }
+        }
+
+        let box_w = self.width().min(EMPTY_BOX_MAX_W).max(240.0);
+        let empty_box = el::col("Library empty box")
+            .w(el::Length::Runtime(box_w, "empty drop-zone box width"))
+            .bg(theme::Surface::Ground)
+            .radius(theme::Radius::L)
+            .pad_x(Space::S8)
+            .pad_y(Space::S8)
+            .gap(Space::S5)
+            .items_center()
+            .child(el::leaf("Empty folder badge", parts::EmptyBadge).decorative())
+            .child(
+                el::col("Library empty copy")
+                    .gap(Space::S1_5)
+                    .items_center()
+                    .child(
+                        el::text(t(lang, Label::LibraryWorkspaceEmptyHeading))
+                            .role(theme::roles::POPOVER_HEADING)
+                            .weight(theme::FontWeight::SemiBold)
+                            .ink(theme::Ink::Primary),
+                    )
+                    .child(
+                        el::text(t(lang, Label::LibraryEmptyDropHint))
+                            .role(theme::roles::ROW)
+                            .ink(theme::Ink::Secondary)
+                            .wrap(),
+                    ),
+            )
+            .child(actions)
+            .child(import_row);
+
+        // Centre horizontally and give breathing room below the title.
+        let top_pad = ((self.viewport.1 - 360.0) * 0.25).clamp(24.0, 120.0);
+        Some(
+            el::col("Library empty state")
+                .items_center()
+                .child(el::boxed("Library empty lead").h(el::Length::Runtime(
+                    top_pad,
+                    "empty state vertical centring",
+                )))
+                .child(empty_box),
+        )
     }
 
     /// **The grid**: the folders as a shelf of one-line tiles, then a card
@@ -1138,6 +1334,28 @@ impl LibraryPage {
     }
 
     fn press(&mut self, key: el::Key) -> bool {
+        if key == EMPTY_DOC_KEY {
+            self.pending = Some(Request::CreateDocument);
+            return true;
+        }
+        if key == EMPTY_FOLDER_KEY {
+            self.pending = Some(Request::CreateFolder);
+            return true;
+        }
+        if key == EMPTY_MAP_KEY {
+            self.pending = Some(Request::MapDriveFolder);
+            return true;
+        }
+        if key == EMPTY_IMPORT_KEY {
+            let at = self
+                .frame
+                .as_ref()
+                .and_then(|frame| frame.node(EMPTY_IMPORT_KEY))
+                .map(|node| (node.rect.x, node.rect.y + node.rect.h + 4.0))
+                .unwrap_or((0.0, 0.0));
+            self.pending = Some(Request::Import { at });
+            return true;
+        }
         if let Some(item) = self.position_of(key).and_then(|at| self.shown(at)) {
             self.pending = Some(Request::Open(item.clone()));
             return true;
@@ -1229,6 +1447,16 @@ fn shown_name(lang: Lang, title: &str) -> String {
     } else {
         title.to_owned()
     }
+}
+
+/// Comma-separated list of the content formats Koru can import, shown beside
+/// the empty-state *Import from…* button.
+fn import_sources_hint() -> String {
+    koru_workspace_host::formats::import_menu_formats()
+        .into_iter()
+        .filter_map(|descriptor| descriptor.menu_name)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The name of a sort, as the header's list and the list's headings say it.
@@ -1489,6 +1717,9 @@ impl View for LibraryPage {
             }),
         );
         frame.paint(&tree, scene, root, &mut self.engine);
+        if let Some(empty_box) = frame.rect_of("Library empty box") {
+            parts::paint_empty_box_border(scene, root, empty_box);
+        }
         if let Some(grid) = frame.rect_of("Library cards") {
             self.grid_top = grid.y + self.scroll;
         }

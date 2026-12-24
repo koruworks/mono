@@ -11552,7 +11552,13 @@ fn revealing_a_document_tab_from_the_tasks_rail_shows_the_documents_view() {
     use crate::panes::explore::NavigatorMode;
     let (mut v, w) = on_tasks();
     assert!(v.explore.showing_tasks(), "the column is on the rail");
-    // The document tab in front is a listed document, as every real one is.
+    // Switch back to the document tab while the sidebar stays on the Tasks rail.
+    let doc_tab = v
+        .tabs()
+        .iter()
+        .position(|t| matches!(t.view, TabView::Leaf(_)))
+        .expect("document tab");
+    v.select(doc_tab);
     v.tabs_mut().active_mut().document = Some(koru_core::DocumentId::new());
     assert!(matches!(v.tabs().active_tab().view, TabView::Leaf(_)));
 
@@ -12014,7 +12020,12 @@ fn the_tasks_mode_survives_a_capture_and_a_restore() {
 #[test]
 fn pressing_a_bucket_records_the_selection_for_the_tasks_tab() {
     let (mut v, mut w) = on_tasks();
-    assert_eq!(v.tasks_selection(), None);
+    assert_eq!(
+        v.tasks_selection(),
+        Some(crate::panes::explore::rail::RailTarget::Bucket(
+            crate::panes::explore::rail::Bucket::Today
+        ))
+    );
     let r = rail_row(
         &v,
         crate::panes::explore::rail::RailRow::Bucket(crate::panes::explore::rail::Bucket::Upcoming),
@@ -12264,7 +12275,7 @@ fn a_second_bucket_re_points_the_one_tasks_tab() {
         let (x, y) = rail_row(&v, RailRow::Bucket(bucket)).centre();
         v.mouse_down(&mut w.ws, x, y, false);
     }
-    assert_eq!(v.tabs().len(), before + 1, "one tab, not two");
+    assert_eq!(v.tabs().len(), before, "one tab, not two");
     let TabView::Tasks(tab) = &v.tabs().active_tab().view else {
         panic!("still a Tasks tab");
     };
@@ -13577,7 +13588,9 @@ fn an_alt_click_on_a_rail_row_opens_its_page_where_it_is_chosen() {
     use koru_ui::place_chooser::Place;
     let upcoming = RailTarget::Bucket(Bucket::Upcoming);
     for place in Place::ALL {
-        let (mut v, mut w) = on_tasks();
+        let (mut v, mut w) = on_document();
+        v.toggle_sidebar();
+        v.explore.show_tasks();
         let notes = v.document_root().expect("a document in front");
         let tabs = v.tabs().len();
         let at = rail_row(&v, RailRow::Bucket(Bucket::Upcoming)).centre();
@@ -16478,6 +16491,8 @@ fn add_existing_opens_the_link_picker_on_the_page_in_front() {
 
     let list = koru_core::ids::ListId::new();
     let page = PageKey::List(list);
+    // Switch back to the document tab so no Tasks page is in front.
+    v.select(0);
     assert!(
         !v.run_menu_action_for_test(MenuSubject::Page(page), MenuAction::PageAddExisting),
         "no Tasks page in front, nothing to open the picker on"

@@ -483,6 +483,10 @@ const KORU_UI_MODULES: &[(&str, Module)] = &[
         "emoji_row",
         Module::Excluded("welcome branch widget; UI Lab record pending"),
     ),
+    (
+        "empty_state",
+        Module::Excluded("unified borderless centered sidebar empty state; UI Lab record pending"),
+    ),
     ("exit_list", Module::Records(&["C-EXIT-LIST"])),
     ("file_icon", Module::Records(&["C-FILE-ICON"])),
     ("font_preview", Module::Records(&["C-FONT-PREVIEW"])),
@@ -698,7 +702,7 @@ fn every_koru_ui_module_is_classified() {
         .iter()
         .filter(|(_, public)| *public)
         .count();
-    assert_eq!(public, 63, "the inventory's baseline is 63 public modules");
+    assert_eq!(public, 64, "the inventory's baseline is 64 public modules");
     // Each record of the shared widgets sits in the module that names it,
     // and every koru-ui record is reached from a module.
     for (name, module) in KORU_UI_MODULES {

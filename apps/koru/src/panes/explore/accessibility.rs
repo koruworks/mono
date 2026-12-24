@@ -582,7 +582,11 @@ impl ExploreView {
         }
         match self.mode {
             NavigatorMode::Home => (t(lang, Key::HomeTitle), None),
-            NavigatorMode::Tasks | NavigatorMode::Code => (t(lang, Key::A11yEmptySessions), None),
+            NavigatorMode::Tasks => (t(lang, Key::A11yEmptySessions), None),
+            NavigatorMode::Code => (
+                t(lang, Key::TerminalNoProjects),
+                Some(Key::SidebarEmptyOpenProject),
+            ),
             NavigatorMode::Artifacts => (t(lang, Key::ArtifactsEmpty), None),
             NavigatorMode::Chats => (t(lang, Key::ChatsEmpty), None),
             NavigatorMode::Socials => (
@@ -594,7 +598,7 @@ impl ExploreView {
             }
             NavigatorMode::Bots => (t(lang, Key::BotsNoneYet), None),
             NavigatorMode::Canvases => (t(lang, Key::CanvasesEmpty), Some(Key::CanvasNew)),
-            NavigatorMode::Library => (t(lang, Key::LibraryEmpty), Some(Key::A11yCreateDocument)),
+            NavigatorMode::Library => (t(lang, Key::LibraryEmpty), Some(Key::LibraryAdd)),
         }
     }
 

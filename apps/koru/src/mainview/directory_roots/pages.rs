@@ -77,7 +77,8 @@ impl MainView {
         {
             return Some((row.kind, row.available));
         }
-        self.directory_ui
+        if let Some(found) = self
+            .directory_ui
             .listings
             .iter()
             .filter(|(folder, _)| folder.root == item.root)
@@ -93,6 +94,69 @@ impl MainView {
                         && !self.directory_ui.unavailable.contains(folder),
                 ))
             })
+        {
+            return Some(found);
+        }
+        // An attached root folder itself (shown on Home) has an empty relative
+        // path and may be pressed while the sidebar tree is shut.
+        item.relative
+            .to_path_buf()
+            .is_ok_and(|path| path.as_os_str().is_empty())
+            .then(|| {
+                (
+                    DirectoryEntryKind::Directory,
+                    self.directory_root_active(item.root),
+                )
+            })
+    }
+
+    /// **Attached drive folders at the workspace root**, as folder tiles for
+    /// Home: each active directory root in the current workspace wears its
+    /// blue folder tint and opens its disk folder page on click.
+    pub(in crate::mainview) fn home_disk_folders(&self) -> Vec<Item> {
+        let (Some(workspace), Some(snapshot)) =
+            (self.current_workspace(), &self.directory_ui.snapshot)
+        else {
+            return Vec::new();
+        };
+        let tint = koru_draw::pill::FolderTint::of(Some(
+            crate::panes::directory_tree::EXTERNAL_FOLDER_ACCENT,
+        ));
+        snapshot
+            .roots
+            .iter()
+            .filter(|state| {
+                state.status == DirectoryRootStatus::Active
+                    && app_id(state.root.workspace) == workspace
+            })
+            .filter_map(|state| {
+                let folder = target(state.root.id, Path::new(""));
+                let title = self.directory_root_name(state.root.id)?;
+                let count = self
+                    .directory_ui
+                    .listings
+                    .iter()
+                    .find(|(key, _)| key == &folder)
+                    .map(|(_, listing)| listing.entries.len());
+                Some(Item {
+                    id: disk_item_id(&folder),
+                    title,
+                    kind: KIND_FOLDER,
+                    mime: None,
+                    disk: Some(DiskItem {
+                        target: folder,
+                        opens_here: false,
+                        preview: DiskPreview::Icon,
+                        bytes: 0,
+                        markdown: false,
+                    }),
+                    tint,
+                    count,
+                    changed_ms: None,
+                    opened_ms: None,
+                })
+            })
+            .collect()
     }
 
     /// Whether attached folder `root` belongs to the workspace in front and

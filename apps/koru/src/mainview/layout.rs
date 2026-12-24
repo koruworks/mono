@@ -1229,6 +1229,23 @@ impl MainView {
         true
     }
 
+    /// Focus an already-open blank *New chat* tab if one exists, otherwise
+    /// open a fresh *New chat* tab. Used as the default main view when
+    /// clicking the Chats icon on the rail.
+    pub(super) fn open_default_chat_tab(&mut self) -> bool {
+        if !koru_features::ai() {
+            return false;
+        }
+        let existing = self.tabs().iter().position(
+            |t| matches!(&t.view, TabView::AiChat(chat) if chat.shown_chat_id().is_none()),
+        );
+        if let Some(i) = existing {
+            let _ = self.select(i);
+            return true;
+        }
+        self.open_ai_chat_tab()
+    }
+
     pub(super) fn socials_navigation_deadline(&self) -> Option<Instant> {
         if !self.sidebar.is_open() || !self.explore.showing_socials() {
             return None;

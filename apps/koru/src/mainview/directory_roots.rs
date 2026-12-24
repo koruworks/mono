@@ -1547,8 +1547,10 @@ impl MainView {
             }
         }
         self.directory_rows_shown();
-        // The pages over these folders show what the same listings say.
+        // The pages over these folders show what the same listings say, and
+        // Home lists the workspace's active attached folders at the root.
         self.refresh_disk_pages();
+        self.refresh_library_pages();
         // ...and so does what `@` offers of them, and which mentions of them
         // can be reached from the workspace now in front.
         self.refresh_folder_mention_offer();

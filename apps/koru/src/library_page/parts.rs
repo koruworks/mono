@@ -409,3 +409,163 @@ impl el::Leaf for ViewToggle {
         }
     }
 }
+
+/// The quiet folder badge sitting above the empty-state heading.
+pub(super) struct EmptyBadge;
+
+const EMPTY_BADGE_SIDE: f32 = 44.0;
+const EMPTY_BADGE_RADIUS: f32 = 10.0;
+const EMPTY_BADGE_ICON: f32 = 22.0;
+
+impl el::Leaf for EmptyBadge {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (EMPTY_BADGE_SIDE, EMPTY_BADGE_SIDE)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        _: &el::FrameCx,
+        _: el::ElState,
+    ) {
+        let p = theme::p();
+        let shape = scene::rrect(at.x, at.y, at.w, at.h, EMPTY_BADGE_RADIUS);
+        scene::fill(scene, root, p.panel_bg, &shape);
+        scene::stroke(scene, root, p.panel_border, theme::BORDER_W, &shape);
+        koru_shell_chrome::tabs::draw_icon(
+            scene,
+            root,
+            engine,
+            icons::FOLDER,
+            Rect::new(
+                at.x + (at.w - EMPTY_BADGE_ICON) * 0.5,
+                at.y + (at.h - EMPTY_BADGE_ICON) * 0.5,
+                EMPTY_BADGE_ICON,
+                EMPTY_BADGE_ICON,
+            ),
+            p.text_dim,
+        );
+    }
+}
+
+/// An outlined action button inside the empty-state drop-zone placeholder.
+pub(super) struct EmptyActionButton {
+    pub(super) label: String,
+    pub(super) glyph: char,
+    pub(super) glyph_tint: Option<FolderTint>,
+    pub(super) compact: bool,
+    pub(super) width: f32,
+}
+
+impl EmptyActionButton {
+    pub(super) fn new(
+        engine: &mut TextEngine,
+        label: String,
+        glyph: char,
+        glyph_tint: Option<FolderTint>,
+        compact: bool,
+    ) -> Self {
+        let style = if compact {
+            theme::role::row()
+        } else {
+            theme::role::ui()
+        };
+        let pad_x = if compact { 10.0 } else { 14.0 };
+        let icon = if compact { 13.0 } else { 15.0 };
+        let gap = if compact { 6.0 } else { 8.0 };
+        let text_w = engine.simple_layout(&label, style).width();
+        let width = (pad_x * 2.0 + icon + gap + text_w).ceil();
+        Self {
+            label,
+            glyph,
+            glyph_tint,
+            compact,
+            width,
+        }
+    }
+
+    fn height(&self) -> f32 {
+        if self.compact { 28.0 } else { 36.0 }
+    }
+}
+
+impl el::Leaf for EmptyActionButton {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (self.width, self.height())
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        _: &el::FrameCx,
+        state: el::ElState,
+    ) {
+        let p = theme::p();
+        let radius = if self.compact { 6.0 } else { 8.0 };
+        let shape = scene::rrect(at.x, at.y, at.w, at.h, radius);
+        scene::fill(scene, root, p.panel_bg, &shape);
+        if state.hovered {
+            scene::fill(scene, root, p.hover_tint, &shape);
+        }
+        let (ring, ring_w) = if state.focused {
+            (p.focus_ring, 2.0)
+        } else if state.hovered {
+            (p.focus_ring, theme::BORDER_W)
+        } else if self.compact {
+            (p.panel_border, theme::BORDER_W)
+        } else {
+            (p.control_border, theme::BORDER_W)
+        };
+        scene::stroke(scene, root, ring, ring_w, &shape);
+
+        let pad_x = if self.compact { 10.0 } else { 14.0 };
+        let icon = if self.compact { 13.0 } else { 15.0 };
+        let gap = if self.compact { 6.0 } else { 8.0 };
+        let glyph_color = self
+            .glyph_tint
+            .and_then(|tint| tint.color())
+            .unwrap_or(p.text_dim);
+        koru_shell_chrome::tabs::draw_icon(
+            scene,
+            root,
+            engine,
+            self.glyph,
+            Rect::new(at.x + pad_x, at.y + (at.h - icon) * 0.5, icon, icon),
+            glyph_color,
+        );
+        let style = if self.compact {
+            theme::role::row()
+        } else {
+            theme::role::ui()
+        };
+        let label_x = at.x + pad_x + icon + gap;
+        paint_text(
+            scene,
+            root,
+            engine,
+            Rect::new(
+                label_x,
+                at.y,
+                (at.x + at.w - pad_x - label_x).max(0.0),
+                at.h,
+            ),
+            &self.label,
+            style,
+            p.text,
+        );
+    }
+}
+
+/// Stroke the dashed drop-zone outline around the empty-state box.
+pub(super) fn paint_empty_box_border(scene: &mut Scene, root: Affine, at: Rect) {
+    let p = theme::p();
+    let shape = scene::rrect(at.x, at.y, at.w, at.h, 12.0);
+    let pen = vello::kurbo::Stroke::new(f64::from(theme::BORDER_W)).with_dashes(0.0, [5.0, 4.0]);
+    scene.stroke(&pen, root, p.panel_border, None, &shape);
+}

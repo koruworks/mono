@@ -396,7 +396,12 @@ impl MainView {
     ) -> (String, Vec<(DocumentId, String)>, Vec<Item>) {
         let Some(entries) = self.entries.as_ref() else {
             let title = folder.map_or_else(|| self.library_root_label(), |_| String::new());
-            return (title, Vec::new(), Vec::new());
+            let items = if folder.is_none() {
+                self.home_disk_folders()
+            } else {
+                Vec::new()
+            };
+            return (title, Vec::new(), items);
         };
         let by_id: std::collections::HashMap<DocumentId, &ExploreEntry> =
             entries.iter().map(|e| (e.id, e)).collect();
@@ -457,7 +462,7 @@ impl MainView {
         }
         let opened: std::collections::HashMap<DocumentId, i64> =
             self.library_opened.iter().collect();
-        let items = entries
+        let mut items: Vec<Item> = entries
             .iter()
             .filter(|e| e.parent == folder && e.trashed_at.is_none())
             .filter_map(|e| {
@@ -485,16 +490,22 @@ impl MainView {
                 })
             })
             .collect();
+        if folder.is_none() {
+            items.extend(self.home_disk_folders());
+        }
         (title, path, items)
     }
 
     /// Make `page` look the way its folder is remembered: cards or rows,
     /// and its order. Answers whether anything drawn changed.
     pub(super) fn seat_library_view(&self, page: &mut LibraryPage) -> bool {
-        match library_place(page, self.current_workspace()) {
+        let mut changed =
+            page.set_can_map_folder(page.is_home() && self.explore.directory_tree.available);
+        changed |= match library_place(page, self.current_workspace()) {
             Some(place) => page.set_view(self.library_views.get(&place), place.sorts()),
             None => false,
-        }
+        };
+        changed
     }
 
     /// **Every open folder page is handed its folder's remembered view**:
@@ -554,6 +565,7 @@ impl MainView {
             .map(|folder| (folder, self.folder_contents(folder)))
             .collect();
         let root = self.library_root_label();
+        let can_map = self.explore.directory_tree.available;
         let mut changed = false;
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
@@ -561,6 +573,7 @@ impl MainView {
                     && page.disk.is_none()
                     && let Some((title, path, items)) = contents.get(&page.folder).cloned()
                 {
+                    changed |= page.set_can_map_folder(page.is_home() && can_map);
                     changed |= page.set_contents(root.clone(), title, path, items);
                 }
             }
@@ -689,6 +702,35 @@ impl MainView {
                 let opened = self.open_node_menu(vec![node], self.pointer, false);
                 self.card_menu = opened;
                 opened
+            }
+            Some(Request::CreateDocument) => {
+                if let Some(target) = disk {
+                    self.start_directory_entry_prompt(
+                        target,
+                        super::directory_mutations::EntryAction::NewFile,
+                    );
+                    true
+                } else {
+                    self.new_document_here()
+                }
+            }
+            Some(Request::CreateFolder) => {
+                if let Some(target) = disk {
+                    self.start_directory_entry_prompt(
+                        target,
+                        super::directory_mutations::EntryAction::NewFolder,
+                    );
+                    true
+                } else {
+                    self.new_folder()
+                }
+            }
+            Some(Request::MapDriveFolder) => {
+                self.directory_action(crate::panes::directory_tree::Action::Add)
+            }
+            Some(Request::Import { at }) => {
+                let rect = self.focused_view_rect();
+                self.open_import_menu_at((rect.x + at.0, rect.y + at.1))
             }
             None => false,
         }

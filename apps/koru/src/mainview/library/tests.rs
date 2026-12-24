@@ -890,3 +890,211 @@ fn a_page_or_a_file_opened_is_remembered_and_a_folder_is_not() {
     assert!(settings.library_opened.get(packing).is_some());
     assert!(settings.library_opened.get(map).is_some());
 }
+
+/// **Empty Home's placeholder buttons wire straight into Koru's real flows**:
+/// *Create a folder* opens the folder prompt, *Import from…* opens the shared
+/// Import format menu, and active attached drive folders surface at the root
+/// of Home once mapped.
+#[test]
+fn empty_home_buttons_and_attached_drive_folders_work_on_home() {
+    use koru_api_client::directory_roots::{
+        DirectoryPath, DirectoryRootId, DirectoryRootState, DirectoryRootStatus,
+        DirectoryRootsSnapshot,
+    };
+    use koru_store_core::directory_roots::{DirectoryRoot, DirectoryRootIdentity};
+    use std::path::Path;
+
+    let (mut v, mut workspace) = container();
+    v.explore.directory_tree.available = true;
+    View::set_entries(&mut v, Vec::new(), None);
+    assert!(v.open_library_home());
+    assert!(active_page(&v).items().is_empty());
+
+    let at = v.focused_view_rect();
+    if let TabView::Library(page) = &mut v.tabs_mut().active_mut().view {
+        page.lay_out_for_test();
+    }
+    let folder_key = koru_draw::el::Key::surface("library-page", "empty-create-folder");
+    let import_key = koru_draw::el::Key::surface("library-page", "empty-import");
+    let rect_of = |v: &MainView, key| {
+        let TabView::Library(page) = &v.tabs().active_tab().view else {
+            panic!("Home in front");
+        };
+        page.frame_node_rect_for_test(key).expect("button laid out")
+    };
+
+    let fr = rect_of(&v, folder_key);
+    assert!(v.mouse_down(
+        &mut workspace.ws,
+        at.x + fr.x + fr.w * 0.5,
+        at.y + fr.y + fr.h * 0.5,
+        false
+    ));
+    assert!(v.new_document.is_some(), "Create a folder opens the prompt");
+    v.new_document = None;
+
+    let ir = rect_of(&v, import_key);
+    assert!(v.mouse_down(
+        &mut workspace.ws,
+        at.x + ir.x + ir.w * 0.5,
+        at.y + ir.y + ir.h * 0.5,
+        false
+    ));
+    let menu = v.menu.take().expect("Import from… opens the import menu");
+    assert_eq!(
+        menu.items(),
+        crate::mainview::context_menu::import_menu_items().as_slice()
+    );
+
+    let root = DirectoryRootId::from_uuid(uuid::Uuid::from_u128(42));
+    v.directory_ui.snapshot = Some(DirectoryRootsSnapshot {
+        revision: 1,
+        roots: vec![DirectoryRootState {
+            root: DirectoryRoot {
+                id: root,
+                workspace: koru_store_core::ids::WorkspaceId::from_uuid(
+                    v.current_workspace().unwrap().as_uuid(),
+                ),
+                path: DirectoryPath::from_path(Path::new("koru-docs")),
+                identity: DirectoryRootIdentity {
+                    object_key: "koru-docs".into(),
+                    ancestor_keys: vec![],
+                },
+                position: 0,
+                blocked_by: None,
+                mcp_access: Default::default(),
+            },
+            status: DirectoryRootStatus::Active,
+        }],
+    });
+    v.refresh_directory_tree();
+    let titles: Vec<&str> = active_page(&v)
+        .items()
+        .iter()
+        .map(|item| item.title.as_str())
+        .collect();
+    assert_eq!(titles, ["koru-docs"]);
+}
+
+/// **Clicking the Library/Workspace icon on the rail opens Workspace Home**,
+/// showing the workspace's root contents (or its empty placeholder when empty).
+#[test]
+fn clicking_the_library_icon_on_the_rail_opens_workspace_home() {
+    let (mut v, mut workspace) = container();
+    v.toggle_sidebar();
+    v.sidebar
+        .advance(std::time::Instant::now() + std::time::Duration::from_secs(5));
+    v.relayout();
+    let trips = DocumentId::new();
+    View::set_entries(
+        &mut v,
+        vec![listed(trips, "Trips", KIND_FOLDER, None)],
+        None,
+    );
+    let rail = v.rail_area();
+    assert!(rail.w > 0.0, "rail is visible");
+    let (_, icon) = v
+        .explore
+        .apps_rail_rects(rail)
+        .apps
+        .into_iter()
+        .find(|(mode, _)| *mode == crate::panes::explore::NavigatorMode::Library)
+        .expect("Library icon on rail");
+    assert!(v.mouse_down(
+        &mut workspace.ws,
+        icon.x + icon.w * 0.5,
+        icon.y + icon.h * 0.5,
+        false
+    ));
+    let page = active_page(&v);
+    assert!(page.is_home());
+    let titles: Vec<&str> = page.items().iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(titles, ["Trips"]);
+}
+
+/// **Clicking Projects or Chats on the rail always focuses their default view**
+/// — `Open project` for Projects (even when already open in a background tab)
+/// and the blank *New chat* view for Chats (reusing an open blank chat tab
+/// rather than duplicating it).
+#[test]
+fn clicking_projects_and_chats_rail_icons_focus_their_default_views() {
+    use crate::panes::explore::NavigatorMode;
+    let (mut v, mut workspace) = container();
+    v.toggle_sidebar();
+    v.sidebar
+        .advance(std::time::Instant::now() + std::time::Duration::from_secs(5));
+    v.relayout();
+    let rail = v.rail_area();
+    let click_mode = |v: &mut MainView, ws: &mut WorkspaceDoc, target: NavigatorMode| {
+        let (_, icon) = v
+            .explore
+            .apps_rail_rects(rail)
+            .apps
+            .into_iter()
+            .find(|(mode, _)| *mode == target)
+            .expect("mode icon on rail");
+        assert!(v.mouse_down(ws, icon.x + icon.w * 0.5, icon.y + icon.h * 0.5, false));
+        v.mouse_up(ws);
+    };
+
+    // 1. Click Projects -> opens Open project tab.
+    click_mode(&mut v, &mut workspace.ws, NavigatorMode::Code);
+    assert!(matches!(v.tabs().active_tab().view, TabView::CodeHome(_)));
+
+    // 2. Click Library -> switches to Workspace Home (Open project stays open in background).
+    click_mode(&mut v, &mut workspace.ws, NavigatorMode::Library);
+    assert!(matches!(v.tabs().active_tab().view, TabView::Library(_)));
+
+    // 3. Click Projects again -> focuses the existing Open project tab instead of staying on Personal.
+    click_mode(&mut v, &mut workspace.ws, NavigatorMode::Code);
+    assert!(matches!(v.tabs().active_tab().view, TabView::CodeHome(_)));
+    let code_homes = v
+        .tabs()
+        .iter()
+        .filter(|t| matches!(t.view, TabView::CodeHome(_)))
+        .count();
+    assert_eq!(code_homes, 1, "reuses the existing Open project tab");
+
+    // 4. Click Chats -> opens the New chat view.
+    click_mode(&mut v, &mut workspace.ws, NavigatorMode::Chats);
+    assert!(matches!(v.tabs().active_tab().view, TabView::AiChat(_)));
+
+    // 5. Switch to Library and click Chats again -> reuses the blank New chat tab.
+    click_mode(&mut v, &mut workspace.ws, NavigatorMode::Library);
+    assert!(matches!(v.tabs().active_tab().view, TabView::Library(_)));
+    click_mode(&mut v, &mut workspace.ws, NavigatorMode::Chats);
+    assert!(matches!(v.tabs().active_tab().view, TabView::AiChat(_)));
+    let blank_chats = v
+        .tabs()
+        .iter()
+        .filter(|t| matches!(&t.view, TabView::AiChat(c) if c.shown_chat_id().is_none()))
+        .count();
+    assert_eq!(blank_chats, 1, "reuses the blank New chat tab");
+
+    // 6. Click Tasks -> opens Today as the default Tasks view and reuses it.
+    click_mode(&mut v, &mut workspace.ws, NavigatorMode::Tasks);
+    assert!(matches!(
+        &v.tabs().active_tab().view,
+        TabView::Tasks(t)
+            if t.target()
+                == crate::panes::explore::rail::RailTarget::Bucket(
+                    crate::panes::explore::rail::Bucket::Today
+                )
+    ));
+    click_mode(&mut v, &mut workspace.ws, NavigatorMode::Library);
+    click_mode(&mut v, &mut workspace.ws, NavigatorMode::Tasks);
+    assert!(matches!(
+        &v.tabs().active_tab().view,
+        TabView::Tasks(t)
+            if t.target()
+                == crate::panes::explore::rail::RailTarget::Bucket(
+                    crate::panes::explore::rail::Bucket::Today
+                )
+    ));
+    let tasks_tabs = v
+        .tabs()
+        .iter()
+        .filter(|t| matches!(t.view, TabView::Tasks(_)))
+        .count();
+    assert_eq!(tasks_tabs, 1, "reuses the existing Today tasks tab");
+}

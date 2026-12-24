@@ -6183,6 +6183,7 @@ dependencies = [
  "koru-draw",
  "koru-i18n",
  "koru-shell-chrome",
+ "koru-ui",
  "uuid",
  "vello",
  "winit",
