@@ -282,8 +282,10 @@ impl TabView {
     /// — so a pointer parked over the sidebar would otherwise leave a row lit
     /// underneath it.
     pub fn clear_hover(&mut self) {
-        if let Self::Leaf(l) = self {
-            l.view_mut().hover = None;
+        match self {
+            Self::Leaf(l) => l.view_mut().hover = None,
+            Self::Session(s) => s.clear_hover(),
+            _ => {}
         }
     }
 

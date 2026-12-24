@@ -75,6 +75,7 @@ pub(crate) mod parts {
     pub const MODES: ControlPart = ControlPart::new("modes");
     /// The heading band's title: the app's name.
     /// The library heading's `…` and magnifier.
+    pub const CODE_FILTER: ControlPart = ControlPart::new("code-filter");
     pub const CODE_NEW: ControlPart = ControlPart::new("code-new");
     pub const ACTIONS: ControlPart = ControlPart::new("actions");
     /// The Library heading's `+`.
@@ -233,6 +234,7 @@ impl ExploreView {
         }
         rev.bool(self.live().is_some_and(|p| p.kind == PopoverKind::Profiles));
         rev.str(self.mode.token());
+        rev.bool(self.code_hide_inactive);
         if self.showing_tasks() {
             self.rail.revise_queues(rev);
         }
@@ -566,7 +568,7 @@ impl ExploreView {
         if let (Some(action), Some(rect)) = (action, self.empty_cta) {
             out.push(
                 SemanticNode::new(cx.surface(EXPLORE, parts::EMPTY_ACTION), Role::Button)
-                    .with_label(t(cx.lang, action))
+                    .with_label(action)
                     .with_bounds(rect)
                     .with_action(Action::Click),
             );
@@ -576,7 +578,7 @@ impl ExploreView {
 
     /// The localized twin of [`empty_state`](Self::empty_state), which decides
     /// the same three cases in the same order.
-    fn empty_accessible_names(&self, lang: Lang) -> (&str, Option<Key>) {
+    fn empty_accessible_names(&self, lang: Lang) -> (&str, Option<&str>) {
         if let Some(waiting) = &self.workspace_waiting {
             return (waiting, None);
         }
@@ -585,7 +587,7 @@ impl ExploreView {
             NavigatorMode::Tasks => (t(lang, Key::A11yEmptySessions), None),
             NavigatorMode::Code => (
                 t(lang, Key::TerminalNoProjects),
-                Some(Key::SidebarEmptyOpenProject),
+                Some(t(lang, Key::SidebarEmptyOpenProject)),
             ),
             NavigatorMode::Artifacts => (t(lang, Key::ArtifactsEmpty), None),
             NavigatorMode::Chats => (t(lang, Key::ChatsEmpty), None),
@@ -593,12 +595,13 @@ impl ExploreView {
                 koru_i18n::socials::t(lang, koru_i18n::socials::Key::Title),
                 None,
             ),
-            _ if self.current.is_none() => {
-                (t(lang, Key::A11yEmptyWorkspace), Some(Key::CreateWorkspace))
-            }
+            _ if self.current.is_none() => (
+                t(lang, Key::A11yEmptyWorkspace),
+                Some(t(lang, Key::CreateWorkspace)),
+            ),
             NavigatorMode::Bots => (t(lang, Key::BotsNoneYet), None),
-            NavigatorMode::Canvases => (t(lang, Key::CanvasesEmpty), Some(Key::CanvasNew)),
-            NavigatorMode::Library => (t(lang, Key::LibraryEmpty), Some(Key::LibraryAdd)),
+            NavigatorMode::Canvases => (t(lang, Key::CanvasesEmpty), Some(t(lang, Key::CanvasNew))),
+            NavigatorMode::Library => (t(lang, Key::LibraryEmpty), Some(t(lang, Key::LibraryAdd))),
         }
     }
 
@@ -1005,6 +1008,10 @@ impl ExploreView {
                 }
                 p if p == parts::RAIL_PROFILE => {
                     self.toggle_profile_popover();
+                    Some(Outcome::Consumed)
+                }
+                p if p == parts::CODE_FILTER && self.mode == NavigatorMode::Code => {
+                    self.toggle_code_hide_inactive();
                     Some(Outcome::Consumed)
                 }
                 p if p == parts::CODE_NEW && self.mode == NavigatorMode::Code => {

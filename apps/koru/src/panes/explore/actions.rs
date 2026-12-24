@@ -89,8 +89,8 @@ pub(super) fn available(mode: NavigatorMode) -> &'static [Action] {
             Action::ManageWorkspace,
         ],
         NavigatorMode::Tasks => &[],
-        // No Import: the Agents projection is read-only (Q-E4). The folds are
-        // the pane's own furniture, so those two stay.
+        // No Import: the Projects catalog is not a workspace document store.
+        // Its `…` button opens the shell's Bots-style context menu (`CodeActions`).
         NavigatorMode::Code => &[Action::CollapseAll, Action::ExpandAll],
         // The artifacts column offers nothing at the workspace level: what
         // it can do is on its rows, and a menu of nothing is a dead end.

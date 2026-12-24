@@ -1700,10 +1700,11 @@ rather than floating beside later paragraphs.
 
 **Choose the model in the chat.** **New chat**, and every other way a chat
 opens, goes straight to the chat: the greeting, and the composer with its
-chips, workspace access, approval mode, the model chip and send. Until a
-model has been chosen the model chip reads **Choose a model**, the send button
-is off, and `Enter` opens the model picker instead of sending; what you typed
-waits in the composer. The model picker shows your local agents down its
+chips and workspace access. While the model chip reads **Choose a model**,
+the approval mode is hidden and **Dictate** and **Send** are disabled.
+Hover over either button to see **Select a model first**. You can still type
+a draft and press `Enter` to open the model picker. Your draft stays in the
+composer. The model picker shows your local agents down its
 left side, one icon each — Claude, OpenCode, Kimi, Grok, Codex,
 Antigravity and Devin, in the order set on Agent runtimes and less any you have
 turned off — on the same colour as the window's own left rail, and a **+** at
@@ -1997,8 +1998,10 @@ than estimated. Markdown tables in responses use the same presentation as
 document tables: headers are bold, columns follow their content, delimiter
 alignment is honored, and inline emphasis, code, and links are rendered inside
 cells. A Codex file citation in an answer appears as a source or file link
-with its filename. Clicking a local file citation opens Koru's file preview;
-the link card shows and copies its path. Plain text files can be read there,
+with its filename. When a bot links to a local image by its full path,
+click the link text or **Open link** on its hover card to see the image in
+Koru's viewer. The card also lets you copy the file path. Clicking a local
+file citation opens Koru's file preview. You can read plain text files there,
 while other file types offer Save As and Open externally. If Koru cannot
 load the available-workspace catalog, the composer access popover reports that
 failure instead of presenting an empty list; restart the local stack and try
@@ -4402,9 +4405,9 @@ greyed out with *Not installed*.
 
 **Projects**, the cube in the left navigator, shows your projects and the
 sessions running in each. Click a session to open or focus its tab. Use the
-**+** beside the heading to open a project: choose **Open a folder** and pick
-the folder. That folder is the project, named after it, with no form to fill
-in. A Git repository opens on the page of its sessions; any other folder opens
+**+** beside the heading — or click **No projects yet** when the list is
+empty — to pick a folder and open it as a project. That folder is the project,
+named after it, with no form to fill in. A Git repository opens on the page of its sessions; any other folder opens
 on **New session**, where you choose the agent and whether it starts in *Chat*
 or *Terminal*. A folder that is already a project is shown, not added again.
 Right-click a project for **Shell / Agents** to start a session inside
@@ -4418,8 +4421,16 @@ remote, checking out the files (with a count, since a large repository takes a
 while), and saving the worktree. The tab is named after the worktree while it
 is made. If a step fails it stops there with Git's own message under it;
 **Retry** tries the same worktree again and **Back to form** returns to the
-form as you filled it in. Drag a
-session onto a project to move it.
+form as you filled it in. Drag worktrees within a project or drag sessions
+(AI chats and terminals together) within a worktree to arrange them manually,
+or press **Ctrl+Shift+↑ / ↓** while focused in the list; new worktrees appear
+at the top and new sessions append at the bottom. Right-click a project or
+worktree for **Reset worktree order** or **Reset session order** once
+customized. Drag a terminal session onto another project to move it there. Use
+the filter button beside **+** (or **… → Hide inactive worktrees**) to hide
+worktrees that have no active sessions; hidden worktrees collapse into a single
+clickable count under their project and still appear when you type to filter
+the sidebar.
 
 While Koru looks for worktrees, the sidebar shows **Loading worktrees…**
 under the project. After five seconds the message changes to **Still loading
@@ -4453,6 +4464,12 @@ terminal tab and choose **Terminal theme** (Light or Dark) or **Terminal font**
 (a short list of monospaced families, or **More fonts…** for any font installed on your computer: search by name, and press Tab to include proportional fonts too). The choice belongs to that agent — every Claude tab, and
 the next one you open, uses it — and **Default (Settings)** hands that part back
 to the Settings page. Another agent's terminals are not affected.
+
+**Links in terminal output open on click.** Hover a web address (`http://` or
+`https://`), an explicit terminal hyperlink (OSC 8), or a `koru://` link to
+underline it and preview its target, then click (or `Ctrl`/`⌘`+click) to open
+web addresses in your browser and `koru://` links in a new Koru tab. Dragging
+across a link still selects text instead of opening it.
 
 **An agent in a tab has Koru's tools.** Claude Code, Codex, GitHub Copilot,
 Qwen Code and OpenCode are started with Koru's own MCP server, the same

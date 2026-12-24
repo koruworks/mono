@@ -1064,6 +1064,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-session-view/src/lib.rs"),
     ),
     (
+        "crates/koru-session-view/src/link.rs",
+        include_str!("../../../../../../../crates/koru-session-view/src/link.rs"),
+    ),
+    (
         "crates/koru-session-view/src/managed/interaction.rs",
         include_str!("../../../../../../../crates/koru-session-view/src/managed/interaction.rs"),
     ),
@@ -2403,6 +2407,7 @@ pub(super) const CRATES: &[Crate] = &[
             ("history", Module::Records(&["C-TERMINAL-VIEW"])),
             ("input", Module::Records(&["C-TERMINAL-VIEW"])),
             ("interaction", Module::Records(&["C-TERMINAL-VIEW"])),
+            ("link", Module::Records(&["C-TERMINAL-VIEW"])),
             (
                 "managed",
                 Module::Records(&["C-MANAGED-SESSION-VIEW", "C-MANAGED-TRANSCRIPT"]),

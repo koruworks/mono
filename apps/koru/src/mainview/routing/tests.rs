@@ -785,9 +785,8 @@ const OPENS: &[(&str, bool)] = &[
     ("sidebar-focused", true),
     ("sidebar-focused-over-a-prompt", true),
     ("document-rename-prompt", true),
-    // **Q-V59.** `TextArea` forwards the same provisional composition as the
-    // one-line fields; committing text never invokes the AI send gesture.
-    ("ai-focused", true),
+    // The fresh chat accepts typing but needs a model before dictation.
+    ("ai-focused", false),
     ("move-to", true),
     ("workspace-icon", true),
     ("search-overlay", true),
@@ -1171,6 +1170,7 @@ fn a_dictation_into_a_prompt_is_one_edit() {
 #[test]
 fn a_dictation_into_the_embedded_ai_composer_is_one_edit() {
     let (mut v, mut w) = arm("ai-focused");
+    v.ai_chat.show_reply_for_host_test("Ready");
     assert!(begin(&mut v, &mut w.ws, 21));
     assert!(update(&mut v, &mut w.ws, 21, "Draft"));
     assert!(update(&mut v, &mut w.ws, 21, "Draft an answer"));

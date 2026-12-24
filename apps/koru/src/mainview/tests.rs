@@ -17381,3 +17381,162 @@ fn the_window_names_folders_and_their_colors_for_links() {
         "and an unchanged one is the same map, a pointer test to hand over"
     );
 }
+
+#[test]
+fn clicking_a_koru_link_in_a_terminal_tab_navigates_to_the_document() {
+    use koru_session_protocol::{
+        AttentionState, CellWidth, ColumnIndex, CursorShape, CursorState, GridSize, RenderSnapshot,
+        RenderUpdate, RowIndex, RowRange, SessionId, StreamSequence, TerminalCell,
+        TerminalGeneration, TerminalModes, TerminalRow, ViewportGeneration,
+    };
+
+    let (mut v, mut workspace) = super::harness::on_document();
+    View::set_viewport(&mut v, 1000.0, 700.0);
+
+    let target_doc = koru_core::DocumentId::new();
+    let koru_url = koru_link::document_link(target_doc.as_uuid(), None);
+    let line = format!("See {koru_url} here");
+
+    let (sender, _commands) = koru_session_backend::channel();
+    let mut sess =
+        crate::session_tab::SessionView::new(&crate::session_tab::SessionSender(sender), None);
+    sess.surface.status = koru_agents_ui::PaneStatus::Running;
+    sess.activated();
+    let mut engine = koru_draw::text::TextEngine::new();
+    sess.surface.view.prepare_style(&mut engine, 1.0);
+    let (cell_w, cell_h) = sess.surface.view.cell_size().expect("measured cell");
+    sess.surface
+        .view
+        .apply(RenderUpdate::Snapshot {
+            snapshot: RenderSnapshot {
+                session_id: SessionId::mint(),
+                terminal_generation: TerminalGeneration::new(1).unwrap(),
+                viewport_generation: ViewportGeneration::new(1).unwrap(),
+                sequence: StreamSequence::new(1).unwrap(),
+                size: GridSize::new(80, 10).unwrap(),
+                viewport: RowRange {
+                    first: RowIndex(0),
+                    count: 1,
+                },
+                rows: vec![TerminalRow {
+                    index: RowIndex(0),
+                    wrapped_to_next: false,
+                    hyperlinks: Vec::new(),
+                    cells: line
+                        .chars()
+                        .enumerate()
+                        .map(|(col, ch)| TerminalCell {
+                            column: ColumnIndex(col as u16),
+                            text: ch.to_string(),
+                            width: CellWidth::One,
+                            style: Default::default(),
+                        })
+                        .collect(),
+                }],
+                cursor: CursorState {
+                    row: RowIndex(0),
+                    column: ColumnIndex(0),
+                    shape: CursorShape::Block,
+                    blinking: false,
+                },
+                modes: TerminalModes::default(),
+                attention: AttentionState::default(),
+            },
+        })
+        .expect("apply snapshot");
+
+    v.tabs_mut()
+        .push(crate::mainview::tab::Tab::session(sess, "Shell"));
+    let tab_index = v.tabs().len() - 1;
+    v.select(tab_index);
+    View::set_viewport(&mut v, 1000.0, 700.0);
+    let _ = drain_pane_requests(&mut v);
+
+    let content = v.content();
+    let click_x = content.x + koru_session_view::CONTENT_INSET_X + 10.5 * cell_w;
+    let click_y = content.y + 0.5 * cell_h;
+
+    assert!(View::mouse_move(&mut v, click_x, click_y));
+    assert_eq!(View::cursor_icon(&v), winit::window::CursorIcon::Pointer);
+    assert!(View::mouse_down(
+        &mut v,
+        &mut workspace.ws,
+        click_x,
+        click_y,
+        false
+    ));
+    assert!(View::mouse_up(&mut v, &mut workspace.ws));
+
+    let requests = drain_pane_requests(&mut v);
+    assert!(
+        requests.iter().any(|req| matches!(
+            req,
+            koru_workspace_host::PaneRequest::Navigate {
+                target: koru_workspace_host::NavigationTarget::Document { document, node: None },
+                ..
+            } if *document == target_doc
+        )),
+        "expected Navigate request for {target_doc:?}, got {requests:?}"
+    );
+}
+
+#[test]
+fn open_terminal_in_opens_a_new_tab_without_splitting_and_folder_attachments_reveal() {
+    let (mut v, _workspace) = super::harness::on_document();
+    View::set_viewport(&mut v, 1000.0, 700.0);
+    let _ = drain_pane_requests(&mut v);
+
+    let dir = std::env::temp_dir();
+    assert!(dir.is_dir());
+
+    let groups_before = v.panes.iter_groups().count();
+    let tabs_before = v.tabs().len();
+    assert!(v.open_terminal_in(&dir, ""));
+    assert_eq!(
+        v.panes.iter_groups().count(),
+        groups_before,
+        "opening a terminal from a folder link must not create a split pane"
+    );
+    assert_eq!(
+        v.tabs().len(),
+        tabs_before + 1,
+        "terminal opens as a new tab in the active tab strip"
+    );
+    let TabView::Session(session) = &v.tabs().active_tab().view else {
+        panic!("expected active tab to be the newly opened terminal");
+    };
+    assert_eq!(
+        session
+            .pending_launch
+            .as_ref()
+            .and_then(|launch| launch.working_directory.as_ref()),
+        Some(&dir)
+    );
+
+    // Defensive host guard: a local folder attachment request reveals the
+    // folder in Explorer/Finder rather than opening a CodeFile tab.
+    let tabs_before_reveal = v.tabs().len();
+    let _ = drain_pane_requests(&mut v);
+    let handled = crate::mainview::chat_requests::ChatHost::handle_chat_request(
+        &mut v,
+        crate::mainview::chat_requests::ChatRequest::Attachment(
+            koru_ai_ui::AttachmentOpenRequest {
+                chat: koru_ai_ui::ChatId::new(),
+                id: koru_ai_core::ChatAttachmentId::new(),
+                name: "folder".into(),
+                reference_path: Some(dir.clone()),
+                preview: koru_ai_ui::AttachmentPreview::Unsupported,
+                owned: false,
+            },
+        ),
+    );
+    assert!(handled);
+    assert_eq!(v.tabs().len(), tabs_before_reveal);
+    let requests = drain_pane_requests(&mut v);
+    assert!(
+        requests
+            .iter()
+            .any(|req| matches!(req, koru_workspace_host::PaneRequest::RevealPath(p) if p == &dir)),
+        "expected RevealPath for {dir:?}, got {requests:?}"
+    );
+}

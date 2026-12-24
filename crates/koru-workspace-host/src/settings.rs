@@ -1320,6 +1320,20 @@ pub struct Settings {
     /// its default order, and drops the line on its next save. Empty — the
     /// default order — writes no line.
     pub rail_order: String,
+    /// **Manual order of Git worktrees per project, on this device**: the
+    /// `code_worktree_order=` line, opaque single-line JSON owned by
+    /// `apps/koru`'s `code::order`. Device-local because worktrees live on
+    /// this machine's filesystem. Empty writes no line; older builds ignore it.
+    pub code_worktree_order: String,
+    /// **Manual order of sessions inside each worktree / project, on this
+    /// device**: the `code_session_order=` line, opaque single-line JSON owned
+    /// by `apps/koru`'s `code::order`. Empty writes no line; older builds
+    /// ignore it.
+    pub code_session_order: String,
+    /// **Whether the Projects sidebar hides worktrees with no active
+    /// sessions, on this device**: `code_hide_inactive=1` when enabled, omitted
+    /// when off so older builds ignore it cleanly.
+    pub code_hide_inactive: bool,
 }
 
 /// Settings loaded before the Store has supplied a real Profile identity.
@@ -1746,6 +1760,9 @@ impl Default for Settings {
             chat_replies: String::new(),
             bot_setup: String::new(),
             rail_order: String::new(),
+            code_worktree_order: String::new(),
+            code_session_order: String::new(),
+            code_hide_inactive: false,
         }
     }
 }
@@ -2802,6 +2819,10 @@ impl Settings {
                 "bot_setup" => s.bot_setup = value.to_owned(),
                 // Read whole and untouched too: its reader is the rail's.
                 "rail_order" => s.rail_order = value.to_owned(),
+                // Read whole and untouched: their reader is Koru Projects' sidebar.
+                "code_worktree_order" => s.code_worktree_order = value.to_owned(),
+                "code_session_order" => s.code_session_order = value.to_owned(),
+                "code_hide_inactive" => s.code_hide_inactive = value == "1" || value == "true",
                 _ => {}
             }
         }
@@ -3067,6 +3088,18 @@ impl Settings {
         }
         if !self.rail_order.is_empty() {
             out.push_str(&format!("rail_order={}\n", self.rail_order));
+        }
+        if !self.code_worktree_order.is_empty() {
+            out.push_str(&format!(
+                "code_worktree_order={}\n",
+                self.code_worktree_order
+            ));
+        }
+        if !self.code_session_order.is_empty() {
+            out.push_str(&format!("code_session_order={}\n", self.code_session_order));
+        }
+        if self.code_hide_inactive {
+            out.push_str("code_hide_inactive=1\n");
         }
         // One line per workspace, and none at all for a workspace with nothing
         // shut — so the file does not grow a row for every workspace you have
@@ -4805,6 +4838,44 @@ mod tests {
                 .contains("rail_order_from_a_newer_build="),
             "and dropped by the next save"
         );
+    }
+
+    #[test]
+    fn code_sidebar_order_and_hide_inactive_round_trip_and_older_builds_ignore_them() {
+        let wt = r#"{"p1":["d:/repo/.wt/a","d:/repo"]}"#;
+        let sess = r#"{"w:p1:d:/repo/.wt/a":["t:111","c:222"]}"#;
+        let s = Settings {
+            code_worktree_order: wt.into(),
+            code_session_order: sess.into(),
+            code_hide_inactive: true,
+            ai_w: 500.0,
+            ..Settings::default()
+        };
+        let body = s.profile_body();
+        assert!(body.contains(&format!("code_worktree_order={wt}\n")));
+        assert!(body.contains(&format!("code_session_order={sess}\n")));
+        assert!(body.contains("code_hide_inactive=1\n"));
+
+        let back = Settings::from_text(&body);
+        assert_eq!(back.code_worktree_order, wt);
+        assert_eq!(back.code_session_order, sess);
+        assert!(back.code_hide_inactive);
+        assert_eq!(back.ai_w, 500.0);
+
+        let def_body = Settings::default().profile_body();
+        assert!(!def_body.contains("code_worktree_order="));
+        assert!(!def_body.contains("code_session_order="));
+        assert!(!def_body.contains("code_hide_inactive="));
+
+        let unknown = body
+            .replace("code_worktree_order=", "future_wt_order=")
+            .replace("code_session_order=", "future_sess_order=")
+            .replace("code_hide_inactive=", "future_hide_inactive=");
+        let older = Settings::from_text(&unknown);
+        assert_eq!(older.ai_w, 500.0);
+        assert_eq!(older.code_worktree_order, "");
+        assert_eq!(older.code_session_order, "");
+        assert!(!older.code_hide_inactive);
     }
 
     /// A ranking longer than the picker keeps is trimmed on the way in, so a

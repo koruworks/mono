@@ -428,13 +428,13 @@ fn contextual_row_menus_are_text_only_while_pickers_and_chrome_keep_icons() {
                 project,
                 path: "wt".into(),
             },
-            worktree_items(true, true, true, true),
+            worktree_items(true, true, true, true, true),
         ),
         (
             MenuSubject::AgentTree {
                 project: Some(project),
             },
-            agent_tree_items(true, true, true),
+            agent_tree_items(true, true, true, true, false),
         ),
         (MenuSubject::AgentSession { session }, session_items()),
         (
@@ -1817,15 +1817,82 @@ fn a_forward_menus_bot_row_keeps_room_for_its_face() {
 /// A folder that is no Git repository is offered nothing of Git.
 #[test]
 fn a_project_outside_git_is_offered_no_worktree() {
-    let plain = agent_tree_items(true, false, false);
+    let plain = agent_tree_items(true, false, false, false, false);
     assert!(!plain.contains(&MenuAction::CodeNewWorktree));
     assert!(!plain.contains(&MenuAction::CodeViewInGitHub));
+    assert!(!plain.contains(&MenuAction::CodeResetWorktreeOrder));
+    assert!(!plain.contains(&MenuAction::CodeResetSessionOrder));
     assert!(
         !plain
             .windows(2)
             .any(|pair| pair == [MenuAction::Divider, MenuAction::Divider])
     );
-    assert!(agent_tree_items(true, true, false).contains(&MenuAction::CodeNewWorktree));
+    assert!(
+        agent_tree_items(true, true, false, false, false).contains(&MenuAction::CodeNewWorktree)
+    );
+    assert!(
+        agent_tree_items(true, true, false, true, false)
+            .contains(&MenuAction::CodeResetWorktreeOrder)
+    );
+    assert!(
+        agent_tree_items(true, false, false, false, true)
+            .contains(&MenuAction::CodeResetSessionOrder)
+    );
+    assert!(
+        !worktree_items(true, true, true, false, false)
+            .contains(&MenuAction::CodeResetSessionOrder)
+    );
+    assert!(
+        worktree_items(true, true, true, false, true).contains(&MenuAction::CodeResetSessionOrder)
+    );
+}
+
+/// The Projects heading `…` menu matches the Bots header popover: padded action
+/// rows with icons, a trailing check on Hide inactive worktrees, a divider
+/// before the fold rows, and the shared 208 px minimum width.
+#[test]
+fn projects_heading_menu_matches_bots_popover_style() {
+    use koru_ui::MenuItem;
+
+    let mut e = TextEngine::new();
+    for hide in [false, true] {
+        let items = code_heading_menu_items(hide);
+        assert_eq!(
+            items,
+            vec![
+                MenuAction::CodeHideInactiveWorktrees(hide),
+                MenuAction::Divider,
+                MenuAction::CodeCollapseAll,
+                MenuAction::CodeExpandAll,
+            ]
+        );
+        for action in items
+            .iter()
+            .filter(|item| !matches!(item, MenuAction::Divider))
+        {
+            assert!(
+                action.padded_action(),
+                "{action:?} uses Bots padded action style"
+            );
+            assert!(action.icon().is_some(), "{action:?} carries a leading icon");
+        }
+        assert_eq!(
+            MenuAction::CodeHideInactiveWorktrees(hide).checked(),
+            Some(hide)
+        );
+        let menu = ContextMenu::aligned(
+            &mut e,
+            MenuSubject::CodeActions,
+            (40.0, 40.0),
+            items,
+            Anchor::Cursor,
+        );
+        assert!(
+            menu.shows_icons(),
+            "CodeActions menu renders icons like Bots"
+        );
+        assert!(menu.panel((1200.0, 800.0)).w >= 208.0);
+    }
 }
 
 /// Every menu these builders make, in the forms that differ by what they
@@ -1867,12 +1934,18 @@ fn every_built_menu() -> Vec<(&'static str, Vec<MenuAction>)> {
         ("a file in the tree", explore_file_items(1, None, None)),
         ("export formats", export_items()),
         ("import formats", import_menu_items()),
-        ("a project", agent_tree_items(true, true, true)),
-        ("the sessions tree", agent_tree_items(false, false, false)),
-        ("a worktree", worktree_items(true, true, true, true)),
+        (
+            "a project",
+            agent_tree_items(true, true, true, false, false),
+        ),
+        (
+            "the sessions tree",
+            agent_tree_items(false, false, false, false, false),
+        ),
+        ("a worktree", worktree_items(true, true, true, true, false)),
         (
             "a worktree that is gone",
-            worktree_items(false, false, true, false),
+            worktree_items(false, false, true, false, false),
         ),
         ("a run", agent_run_items()),
         ("a chat", ai_chat_items(1, false)),

@@ -37483,6 +37483,35 @@
         "minimum": 1,
         "type": "integer"
       },
+      "TerminalHyperlink": {
+        "properties": {
+          "columns": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "first_column": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "first_column",
+          "columns",
+          "uri"
+        ],
+        "type": "object"
+      },
       "TerminalKey": {
         "oneOf": [
           {
@@ -37874,6 +37903,13 @@
           "cells": {
             "items": {
               "$ref": "#/components/schemas/TerminalCell"
+            },
+            "type": "array"
+          },
+          "hyperlinks": {
+            "description": "OSC 8 hyperlink spans present on this row, ordered by `first_column`.",
+            "items": {
+              "$ref": "#/components/schemas/TerminalHyperlink"
             },
             "type": "array"
           },

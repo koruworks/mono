@@ -105,6 +105,12 @@ catalog! {
     BackToForm => ["Back to form", "Volver al formulario", "Voltar ao formulário", "Zurück zum Formular", "Retour au formulaire", "العودة إلى النموذج", "返回表单", "フォームに戻る"],
     Retry => ["Retry", "Reintentar", "Tentar novamente", "Erneut versuchen", "Réessayer", "إعادة المحاولة", "重试", "再試行"],
     CreateFailedShort => ["Failed", "Falló", "Falhou", "Fehlgeschlagen", "Échec", "فشل", "失败", "失敗"],
+    ResetWorktreeOrder => ["Reset worktree order", "Restablecer orden de árboles", "Redefinir ordem das árvores", "Worktree-Reihenfolge zurücksetzen", "Réinitialiser l’ordre des arbres", "إعادة تعيين ترتيب أشجار العمل", "重置工作树顺序", "ワークツリーの並び順をリセット"],
+    ResetSessionOrder => ["Reset session order", "Restablecer orden de sesiones", "Redefinir ordem das sessões", "Sitzungsreihenfolge zurücksetzen", "Réinitialiser l’ordre des sessions", "إعادة تعيين ترتيب الجلسات", "重置会话顺序", "セッションの並び順をリセット"],
+    HideInactiveWorktrees => ["Hide inactive worktrees", "Ocultar árboles inactivos", "Ocultar árvores inativas", "Inaktive Worktrees ausblenden", "Masquer les arbres inactifs", "إخفاء أشجار العمل غير النشطة", "隐藏非活动工作树", "非アクティブなワークツリーを隠す"],
+    ShowAllWorktrees => ["Show all worktrees", "Mostrar todos los árboles", "Mostrar todas as árvores", "Alle Worktrees anzeigen", "Afficher tous les arbres", "إظهار كل أشجار العمل", "显示所有工作树", "すべてのワークツリーを表示"],
+    InactiveWorktreesHidden => ["{count} inactive hidden", "{count} inactivos ocultos", "{count} inativos ocultos", "{count} inaktive ausgeblendet", "{count} inactifs masqués", "{count} غير نشطة مخفية", "已隐藏 {count} 个非活动项", "非アクティブ {count} 件を非表示"],
+    ShowAction => ["Show", "Mostrar", "Mostrar", "Anzeigen", "Afficher", "إظهار", "显示", "表示"],
 }
 
 /// Look up a Koru Projects string in `lang`. Never allocates and never falls back.
