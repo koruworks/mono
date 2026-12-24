@@ -1,4 +1,4 @@
-# [![Koru - One space for you and your AI. The Atlas launch brief is open in the document editor.](.github/readme/hero.webp)](https://www.koru.do/en)
+# <a href="https://www.koru.do/en#demo"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="https://static.koru.do/web/koru-readme-hero-0d4908ec.gif"><img src=".github/readme/hero.webp" width="100%" alt="Koru - One space for you and your AI. Follow the Atlas launch from a brief and tasks to trail photos, AI chat, and a draft email from Remy."></picture></a>
 
 <p align="center">
   <strong>Koru is a free, open-source workspace for notes, tasks, files, and AI.</strong><br>
