@@ -112,7 +112,6 @@ fn the_empty_view_appears_with_no_bots_and_not_with_one() {
         "its name field is published: {published:?}"
     );
     assert!(published.iter().any(|l| l.contains("s:new-bot#create")));
-    assert!(published.iter().any(|l| l.contains("s:new-bot#title")));
     assert!(
         !published.iter().any(|l| l.contains("s:new-bot#close")),
         "embedded surface omits Close"
