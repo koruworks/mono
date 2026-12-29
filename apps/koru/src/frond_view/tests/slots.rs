@@ -46,13 +46,13 @@ export function render(state, koru) {
     ),
 ];
 
-struct Desk {
-    f: Fixture,
-    workspace: WorkspaceId,
-    a: ExploreEntry,
-    b: ExploreEntry,
+pub(super) struct Desk {
+    pub f: Fixture,
+    pub workspace: WorkspaceId,
+    pub a: ExploreEntry,
+    pub b: ExploreEntry,
     /// Every document but the active one, which is `f.ws`.
-    shelf: Vec<WorkspaceDoc>,
+    pub shelf: Vec<WorkspaceDoc>,
 }
 
 fn paper(workspace: WorkspaceId, entry: &ExploreEntry, lines: usize) -> WorkspaceDoc {
@@ -72,9 +72,13 @@ fn paper(workspace: WorkspaceId, entry: &ExploreEntry, lines: usize) -> Workspac
 }
 
 impl Desk {
-    fn new() -> Self {
+    pub fn new() -> Self {
+        Self::over(&RECORDER)
+    }
+
+    pub fn over(files: &[(&str, &str)]) -> Self {
         let workspace = WorkspaceId::new();
-        let mut f = fixture(&RECORDER);
+        let mut f = fixture(files);
         let a = entry(None, 0, "Alpha", KIND_DOCUMENT);
         let b = entry(None, 1, "Beta", KIND_DOCUMENT);
         f.view
@@ -95,7 +99,7 @@ impl Desk {
     }
 
     /// Load what the window waits for, as the shell does between frames.
-    fn load(&mut self) {
+    pub fn load(&mut self) {
         while let Some(request) = self.f.view.child_document_request() {
             assert_eq!(request.workspace, self.workspace);
             if self.f.ws.own_document_id() != Some(request.document) {
@@ -114,14 +118,14 @@ impl Desk {
     }
 
     /// Pick a row in the Frond's list, and wait for the document.
-    fn pick(&mut self, entry: &ExploreEntry) {
+    pub fn pick(&mut self, entry: &ExploreEntry) {
         let row = self.f.row(entry);
         self.f.press(row);
         self.f.until(|f| f.view.child_document_request().is_some());
         self.load();
     }
 
-    fn both() -> Self {
+    pub fn both() -> Self {
         let mut desk = Self::new();
         let (a, b) = (desk.a.clone(), desk.b.clone());
         desk.pick(&a);
@@ -129,27 +133,27 @@ impl Desk {
         desk
     }
 
-    fn tabs(&self) -> Vec<DocumentId> {
+    pub fn tabs(&self) -> Vec<DocumentId> {
         let tabs = self.f.view.slots.tabs();
         tabs.iter().map(|tab| tab.document).collect()
     }
 
-    fn shown(&self) -> Option<DocumentId> {
+    pub fn shown(&self) -> Option<DocumentId> {
         self.f.view.slots.document()
     }
 
-    fn heard(&self) -> String {
+    pub fn heard(&self) -> String {
         format!("{:?}", self.f.view.snapshot.as_ref().unwrap().tree)
     }
 
-    fn hears(&mut self, what: &str, entry: &ExploreEntry, source: &str) {
+    pub fn hears(&mut self, what: &str, entry: &ExploreEntry, source: &str) {
         let line = format!("{what} {} {source}", entry.id.to_storage());
         let line = line.trim_end().to_owned();
         self.f
             .until(|f| format!("{:?}", f.view.snapshot.as_ref().unwrap().tree).contains(&line));
     }
 
-    fn follow(&mut self, document: DocumentId, where_: OpenWhere) {
+    pub fn follow(&mut self, document: DocumentId, where_: OpenWhere) {
         let leaf = self.f.view.slots.shown_mut().unwrap();
         let target = DocumentTarget {
             document,
@@ -159,7 +163,7 @@ impl Desk {
         self.f.view.maintain(&mut self.f.ws, Instant::now());
     }
 
-    fn chord(&mut self, id: ShortcutId) -> bool {
+    pub fn chord(&mut self, id: ShortcutId) -> bool {
         let chord = koru_keys::registry::get(id).chord;
         let koru_keys::On::Letter(letter) = chord.on else {
             panic!("a letter");
@@ -167,12 +171,12 @@ impl Desk {
         self.typed(&letter.to_string(), chord.mods)
     }
 
-    fn typed(&mut self, text: &str, mods: ModifiersState) -> bool {
+    pub fn typed(&mut self, text: &str, mods: ModifiersState) -> bool {
         let key = WinitKey::Character(text.into());
         self.f.view.key(&mut self.f.ws, &key, Some(text), mods)
     }
 
-    fn click_editor(&mut self) {
+    pub fn click_editor(&mut self) {
         let r = self.f.view.slots.editor_rect();
         let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
         self.f.view.mouse_move(x, y);
@@ -180,7 +184,7 @@ impl Desk {
         self.f.view.mouse_up(&mut self.f.ws);
     }
 
-    fn click_tab(&mut self, document: DocumentId, close: bool) {
+    pub fn click_tab(&mut self, document: DocumentId, close: bool) {
         let places = self.f.view.slots.tab_places();
         let (_, _, body, x_box, _) = places
             .into_iter()
@@ -193,11 +197,11 @@ impl Desk {
         self.f.view.mouse_up(&mut self.f.ws);
     }
 
-    fn words(&self) -> String {
+    pub fn words(&self) -> String {
         self.f.view.slots.words()
     }
 
-    fn released(&mut self) -> Vec<DocumentId> {
+    pub fn released(&mut self) -> Vec<DocumentId> {
         std::iter::from_fn(|| self.f.view.take_pane_request())
             .map(|request| match request {
                 PaneRequest::CloseDocument(document) => document,
@@ -206,7 +210,7 @@ impl Desk {
             .collect()
     }
 
-    fn notice(&self, key: Key) -> bool {
+    pub fn notice(&self, key: Key) -> bool {
         self.f.view.slots.said() == Some(t(crate::format::lang(), key))
     }
 }

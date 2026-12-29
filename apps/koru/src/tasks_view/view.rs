@@ -362,6 +362,23 @@ pub struct ListFace {
 }
 
 impl ListFace {
+    /// Every list in the workspace's table.
+    pub fn all(table: &[koru_core::system::ListNode]) -> Vec<Self> {
+        let mut paths = koru_core::system::shared_name_paths(
+            table,
+            koru_i18n::t(crate::format::lang(), koru_i18n::Key::TaskListPathSeparator),
+        );
+        table
+            .iter()
+            .map(|node| Self {
+                id: node.entry.id,
+                name: node.entry.name.clone(),
+                color: node.entry.color.clone(),
+                path: paths.remove(&node.entry.id),
+            })
+            .collect()
+    }
+
     /// What a chip or a picker row says for this list.
     pub fn label(&self) -> String {
         match &self.path {

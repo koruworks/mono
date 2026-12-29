@@ -107,6 +107,8 @@ impl TabElement for FrondTab {}
 pub(super) enum Asked {
     Link,
     Command,
+    /// A task pressed in the tasks view.
+    Task,
     /// A tab was pressed, or came to the front when another closed.
     Tab,
 }
@@ -326,7 +328,7 @@ impl HostSlots {
 
     // ---------------------------------------------------------------- opening
 
-    fn say(&mut self, key: Key) {
+    pub fn say(&mut self, key: Key) {
         self.say_text(t(crate::format::lang(), key).to_owned());
     }
 
@@ -438,6 +440,35 @@ impl HostSlots {
             self.failed(request, Key::MiniAppOpenFailed);
             return false;
         }
+        let node = self
+            .slot
+            .as_ref()
+            .and_then(|slot| slot.pending.as_ref()?.1)
+            .filter(|_| self.asked == Asked::Task);
+        if node.is_some_and(|node| task_is_gone(doc, request.workspace, request.document, node)) {
+            self.failed(request, Key::MiniAppTaskGone);
+            return false;
+        }
+        true
+    }
+
+    /// Show the task pressed in the tasks view, in its document. `false` when
+    /// that document is on screen and the task is not in it any more.
+    pub fn open_task(
+        &mut self,
+        ws: &WorkspaceDoc,
+        document: DocumentId,
+        node: Option<NodeId>,
+    ) -> bool {
+        if let (Some(node), Some((workspace, shown))) = (node, self.editing())
+            && shown == document
+            && self.owns(ws)
+            && task_is_gone(ws, workspace, document, node)
+        {
+            self.say(Key::MiniAppTaskGone);
+            return false;
+        }
+        self.open(document, node, Asked::Task);
         true
     }
 
@@ -474,10 +505,10 @@ impl HostSlots {
                 (asked, _) => FrondEvent::DocumentOpened {
                     slot_id: self.editor_id.clone().unwrap_or_default(),
                     document_id,
-                    source: if asked == Asked::Link {
-                        OpenedBy::EditorLink
-                    } else {
-                        OpenedBy::Command
+                    source: match asked {
+                        Asked::Link => OpenedBy::EditorLink,
+                        Asked::Task => OpenedBy::TasksView,
+                        Asked::Command | Asked::Tab => OpenedBy::Command,
                     },
                 },
             });
@@ -701,6 +732,11 @@ impl HostSlots {
     }
 
     // ------------------------------------------------------------ the pointer
+
+    /// Whether a press here is on a tab, and not on the room beside them.
+    pub fn on_tab(&self, x: f32, y: f32) -> bool {
+        self.on_strip(x, y).is_some_and(|on| on != OnStrip::Nothing)
+    }
 
     pub fn in_editor(&self, x: f32, y: f32) -> bool {
         self.editor.contains(x, y)
@@ -1320,6 +1356,17 @@ impl HostSlots {
     pub fn shown_title(&self) -> Option<String> {
         self.document().map(|document| self.title(document))
     }
+}
+
+fn task_is_gone(
+    doc: &WorkspaceDoc,
+    workspace: WorkspaceId,
+    document: DocumentId,
+    node: NodeId,
+) -> bool {
+    use koru_core::tasks::refs::{TaskRefResolution, resolve_task_ref};
+    let task = EntityRef::task(workspace, document, node);
+    resolve_task_ref(doc, &task) == TaskRefResolution::NotFound
 }
 
 /// The two lines an editor with nothing in it shows.

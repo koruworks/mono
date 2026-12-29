@@ -1,5 +1,9 @@
 {
   "documents": "Documents",
   "empty.title": "Rien pour l’instant",
-  "empty.body": "Les pages et dossiers créés dans Koru apparaissent ici."
+  "empty.body": "Les pages et dossiers créés dans Koru apparaissent ici.",
+  "filter": "Rechercher une page",
+  "nothing.title": "Aucune page trouvée",
+  "nothing.body": "Essayez un autre mot.",
+  "tasks": "Tâches"
 }

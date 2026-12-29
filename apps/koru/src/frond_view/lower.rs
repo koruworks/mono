@@ -14,7 +14,7 @@ use koru_draw::theme::{self, Ink, Line, Space, Surface, roles};
 use koru_draw::{el, icons};
 use koru_frond_runtime::tree::{
     AlignTo, Badge, Button, ButtonKind, Density, Fill, FrondTree, Gap, HostSlot, IconName,
-    IconSize, Node, Scroll, SlotName, Split, Stack, TabStrip, Text, TextInk, TextRole, Tone,
+    IconSize, Input, Node, Scroll, SlotName, Split, Stack, TabStrip, Text, TextInk, TextRole, Tone,
     VirtualList, VirtualRow,
 };
 use koru_ui::button::{ActionButton, ActionStyle, Lead};
@@ -31,6 +31,8 @@ pub(super) const CHOSEN: &str = "Frond chosen";
 /// Where the window draws its own parts.
 pub(super) const TABS: &str = "Frond tabs";
 pub(super) const EDITOR: &str = "Frond editor";
+pub(super) const TASKS: &str = "Frond tasks";
+pub(super) const INPUT: &str = "Frond input";
 
 /// Rows built past each edge of the view, so a small scroll shows no gap.
 const OVERSCAN: usize = 4;
@@ -42,6 +44,9 @@ const DEEPEST_INDENT: u16 = 10;
 /// The arrow's own lane, kept by rows without one so names line up.
 const ARROW_LANE: theme::Metric = theme::Metric::new("Frond row arrow", 20.0);
 const TABS_H: theme::Metric = theme::Metric::new("CAPTION_H", theme::CAPTION_H);
+const INPUT_H: theme::Metric = theme::Metric::new("Frond input", ActionButton::H);
+/// The narrowest a field is, where nothing stretches it.
+const INPUT_MIN: theme::Metric = theme::Metric::new("Frond input width", 120.0);
 
 static ROW_STATES: el::StateRecipe = el::StateRecipe {
     name: "frond row",
@@ -75,8 +80,10 @@ pub(super) enum Target {
     Row { list: String, index: usize },
     Arrow { list: String, index: usize },
     Scroll(String),
+    Input(String),
     Tabs,
     Editor,
+    Tasks,
 }
 
 /// A key for something a Frond named. Its ids are its own strings.
@@ -241,10 +248,21 @@ impl Lists {
 
 /// A tree of elements, and what its keys mean.
 pub(super) struct Lowered {
+    /// What the Frond put in the caption, if anything.
+    pub caption: Option<el::El>,
     pub el: el::El,
     pub targets: HashMap<el::Key, Target>,
     /// Where Tab stops, in reading order. A list is one stop.
     pub stops: Vec<el::Key>,
+}
+
+/// What Koru's own parts say when they have nothing to show.
+#[derive(Copy, Clone, Default)]
+pub(super) struct Vacant<'a> {
+    /// The editor's two lines, when no document is open in it.
+    pub editor: Option<(&'a str, &'a str)>,
+    /// Why there is no task list.
+    pub tasks: Option<&'a str>,
 }
 
 pub(super) fn lower(
@@ -252,19 +270,22 @@ pub(super) fn lower(
     lists: &Lists,
     engine: &mut TextEngine,
     width: f32,
-    nothing_open: Option<(&str, &str)>,
+    vacant: Vacant<'_>,
 ) -> Lowered {
     let mut lowering = Lowering {
         lists,
         engine,
         width,
-        nothing_open,
+        vacant,
         targets: HashMap::new(),
         stops: Vec::new(),
         words: 0,
+        in_row: false,
     };
+    let caption = tree.caption.as_ref().map(|node| lowering.node(node).fill());
     let el = lowering.node(&tree.root).fill();
     Lowered {
+        caption,
         el,
         targets: lowering.targets,
         stops: lowering.stops,
@@ -275,10 +296,11 @@ struct Lowering<'a> {
     lists: &'a Lists,
     engine: &'a mut TextEngine,
     width: f32,
-    /// What the editor says when no document is open in it.
-    nothing_open: Option<(&'a str, &'a str)>,
+    vacant: Vacant<'a>,
     targets: HashMap<el::Key, Target>,
     stops: Vec<el::Key>,
+    /// The node being made is one of a row's, side by side with others.
+    in_row: bool,
     /// Texts so far: they carry no id, so each is known by its place.
     words: usize,
 }
@@ -326,9 +348,9 @@ fn glyph(icon: IconName) -> char {
 impl Lowering<'_> {
     fn node(&mut self, node: &Node) -> el::El {
         match node {
-            Node::Column(stack) => self.stack(el::col("Frond column"), stack),
-            Node::Row(stack) => self.stack(el::row("Frond row stack"), stack),
-            Node::Box(stack) => self.stack(el::col("Frond box"), stack),
+            Node::Column(stack) => self.stack(el::col("Frond column"), stack, false),
+            Node::Row(stack) => self.stack(el::row("Frond row stack"), stack, true),
+            Node::Box(stack) => self.stack(el::col("Frond box"), stack, false),
             Node::Spacer(_) => el::spacer(),
             Node::Divider(_) => el::divider(Line::Divider),
             Node::Text(text) => self.text(text),
@@ -344,17 +366,19 @@ impl Lowering<'_> {
             .ink(ink(icon.ink.unwrap_or(TextInk::Secondary))),
             Node::Badge(badge) => self.badge(badge),
             Node::Button(button) => self.button(button),
+            Node::Input(input) => self.input(input),
             Node::VirtualList(list) => self.list(list),
             Node::Split(split) => self.split(split),
             Node::Scroll(scroll) => self.scroll(scroll),
             Node::TabStrip(strip) => self.tabs(strip),
             Node::HostSlot(slot) => match slot.slot {
                 SlotName::DocumentEditor => self.editor(slot),
+                SlotName::TasksView => self.tasks(slot),
             },
         }
     }
 
-    fn stack(&mut self, mut el: el::El, stack: &Stack) -> el::El {
+    fn stack(&mut self, mut el: el::El, stack: &Stack, row: bool) -> el::El {
         el = el.gap(space(stack.gap.unwrap_or(Gap::None)));
         el = el.pad(space(stack.pad.unwrap_or(Gap::None)));
         el = match stack.align {
@@ -380,6 +404,7 @@ impl Lowering<'_> {
             el = el.fill();
         }
         for child in &stack.children {
+            self.in_row = row;
             let child = self.node(child);
             el = el.child(child);
         }
@@ -389,6 +414,7 @@ impl Lowering<'_> {
     fn split(&mut self, split: &Split) -> el::El {
         let mut el = el::row("Frond split").items_stretch();
         for (index, child) in split.children.iter().enumerate() {
+            self.in_row = false;
             let side = el::col("Frond split side")
                 .items_stretch()
                 .child(self.node(child).fill());
@@ -427,6 +453,7 @@ impl Lowering<'_> {
             .gap(space(scroll.gap.unwrap_or(Gap::None)))
             .pad(space(scroll.pad.unwrap_or(Gap::None)));
         for child in &scroll.children {
+            self.in_row = false;
             let child = self.node(child);
             inside = inside.child(child);
         }
@@ -436,11 +463,12 @@ impl Lowering<'_> {
     fn tabs(&mut self, strip: &TabStrip) -> el::El {
         let at = key("tabs", &[&strip.id]);
         self.targets.insert(at, Target::Tabs);
-        el::row(TABS)
+        let el = el::row(TABS)
             .h(TABS_H)
             .id(at)
             .semantics(el::Role::Group)
-            .name(koru_i18n::Key::A11yTabs)
+            .name(koru_i18n::Key::A11yTabs);
+        if self.in_row { el.fill() } else { el }
     }
 
     fn editor(&mut self, slot: &HostSlot) -> el::El {
@@ -451,21 +479,61 @@ impl Lowering<'_> {
             .id(at)
             .semantics(el::Role::Group)
             .name_text("");
-        match self.nothing_open {
+        match self.vacant.editor {
             None => el,
             Some((title, body)) => {
-                el.child(SidebarEmptyState::new(icons::DOCUMENT, title, body).el(
-                    self.engine,
-                    self.width,
-                    EmptyStateKeys {
-                        container: key("nothing-open", &[&slot.id]),
-                        action: None,
-                    },
-                    None,
-                    false,
-                ))
+                let at = key("nothing-open", &[&slot.id]);
+                el.child(self.nothing(icons::DOCUMENT, title, body, at))
             }
         }
+    }
+
+    fn tasks(&mut self, slot: &HostSlot) -> el::El {
+        let at = key("tasks", &[&slot.id]);
+        self.targets.insert(at, Target::Tasks);
+        let el = el::col(TASKS)
+            .fill()
+            .id(at)
+            .semantics(el::Role::Group)
+            .name(koru_i18n::Key::A11yTasksHeading);
+        match self.vacant.tasks {
+            None => el,
+            Some(why) => {
+                let at = key("no-tasks", &[&slot.id]);
+                el.child(self.nothing(icons::CHECK_SQUARE, why, "", at))
+            }
+        }
+    }
+
+    fn nothing(&mut self, icon: char, title: &str, body: &str, container: el::Key) -> el::El {
+        SidebarEmptyState::new(icon, title, body).el(
+            self.engine,
+            self.width,
+            EmptyStateKeys {
+                container,
+                action: None,
+            },
+            None,
+            false,
+        )
+    }
+
+    /// The window draws the field and its words here.
+    fn input(&mut self, input: &Input) -> el::El {
+        let at = key("input", &[&input.id]);
+        self.targets.insert(at, Target::Input(input.id.clone()));
+        self.stops.push(at);
+        let el = el::row(INPUT)
+            .h(INPUT_H)
+            .min_w(INPUT_MIN)
+            .id(at)
+            .hit()
+            .focusable()
+            .action(el::Action::Click)
+            .action(el::Action::Focus)
+            .semantics(el::Role::TextInput)
+            .name_text(input.placeholder.clone().unwrap_or_default());
+        if self.in_row { el.fill() } else { el }
     }
 
     fn text(&mut self, text: &Text) -> el::El {
@@ -565,16 +633,7 @@ impl Lowering<'_> {
         if title.is_empty() && body.is_empty() {
             return el;
         }
-        el.child(SidebarEmptyState::new(icons::DOCUMENT, title, body).el(
-            self.engine,
-            self.width,
-            EmptyStateKeys {
-                container: at,
-                action: None,
-            },
-            None,
-            false,
-        ))
+        el.child(self.nothing(icons::DOCUMENT, title, body, at))
     }
 
     fn row(&mut self, list: &VirtualList, index: usize) -> el::El {

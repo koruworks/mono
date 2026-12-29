@@ -1,5 +1,9 @@
 {
   "documents": "Dokumente",
   "empty.title": "Noch nichts hier",
-  "empty.body": "Seiten und Ordner, die Sie in Koru anlegen, erscheinen hier."
+  "empty.body": "Seiten und Ordner, die Sie in Koru anlegen, erscheinen hier.",
+  "filter": "Seite suchen",
+  "nothing.title": "Keine Seiten gefunden",
+  "nothing.body": "Versuchen Sie ein anderes Wort.",
+  "tasks": "Aufgaben"
 }

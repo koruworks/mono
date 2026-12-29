@@ -80,7 +80,17 @@ words!(Tone { Neutral = "neutral", Accent = "accent", Attention = "attention" })
 words!(ButtonKind { Primary = "primary", Secondary = "secondary", Ghost = "ghost" });
 words!(
     /// A part of Koru placed whole inside a Frond.
-    SlotName { DocumentEditor = "document_editor" }
+    SlotName { DocumentEditor = "document_editor", TasksView = "tasks_view" }
+);
+words!(
+    /// One of Koru's own queues of tasks.
+    BucketName {
+        Today = "today",
+        Next = "next",
+        Upcoming = "upcoming",
+        Later = "later",
+        Completed = "completed",
+    }
 );
 words!(Density { Compact = "compact", Comfortable = "comfortable" });
 
@@ -175,6 +185,24 @@ pub struct VirtualRow {
     pub expanded: bool,
 }
 
+/// A line to type in. **What is typed is Koru's to keep**: a Frond hears it as
+/// `input` events and can only clear it, by giving `resetToken` another value.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Input {
+    pub id: String,
+    /// Shown while the field is empty, and its name for a screen reader.
+    pub placeholder: Option<String>,
+    pub reset_token: Option<ResetToken>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum ResetToken {
+    Count(i64),
+    Word(String),
+}
+
 /// Two parts side by side. The first has `width`, or `ratio` of the room, or
 /// half of it.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -215,12 +243,29 @@ pub struct TabStrip {
 pub struct HostSlot {
     pub id: String,
     pub slot: SlotName,
+    /// `tasks_view` only: the queue it shows, or else the list. Neither is
+    /// today's.
+    pub bucket: Option<BucketName>,
+    pub list_id: Option<String>,
 }
 
 impl HostSlot {
     pub const fn capability(&self) -> Capability {
         match self.slot {
             SlotName::DocumentEditor => Capability::HostDocumentEditor,
+            SlotName::TasksView => Capability::HostTasksView,
+        }
+    }
+
+    fn check(&self) -> Result<(), FrondError> {
+        let refuse = |detail: &str| Err(FrondError::new(Code::InvalidSlotProps, detail));
+        match (self.slot, &self.bucket, &self.list_id) {
+            (SlotName::DocumentEditor, None, None) => Ok(()),
+            (SlotName::DocumentEditor, ..) => refuse("a document_editor has no bucket or listId"),
+            (SlotName::TasksView, Some(_), Some(_)) => {
+                refuse("a tasks_view has a bucket or a listId, not both")
+            }
+            (SlotName::TasksView, _, list) => text("listId", list.as_deref().unwrap_or_default()),
         }
     }
 }
@@ -241,6 +286,7 @@ pub enum Node {
     Icon(Icon),
     Badge(Badge),
     Button(Button),
+    Input(Input),
     VirtualList(VirtualList),
     Split(Split),
     Scroll(Scroll),
@@ -260,6 +306,7 @@ impl Node {
             | Self::Icon(_)
             | Self::Badge(_)
             | Self::Button(_)
+            | Self::Input(_)
             | Self::VirtualList(_)
             | Self::TabStrip(_)
             | Self::HostSlot(_) => &[],
@@ -271,6 +318,9 @@ impl Node {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FrondTree {
+    /// What the Frond puts in the window's caption, between its left edge and
+    /// Koru's own controls. Without it the Frond's name is there.
+    pub caption: Option<Node>,
     pub root: Node,
 }
 
@@ -294,6 +344,7 @@ impl FrondTree {
     /// Every node, in reading order.
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
         let mut left = vec![&self.root];
+        left.extend(&self.caption);
         std::iter::from_fn(move || {
             let node = left.pop()?;
             left.extend(node.children().iter().rev());
@@ -332,6 +383,11 @@ impl FrondTree {
 
     fn check(&self) -> Result<TreeCounts, FrondError> {
         let mut check = Check::default();
+        if let Some(caption) = &self.caption {
+            check.no_room = Some("the caption");
+            check.node(caption, 1)?;
+            check.no_room = None;
+        }
         check.node(&self.root, 1)?;
         Ok(check.counts)
     }
@@ -343,8 +399,8 @@ struct Check<'a> {
     ids: HashSet<&'a str>,
     tabs: bool,
     slots: HashSet<SlotName>,
-    /// Inside a [`Scroll`], where nothing has a height of its own to fill.
-    scrolled: bool,
+    /// Inside what has no height to give, and its name.
+    no_room: Option<&'static str>,
 }
 
 impl<'a> Check<'a> {
@@ -385,6 +441,16 @@ impl<'a> Check<'a> {
                 self.id(&button.id)?;
                 text("label", &button.label)?;
             }
+            Node::Input(input) => {
+                self.id(&input.id)?;
+                text(
+                    "placeholder",
+                    input.placeholder.as_deref().unwrap_or_default(),
+                )?;
+                if let Some(ResetToken::Word(word)) = &input.reset_token {
+                    text("resetToken", word)?;
+                }
+            }
             Node::VirtualList(list) => {
                 self.fills("VirtualList")?;
                 self.list(list)?;
@@ -408,11 +474,11 @@ impl<'a> Check<'a> {
                 self.fills("Scroll")?;
                 self.id(&scroll.id)?;
                 text("label", scroll.label.as_deref().unwrap_or_default())?;
-                self.scrolled = true;
+                self.no_room = Some("a Scroll");
                 for child in &scroll.children {
                     self.node(child, depth + 1)?;
                 }
-                self.scrolled = false;
+                self.no_room = None;
             }
             Node::TabStrip(strip) => {
                 self.id(&strip.id)?;
@@ -423,6 +489,7 @@ impl<'a> Check<'a> {
             Node::HostSlot(slot) => {
                 self.fills("HostSlot")?;
                 self.id(&slot.id)?;
+                slot.check()?;
                 if !self.slots.insert(slot.slot) {
                     return Err(invalid(format!(
                         "more than one HostSlot \"{}\"",
@@ -434,12 +501,13 @@ impl<'a> Check<'a> {
         Ok(())
     }
 
-    /// What takes the room it is given has none to take inside a [`Scroll`].
+    /// What takes the room it is given has none to take inside a [`Scroll`] or
+    /// in the caption.
     fn fills(&self, name: &str) -> Result<(), FrondError> {
-        if self.scrolled {
-            return Err(invalid(format!("a {name} cannot be inside a Scroll")));
+        match self.no_room {
+            Some(place) => Err(invalid(format!("a {name} cannot be inside {place}"))),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     fn list(&mut self, list: &'a VirtualList) -> Result<(), FrondError> {
@@ -555,6 +623,48 @@ mod tests {
             r#"{"type":"Split","ratio":2,"children":[{"type":"Spacer"},{"type":"Spacer"}]}"#.into(),
         ] {
             assert_eq!(code(&refused), Code::TreeInvalid, "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_tasks_view_shows_a_queue_or_a_list_and_an_editor_neither() {
+        let slot = |rest: &str| format!(r#"{{"type":"HostSlot","id":"t","slot":{rest}}}"#);
+        for allowed in [
+            r#""tasks_view""#,
+            r#""tasks_view","bucket":"upcoming""#,
+            r#""tasks_view","listId":"x""#,
+        ] {
+            assert!(FrondTree::parse(&format!("{{\"root\":{}}}", slot(allowed))).is_ok());
+        }
+        for refused in [
+            r#""tasks_view","bucket":"today","listId":"x""#,
+            r#""document_editor","bucket":"today""#,
+            r#""document_editor","listId":"x""#,
+        ] {
+            assert_eq!(code(&slot(refused)), Code::InvalidSlotProps, "{refused}");
+        }
+        assert_eq!(
+            code(&slot(r#""tasks_view","bucket":"soon""#)),
+            Code::TreeInvalid
+        );
+    }
+
+    #[test]
+    fn the_caption_holds_tabs_and_controls_and_nothing_that_needs_height() {
+        let tree = |caption: &str| {
+            FrondTree::parse(&format!(
+                r#"{{"caption":{caption},"root":{{"type":"Input","id":"find","resetToken":1}}}}"#
+            ))
+        };
+        let (tabs, counts) = tree(r#"{"type":"TabStrip","id":"tabs"}"#).unwrap();
+        assert_eq!(counts.nodes, 2);
+        assert_eq!(tabs.tab_strip().unwrap().id, "tabs");
+        for refused in [
+            r#"{"type":"VirtualList","id":"l"}"#,
+            r#"{"type":"HostSlot","id":"e","slot":"document_editor"}"#,
+            r#"{"type":"Button","id":"find","label":"the root has this id"}"#,
+        ] {
+            assert_eq!(tree(refused).unwrap_err().code, Code::TreeInvalid);
         }
     }
 

@@ -41,6 +41,9 @@ pub enum Code {
     TreeInvalid,
     /// `render` returned a tree past one of the bounds.
     TreeTooLarge,
+    /// A `HostSlot` was given a pair of settings, or one, that its part of
+    /// Koru does not take.
+    InvalidSlotProps,
     /// The engine itself could not be started.
     EngineUnavailable,
 }
@@ -63,6 +66,7 @@ impl Code {
             Self::TooManyCommands => "too_many_commands",
             Self::TreeInvalid => "tree_invalid",
             Self::TreeTooLarge => "tree_too_large",
+            Self::InvalidSlotProps => "invalid_slot_props",
             Self::EngineUnavailable => "engine_unavailable",
         }
     }

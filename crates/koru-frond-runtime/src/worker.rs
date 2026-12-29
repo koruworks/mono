@@ -179,7 +179,18 @@ impl Turn {
             for message in std::iter::once(first).chain(inbox.try_iter()) {
                 match message {
                     ToWorker::Data(new) => data = Some(new),
-                    ToWorker::Event(generation, event) => events.push((generation, event)),
+                    ToWorker::Event(generation, event) => {
+                        // Typing goes faster than some scripts: only what the
+                        // field holds now is news.
+                        if let FrondEvent::Input { id, .. } = &event
+                            && let Some((at, FrondEvent::Input { id: last, .. })) = events.last()
+                            && *at == generation
+                            && last == id
+                        {
+                            events.pop();
+                        }
+                        events.push((generation, event));
+                    }
                     ToWorker::Reload => reload = true,
                 }
             }

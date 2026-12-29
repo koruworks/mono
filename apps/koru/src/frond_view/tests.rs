@@ -29,6 +29,7 @@ const STARTER: [(&str, &str); 3] = [
 ];
 
 mod slots;
+mod tasks;
 
 struct Fixture {
     view: FrondView,
@@ -164,7 +165,10 @@ fn a_press_on_a_folder_opens_it_and_puts_the_keyboard_there() {
 #[test]
 fn the_keyboard_reaches_the_list_opens_a_folder_and_picks_what_is_in_it() {
     let mut f = Fixture::started();
-    assert!(f.key(NamedKey::Tab));
+    // The button, the field, and then the list, which is one stop.
+    for _ in 0..3 {
+        assert!(f.key(NamedKey::Tab));
+    }
     assert_eq!(f.view.shown_focus(), Some(f.row(&f.folder)));
     assert!(f.key(NamedKey::ArrowRight));
     f.until(|f| f.shows(&f.page));
@@ -177,6 +181,8 @@ fn the_keyboard_reaches_the_list_opens_a_folder_and_picks_what_is_in_it() {
     assert_eq!(request.document, f.page.id);
     let node = f.view.frame.node(page).unwrap();
     assert_ne!(node.selected, Some(true), "not marked before it is open");
+    assert!(f.key(NamedKey::F6));
+    assert!(f.view.in_tasks());
     assert!(f.key(NamedKey::F6));
     assert_eq!(f.view.shown_focus(), Some(CLASSIC));
 }

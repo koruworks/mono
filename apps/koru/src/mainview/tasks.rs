@@ -62,6 +62,8 @@ fn tasks_target_of(tab: &Tab) -> Option<RailTarget> {
     }
 }
 
+pub(crate) use super::task_events::TaskEvents;
+
 impl MainView {
     /// Every split's selected tab is visible, regardless of keyboard focus.
     /// Hidden tabs keep their invalidation but contribute no request or clock.
@@ -446,122 +448,20 @@ impl MainView {
                 }
                 self.open_subject_menu(subject, items, to_window(at));
             }
-            crate::tasks_view::Request::Complete {
-                document,
-                node,
-                completed,
-            } => self.queue_task_command(
-                TaskCommand::Complete {
-                    document,
-                    node,
-                    completed,
-                },
-                false,
-            ),
-            crate::tasks_view::Request::Capture {
-                title,
-                due,
-                list,
-                priority,
-                rank,
-            } => self.queue_task_command(
-                TaskCommand::Create {
-                    title,
-                    due,
-                    list,
-                    priority,
-                    rank,
-                },
-                false,
-            ),
-            // **Membership is an ordinary task command**, queued beside the
-            // ticks and the captures — so it is written into the task's own
-            // document by the one door, and the page and the rail are asked
-            // again the moment it lands.
-            crate::tasks_view::Request::SetList {
-                document,
-                node,
-                list,
-            } => self.queue_task_command(
-                TaskCommand::SetList {
-                    document,
-                    node,
-                    list,
-                },
-                false,
-            ),
-            // **The two in-place writes leave by the same door.** The page's
-            // calendar and priority picker answer a request; this is the one
-            // place a request becomes a task command, so there is no second
-            // road from a picker to the host.
-            crate::tasks_view::Request::SetDue {
-                document,
-                node,
-                due,
-            } => self.queue_task_command(
-                TaskCommand::SetDue {
-                    document,
-                    node,
-                    due,
-                },
-                false,
-            ),
-            crate::tasks_view::Request::SetPriority {
-                document,
-                node,
-                priority,
-            } => self.queue_task_command(
-                TaskCommand::SetPriority {
-                    document,
-                    node,
-                    priority,
-                },
-                false,
-            ),
-            // **A batch is a run of ordinary edits**, each through its own
-            // door, so the rail's numbers and the page's echoes see every
-            // one of them exactly as they see one.
-            crate::tasks_view::Request::SetColor {
-                document,
-                node,
-                color,
-            } => self.queue_task_command(
-                TaskCommand::SetColor {
-                    document,
-                    node,
-                    color,
-                },
-                false,
-            ),
-            // **A drag's ranks leave by the same door**, one per moved row.
-            crate::tasks_view::Request::SetRank {
-                document,
-                node,
-                rank,
-            } => self.queue_task_command(
-                TaskCommand::SetRank {
-                    document,
-                    node,
-                    rank,
-                },
-                false,
-            ),
-            // **A rename leaves by the same door** as every other edit.
-            crate::tasks_view::Request::Retitle {
-                document,
-                node,
-                title,
-            } => self.queue_task_command(
-                TaskCommand::Retitle {
-                    document,
-                    node,
-                    title,
-                },
-                false,
-            ),
-            crate::tasks_view::Request::Many(requests) => {
-                for request in requests {
-                    self.handle_tasks_request(request);
+            // **Every edit leaves by one door**, a batch as a run of ordinary
+            // edits, so the rail's numbers and the page's echoes see each of
+            // them exactly as they see one.
+            request @ (crate::tasks_view::Request::Complete { .. }
+            | crate::tasks_view::Request::Capture { .. }
+            | crate::tasks_view::Request::SetList { .. }
+            | crate::tasks_view::Request::SetDue { .. }
+            | crate::tasks_view::Request::SetPriority { .. }
+            | crate::tasks_view::Request::SetColor { .. }
+            | crate::tasks_view::Request::SetRank { .. }
+            | crate::tasks_view::Request::Retitle { .. }
+            | crate::tasks_view::Request::Many(_)) => {
+                for command in crate::tasks_view::commands::of(request) {
+                    self.queue_task_command(command, false);
                 }
             }
             // The page's `+`: the note inline, and files as context.
@@ -1856,20 +1756,7 @@ impl MainView {
             return false;
         }
         let documents = workspace.task_list_documents();
-        let mut paths = koru_core::system::shared_name_paths(
-            &self.list_table,
-            koru_i18n::t(crate::format::lang(), koru_i18n::Key::TaskListPathSeparator),
-        );
-        let lists: Vec<crate::tasks_view::ListFace> = self
-            .list_table
-            .iter()
-            .map(|node| crate::tasks_view::ListFace {
-                id: node.entry.id,
-                name: node.entry.name.clone(),
-                color: node.entry.color.clone(),
-                path: paths.remove(&node.entry.id),
-            })
-            .collect();
+        let lists = crate::tasks_view::ListFace::all(&self.list_table);
         let mut changed = false;
         self.each_tab_mut(|tab| {
             if let TabView::MiniApp(app) = &mut tab.view {

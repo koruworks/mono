@@ -23,6 +23,12 @@ pub enum FrondEvent {
         item_id: String,
         expanded: bool,
     },
+    /// What is in a text field now. Said once for a run of quick typing, with
+    /// the last of it.
+    Input {
+        id: String,
+        value: String,
+    },
     /// A tab was brought to the front. `id` is the strip's.
     TabSelected {
         id: String,
@@ -49,6 +55,8 @@ pub enum OpenedBy {
     EditorLink,
     /// `koru.openDocument`.
     Command,
+    /// A task pressed in the tasks view.
+    TasksView,
 }
 
 /// What a Frond asked Koru to do. **Koru does it, in its own time**: nothing

@@ -1,8 +1,10 @@
 # Research Lab
 
 A starter Frond: a Koru window described in JavaScript. It lists the
-workspace's pages and folders; folders open and close, and picking a page opens
-it in a tab beside the list, in Koru's own editor.
+workspace's pages and folders, with a field to find one by its name. Folders
+open and close, and picking a page opens it in a tab beside the list, in Koru's
+own editor. Today's tasks are beside that, in Koru's own task list: a task
+opens where it was written, and **Tasks** hides or shows them.
 
 ```powershell
 $env:KORU_ENABLE_FROND = "1"

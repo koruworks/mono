@@ -64,6 +64,7 @@
 pub mod accessibility;
 mod body;
 mod capture;
+pub mod commands;
 mod draw;
 pub mod echo;
 mod heading;

@@ -20,6 +20,8 @@
 //! reconnected, a Store that restarted — so the worst case is what the
 //! ordinary case used to be.
 //!
+//! A Frond's window listens the same way for the tasks it shows.
+//!
 //! One live tail per window, filtered by name at the Store, on a thread of
 //! its own; nothing here runs on the frame.
 
@@ -38,7 +40,7 @@ const TASKS_CHANGED: &str = "projection.tasks.changed";
 type Changed = Arc<Mutex<HashSet<uuid::Uuid>>>;
 
 #[derive(Default)]
-pub(super) struct TaskEvents {
+pub(crate) struct TaskEvents {
     client: Option<koru_api_client::Client>,
     wake: Option<Waker>,
     changed: Changed,
@@ -51,14 +53,14 @@ pub(super) struct TaskEvents {
 
 impl TaskEvents {
     /// Cache a clone of the already-discovered client. No I/O here.
-    pub(super) fn set_client(&mut self, client: Option<koru_api_client::Client>) {
+    pub(crate) fn set_client(&mut self, client: Option<koru_api_client::Client>) {
         if self.client.is_none() {
             self.client = client;
         }
         self.ensure_subscription();
     }
 
-    pub(super) fn set_waker(&mut self, wake: Waker) {
+    pub(crate) fn set_waker(&mut self, wake: Waker) {
         self.wake = Some(wake);
         self.ensure_subscription();
     }
@@ -67,7 +69,7 @@ impl TaskEvents {
     /// Answers once per batch: what arrived is forgotten on the way out,
     /// another workspace's news included — a window that later shows that
     /// workspace asks afresh when it does.
-    pub(super) fn take_changed(&mut self, workspace: Option<koru_core::WorkspaceId>) -> bool {
+    pub(crate) fn take_changed(&mut self, workspace: Option<koru_core::WorkspaceId>) -> bool {
         if let Some(receiver) = &self.arriving
             && let Ok(subscription) = receiver.try_recv()
         {
@@ -83,7 +85,7 @@ impl TaskEvents {
 
     /// Whether the tail is up: the Store's events are being heard, so the
     /// surfaces' own timers can stand back to being a safety net.
-    pub(super) fn live(&self) -> bool {
+    pub(crate) fn live(&self) -> bool {
         self.subscription.is_some()
     }
 

@@ -1,11 +1,11 @@
-// Research Lab: the workspace's pages and folders in a sidebar, and the pages
-// you opened beside it, in tabs.
+// Research Lab: the workspace's pages and folders in a sidebar with a filter,
+// the pages you opened beside it, in tabs, and today's tasks.
 //
 // Koru calls three functions. `init` makes the state, `onEvent` answers what a
 // person did with the next state, and `render` says what the window is made of.
 
 export function init() {
-  return { open: [], active: null };
+  return { open: [], active: null, filter: "", tasks: true };
 }
 
 function toggled(state, id, expanded) {
@@ -26,6 +26,10 @@ export function onEvent(state, event, koru) {
     }
     case "toggle_expand":
       return toggled(state, event.itemId, event.expanded);
+    case "input":
+      return { ...state, filter: event.value };
+    case "click":
+      return event.id === "show-tasks" ? { ...state, tasks: !state.tasks } : state;
     case "document_opened":
     case "tab_selected":
       return { ...state, active: event.documentId };
@@ -66,6 +70,46 @@ function rows(state, koru) {
   return shown;
 }
 
+// With a filter there is no tree: the pages whose names have the word in them,
+// each with the folder it is in.
+function found(state, koru, word) {
+  const docs = koru.documents();
+  const names = new Map(docs.map((doc) => [doc.id, doc.title]));
+  return docs
+    .filter((doc) => doc.kind !== "folder" && doc.title.toLocaleLowerCase().includes(word))
+    .map((doc) => ({
+      id: doc.id,
+      label: doc.title,
+      secondary: names.get(doc.parentId),
+      icon: "page",
+      selected: doc.id === state.active,
+    }));
+}
+
+function pages(state, koru) {
+  const word = state.filter.trim().toLocaleLowerCase();
+  const empty = word === "" ? "empty" : "nothing";
+  return {
+    type: "VirtualList",
+    id: "documents",
+    label: koru.t("documents"),
+    emptyTitle: koru.t(`${empty}.title`),
+    emptyBody: koru.t(`${empty}.body`),
+    items: word === "" ? rows(state, koru) : found(state, koru, word),
+  };
+}
+
+const editor = {
+  type: "Column",
+  align: "stretch",
+  children: [
+    { type: "TabStrip", id: "tabs" },
+    { type: "HostSlot", id: "editor", slot: "document_editor" },
+  ],
+};
+
+const today = { type: "HostSlot", id: "today", slot: "tasks_view", bucket: "today" };
+
 export function render(state, koru) {
   return {
     root: {
@@ -80,25 +124,29 @@ export function render(state, koru) {
           gap: "m",
           align: "stretch",
           children: [
-            { type: "Text", role: "heading", text: koru.workspace().name },
             {
-              type: "VirtualList",
-              id: "documents",
-              label: koru.t("documents"),
-              emptyTitle: koru.t("empty.title"),
-              emptyBody: koru.t("empty.body"),
-              items: rows(state, koru),
+              type: "Row",
+              gap: "s",
+              align: "center",
+              children: [
+                { type: "Text", role: "heading", text: koru.workspace().name, grow: true },
+                {
+                  type: "Button",
+                  id: "show-tasks",
+                  label: koru.t("tasks"),
+                  kind: "ghost",
+                  icon: "task",
+                  selected: state.tasks,
+                },
+              ],
             },
+            { type: "Input", id: "filter", placeholder: koru.t("filter") },
+            pages(state, koru),
           ],
         },
-        {
-          type: "Column",
-          align: "stretch",
-          children: [
-            { type: "TabStrip", id: "tabs" },
-            { type: "HostSlot", id: "editor", slot: "document_editor" },
-          ],
-        },
+        state.tasks
+          ? { type: "Split", ratio: 0.55, divider: true, children: [editor, today] }
+          : editor,
       ],
     },
   };

@@ -7052,13 +7052,15 @@ pub enum Key {
     FrondDocumentInTrash,
     FrondNothingOpen,
     FrondNothingOpenBody,
+    FrondTasksOff,
+    FrondTaskListNotFound,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 5222] = [
+    pub const ALL: [Key; 5224] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -12281,6 +12283,8 @@ impl Key {
         Key::FrondDocumentInTrash,
         Key::FrondNothingOpen,
         Key::FrondNothingOpenBody,
+        Key::FrondTasksOff,
+        Key::FrondTaskListNotFound,
     ];
 }
 
@@ -31557,4 +31561,6 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::FrondDocumentInTrash, en: "That page is in the Trash.", es: "Esa página está en la papelera.", pt_br: "Essa página está na Lixeira.", de: "Diese Seite liegt im Papierkorb.", fr: "Cette page est dans la corbeille.", ar: "هذه الصفحة في سلة المهملات.", zh_hans: "该页面在回收站中。", ja: "そのページはゴミ箱にあります。" },
     Row { key: Key::FrondNothingOpen, en: "Nothing open", es: "Nada abierto", pt_br: "Nada aberto", de: "Nichts geöffnet", fr: "Rien d’ouvert", ar: "لا شيء مفتوح", zh_hans: "未打开任何内容", ja: "何も開いていません" },
     Row { key: Key::FrondNothingOpenBody, en: "Pick a page to read or write it here.", es: "Elige una página para leerla o escribir en ella aquí.", pt_br: "Escolha uma página para ler ou escrever aqui.", de: "Wählen Sie eine Seite, um sie hier zu lesen oder zu bearbeiten.", fr: "Choisissez une page pour la lire ou l’écrire ici.", ar: "اختر صفحة لقراءتها أو الكتابة فيها هنا.", zh_hans: "选择一个页面，即可在此阅读或编写。", ja: "ページを選ぶと、ここで読んだり書いたりできます。" },
+    Row { key: Key::FrondTasksOff, en: "Tasks are turned off", es: "Las tareas están desactivadas", pt_br: "As tarefas estão desativadas", de: "Aufgaben sind deaktiviert", fr: "Les tâches sont désactivées", ar: "المهام متوقفة", zh_hans: "任务已关闭", ja: "タスクはオフになっています" },
+    Row { key: Key::FrondTaskListNotFound, en: "Task list not found", es: "No se encontró la lista de tareas", pt_br: "Lista de tarefas não encontrada", de: "Aufgabenliste nicht gefunden", fr: "Liste de tâches introuvable", ar: "لم يتم العثور على قائمة المهام", zh_hans: "找不到任务列表", ja: "タスクリストが見つかりません" },
 ];

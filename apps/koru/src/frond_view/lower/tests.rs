@@ -25,6 +25,7 @@ fn row(n: usize) -> VirtualRow {
 
 fn tree(rows: std::ops::Range<usize>) -> FrondTree {
     FrondTree {
+        caption: None,
         root: Node::Column(Stack {
             children: vec![Node::VirtualList(VirtualList {
                 id: "docs".into(),
@@ -50,7 +51,7 @@ fn draw(tree: &FrondTree, lists: &mut Lists) -> Drawn {
     let mut engine = TextEngine::new();
     let mut cache = el::TextCache::default();
     lists.follow(tree, VIEW.h);
-    let lowered = lower(tree, lists, &mut engine, VIEW.w, None);
+    let lowered = lower(tree, lists, &mut engine, VIEW.w, Vacant::default());
     let frame = lowered
         .el
         .layout(&mut engine, &mut cache, VIEW, el::FrameCx::root());
@@ -125,6 +126,7 @@ fn a_list_that_is_gone_is_forgotten_and_one_that_shrank_is_not_left_blank() {
     lists.follow(&tree(0..3), VIEW.h);
     assert_eq!(lists.get("docs").unwrap().list.scroll, 0.0);
     let bare = FrondTree {
+        caption: None,
         root: Node::Column(Stack::default()),
     };
     lists.follow(&bare, VIEW.h);

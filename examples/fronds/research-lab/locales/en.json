@@ -1,5 +1,9 @@
 {
   "documents": "Documents",
   "empty.title": "Nothing here yet",
-  "empty.body": "Pages and folders you make in Koru show up here."
+  "empty.body": "Pages and folders you make in Koru show up here.",
+  "filter": "Find a page",
+  "nothing.title": "No pages found",
+  "nothing.body": "Try a different word.",
+  "tasks": "Tasks"
 }

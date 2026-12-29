@@ -3143,6 +3143,10 @@ pub(super) const ROOTS: &[Root] = &[
             ("accessibility", Module::Records(&["C-TASKS-VIEW"])),
             ("body", Module::Records(&["C-TASKS-VIEW"])),
             ("capture", Module::Records(&["C-TASKS-VIEW"])),
+            (
+                "commands",
+                Module::Excluded("data: the task commands an edit on the page is; draws nothing"),
+            ),
             ("draw", Module::Records(&["C-TASKS-VIEW"])),
             (
                 "echo",

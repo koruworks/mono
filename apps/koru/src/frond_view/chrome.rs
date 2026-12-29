@@ -28,9 +28,15 @@ const LIGHTS_W: theme::Metric =
     theme::Metric::new("traffic lights", koru_window::traffic_lights::LANE_W);
 const CHIP_W: theme::Metric = theme::Metric::new("CHIP_W", status_chip::CHIP_W);
 
-/// The caption. The window's own buttons are drawn over the room kept for
+/// The caption, with the Frond's own part of it, or its name. The window's own buttons are drawn over the room kept for
 /// them, and the Store's chip over its own.
-pub(super) fn header(engine: &mut TextEngine, lang: Lang, name: &str, offline: bool) -> el::El {
+pub(super) fn header(
+    engine: &mut TextEngine,
+    lang: Lang,
+    name: &str,
+    own: Option<el::El>,
+    offline: bool,
+) -> el::El {
     let mut header = el::row("Frond caption")
         .h(HEADER_H)
         .pad_start(Space::S4)
@@ -39,15 +45,16 @@ pub(super) fn header(engine: &mut TextEngine, lang: Lang, name: &str, offline: b
     if cfg!(target_os = "macos") {
         header = header.child(el::row("Traffic lights").w(LIGHTS_W));
     }
-    header = header.child(
-        el::text(name)
+    header = header.child(match own {
+        Some(own) => own,
+        None => el::text(name)
             .role(roles::ROW)
             .truncate()
             .fill()
             .id(NAME)
             .semantics(el::Role::Heading)
             .name_text(name),
-    );
+    });
     if offline {
         header = header.child(
             el::row("Store away")

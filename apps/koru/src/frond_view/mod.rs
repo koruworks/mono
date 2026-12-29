@@ -37,6 +37,7 @@ use koru_workspace_host::accessibility::{
     WindowSlot,
 };
 use koru_workspace_host::cli::Rejected;
+use koru_workspace_host::tasks::{Landed, TaskCommand};
 use koru_workspace_host::{ChildDocumentRequest, PaneRequest, View};
 use vello::Scene;
 use vello::kurbo::Affine;
@@ -47,12 +48,16 @@ use winit::window::CursorIcon;
 use crate::mainview::accessibility::Shell;
 use chrome::{CLASSIC, COPY, OFFLINE, RETRY, SURFACE};
 use host_slots::{Asked, HostSlots, forward_leaf_view};
+use inputs::Inputs;
 use lower::{Lists, Target};
+use tasks::{TasksPane, Wants};
 
 mod chrome;
 mod host_slots;
+mod inputs;
 mod lower;
 mod snapshot_bridge;
+mod tasks;
 
 /// The window's first size, and the smallest it may be made.
 const SIZE: ((f32, f32), (f32, f32)) = ((1100.0, 720.0), (520.0, 320.0));
@@ -135,6 +140,12 @@ pub struct FrondView {
     failure: Option<FrondError>,
     lists: Lists,
     slots: HostSlots,
+    tasks: TasksPane,
+    inputs: Inputs,
+    /// The load the fields were last told to, so the next hears them too.
+    told: Option<u64>,
+    /// The editor changed a task, which the task list has yet to hear.
+    task_touched: bool,
 
     engine: TextEngine,
     cache: el::TextCache,
@@ -174,6 +185,7 @@ impl FrondView {
             Rect::new(0.0, 0.0, 0.0, 0.0),
             el::FrameCx::root(),
         );
+        let tasks = TasksPane::new(wake.clone());
         let mut view = Self {
             frond,
             wake,
@@ -187,6 +199,10 @@ impl FrondView {
             failure: None,
             lists: Lists::default(),
             slots: HostSlots::new(),
+            tasks,
+            inputs: Inputs::new(),
+            told: None,
+            task_touched: false,
             engine,
             cache,
             tree,
@@ -269,6 +285,8 @@ impl FrondView {
                     self.lists
                         .follow(&snapshot.tree, self.viewport.1 - theme::CAPTION_H);
                     self.slots.follow(&snapshot.tree);
+                    self.tasks.follow(&snapshot.tree);
+                    self.inputs.follow(&mut self.engine, &snapshot.tree);
                     self.failure = None;
                     if self.debug {
                         let timings = snapshot.timings;
@@ -300,6 +318,7 @@ impl FrondView {
                 }
             }
         }
+        self.tell_inputs();
         if changed {
             let shaped = self.cache.misses();
             self.layout();
@@ -313,6 +332,16 @@ impl FrondView {
             }
         }
         changed
+    }
+
+    /// A script that starts again knows nothing of what is in the fields.
+    fn tell_inputs(&mut self) {
+        let now = self.snapshot.as_ref().map(|snapshot| snapshot.generation);
+        if now.is_some() && std::mem::replace(&mut self.told, now) != now {
+            for event in self.inputs.standing() {
+                self.emit(event);
+            }
+        }
     }
 
     fn failed(&mut self, generation: u64, error: FrondError) {
@@ -340,7 +369,19 @@ impl FrondView {
     /// what came of it. After everything that can change a document or a tab.
     fn settle(&mut self, ws: &WorkspaceDoc) -> bool {
         let asked = self.slots.drain(ws);
-        self.report() | asked
+        let wants = self.tasks.drain();
+        let any = !wants.is_empty();
+        for want in wants {
+            match want {
+                Wants::Open(document, node) => {
+                    if !self.slots.open_task(ws, document, node) {
+                        self.tasks.gone();
+                    }
+                }
+                Wants::Refused => self.slots.say(Key::FrondNotAvailable),
+            }
+        }
+        self.report() | asked | any
     }
 
     fn report(&mut self) -> bool {
@@ -359,11 +400,17 @@ impl FrondView {
     }
 
     pub(crate) fn take_task_activity(&mut self) -> Vec<koru_editor::tasks::TaskActivity> {
-        self.slots.take_task_activity()
+        let activity = self.slots.take_task_activity();
+        self.task_touched |= !activity.is_empty();
+        activity
     }
 
     pub(crate) fn content_bursts(&mut self, ws: &WorkspaceDoc) -> Vec<koru_core::EntityRef> {
-        self.slots.content_bursts(ws)
+        let ended = self.slots.content_bursts(ws);
+        if std::mem::take(&mut self.task_touched) | !ended.is_empty() {
+            self.tasks.edited(ws);
+        }
+        ended
     }
 
     // ------------------------------------------------------------ the window
@@ -377,17 +424,22 @@ impl FrondView {
             .as_ref()
             .map_or(&self.frond.name, |snapshot| &snapshot.name)
             .clone();
-        let header = chrome::header(&mut self.engine, self.lang, &name, self.trouble.is_some());
+        let mut own = None;
         let body = if let Some(snapshot) = &self.snapshot {
             let lowered = lower::lower(
                 &snapshot.tree,
                 &self.lists,
                 &mut self.engine,
                 width,
-                self.slots
-                    .is_empty()
-                    .then(|| host_slots::nothing_open(self.lang)),
+                lower::Vacant {
+                    editor: self
+                        .slots
+                        .is_empty()
+                        .then(|| host_slots::nothing_open(self.lang)),
+                    tasks: self.tasks.notice().map(|key| t(self.lang, key)),
+                },
             );
+            own = lowered.caption;
             self.targets = lowered.targets;
             self.stops = lowered.stops;
             lowered.el
@@ -399,6 +451,8 @@ impl FrondView {
         } else {
             el::col("Frond starting").fill()
         };
+        let offline = self.trouble.is_some();
+        let header = chrome::header(&mut self.engine, self.lang, &name, own, offline);
         el::col("Frond window").child(header).child(body)
     }
 
@@ -434,7 +488,8 @@ impl FrondView {
                 !self.stops.contains(key)
             }
             Some(FocusTarget::Slot(id)) => {
-                self.slots.editor_id() != Some(id) || self.slots.is_empty()
+                let editor = self.slots.editor_id() == Some(id) && !self.slots.is_empty();
+                !editor && !self.in_tasks()
             }
         };
         if gone {
@@ -445,6 +500,7 @@ impl FrondView {
             self.frame.rect_of(lower::TABS),
             self.frame.rect_of(lower::EDITOR),
         );
+        self.tasks.place(self.frame.rect_of(lower::TASKS));
     }
 
     /// Lay out, and again if the control the keyboard went to is inside a
@@ -493,7 +549,43 @@ impl FrondView {
     }
 
     fn in_editor(&self) -> bool {
-        matches!(self.focus, Some(FocusTarget::Slot(_)))
+        self.has_focus(self.slots.editor_id())
+    }
+
+    fn in_tasks(&self) -> bool {
+        self.tasks.page().is_some() && self.has_focus(self.tasks.id())
+    }
+
+    fn has_focus(&self, slot: Option<&str>) -> bool {
+        matches!((&self.focus, slot), (Some(FocusTarget::Slot(id)), Some(slot)) if id == slot)
+    }
+
+    fn focus_tasks(&mut self) {
+        if self.tasks.page().is_some()
+            && let Some(id) = self.tasks.id()
+        {
+            self.focus = Some(FocusTarget::Slot(id.to_owned()));
+        }
+    }
+
+    /// The text field with the keyboard, and where it is.
+    fn input_in_focus(&self) -> Option<(String, Rect)> {
+        let at = self.focus_key()?;
+        let Target::Input(id) = self.targets.get(&at)? else {
+            return None;
+        };
+        Some((id.clone(), self.frame.node(at)?.rect))
+    }
+
+    fn input_rect(&self, id: &str) -> Option<Rect> {
+        let node = self.frame.node(lower::key("input", &[id]))?;
+        Some(node.rect)
+    }
+
+    fn typed(&mut self, event: Option<FrondEvent>) {
+        if let Some(event) = event {
+            self.emit(event);
+        }
     }
 
     /// Give the editor the keyboard, where the Frond has one.
@@ -589,7 +681,14 @@ impl FrondView {
                 Some(Target::Button(id)) => self.emit(FrondEvent::Click { id }),
                 Some(Target::Row { list, index }) => self.select(&list, index),
                 Some(Target::Arrow { list, index }) => self.toggle(&list, index, None),
-                Some(Target::List(_) | Target::Scroll(_) | Target::Tabs | Target::Editor)
+                Some(
+                    Target::List(_)
+                    | Target::Scroll(_)
+                    | Target::Input(_)
+                    | Target::Tabs
+                    | Target::Editor
+                    | Target::Tasks,
+                )
                 | None => return false,
             },
         }
@@ -654,6 +753,12 @@ impl FrondView {
     fn next_region(&mut self, back: bool) {
         let mut regions = vec![FocusTarget::Kernel(CLASSIC)];
         regions.extend(self.stops.first().copied().map(FocusTarget::at));
+        regions.extend(
+            self.tasks
+                .page()
+                .and(self.tasks.id())
+                .map(|id| FocusTarget::Slot(id.to_owned())),
+        );
         // An empty editor has nothing to give the keyboard to.
         regions.extend(
             self.slots
@@ -840,6 +945,11 @@ impl FrondView {
             Some(Target::Editor) if !self.slots.is_empty() => {
                 return Some(self.published_editor(cx, key));
             }
+            Some(Target::Tasks) => {
+                if let Some(page) = self.tasks.page() {
+                    return Some(page.semantics(&self.tasks_context(cx)));
+                }
+            }
             _ => {}
         }
         let row = match self.targets.get(&key) {
@@ -854,6 +964,7 @@ impl FrondView {
             el::Role::Image => Role::Image,
             el::Role::List => Role::List,
             el::Role::ListItem => Role::ListItem,
+            el::Role::TextInput => Role::TextInput,
             // A sentence: a group with nothing under it is words to read.
             _ if node.children.is_empty() => Role::Label,
             _ => Role::Group,
@@ -864,6 +975,11 @@ impl FrondView {
             Some(el::Name::Text(text)) => out.with_label(text.clone()),
             None => out,
         };
+        if let Some(Target::Input(id)) = self.targets.get(&key) {
+            out = out
+                .with_value(self.inputs.text(id))
+                .with_action(Action::SetValue);
+        }
         if let Some((index, count)) = row {
             out = out
                 .with_position(index)
@@ -890,6 +1006,15 @@ impl FrondView {
                     .collect(),
             ),
         )
+    }
+
+    fn tasks_context(&self, cx: &Shell) -> crate::tasks_view::accessibility::Context {
+        crate::tasks_view::accessibility::Context {
+            window: cx.window,
+            view: cx.view,
+            area: self.tasks.rect(),
+            lang: cx.lang,
+        }
     }
 
     fn published_tabs(&self, cx: &Shell, key: el::Key) -> SemanticNode {
@@ -1034,6 +1159,9 @@ impl View for FrondView {
         self.failure = None;
         self.lists = Lists::default();
         self.slots.reset(scope.map(|(_, workspace)| workspace));
+        self.tasks.reset(scope.map(|(_, workspace)| workspace));
+        self.inputs = Inputs::new();
+        self.told = None;
         self.focus = None;
         self.drag = None;
         self.send_data();
@@ -1064,7 +1192,9 @@ impl View for FrondView {
     }
 
     fn set_list_table(&mut self, lists: &[koru_core::system::ListNode]) -> bool {
-        self.slots.set_lists(lists)
+        let changed = self.slots.set_lists(lists) | self.tasks.set_lists(lists);
+        self.layout();
+        changed
     }
 
     /// An editor belongs to the workspace it was opened in, which
@@ -1079,6 +1209,7 @@ impl View for FrondView {
 
     fn set_mods(&mut self, mods: ModifiersState) {
         self.slots.set_mods(mods);
+        self.tasks.set_mods(mods);
     }
 
     fn reseat(&mut self, ws: &WorkspaceDoc) {
@@ -1087,6 +1218,7 @@ impl View for FrondView {
 
     fn adopt(&mut self, ws: &WorkspaceDoc) {
         self.slots.adopt(ws);
+        self.tasks.adopt(ws);
     }
 
     // ------------------------------------------------------- its one document
@@ -1099,12 +1231,42 @@ impl View for FrondView {
         self.slots.is_back(document);
     }
 
+    // ------------------------------------------------------- what tasks became
+
+    fn take_wants_task_commands(&mut self) -> Vec<TaskCommand> {
+        self.tasks.take_commands()
+    }
+
+    fn task_command_landed(&mut self, landed: &Landed) -> bool {
+        self.tasks.landed(landed)
+    }
+
+    fn task_command_observed(&mut self, landed: &Landed) -> bool {
+        self.tasks.observed(landed)
+    }
+
+    fn task_command_failed(&mut self, command: &TaskCommand, _error: &str) -> bool {
+        self.tasks.failed(command, false);
+        self.slots.say(Key::MiniAppTaskFailed);
+        true
+    }
+
+    fn task_command_rejected(&mut self, command: &TaskCommand, _error: &str) -> bool {
+        self.tasks.failed(command, true);
+        self.slots.say(Key::MiniAppTaskFailed);
+        true
+    }
+
     fn child_document_request(&self) -> Option<ChildDocumentRequest> {
         self.slots.request()
     }
 
     fn accept_child_document(&mut self, request: ChildDocumentRequest, doc: &WorkspaceDoc) -> bool {
-        self.slots.accept(request, doc)
+        let accepted = self.slots.accept(request, doc);
+        if !accepted {
+            self.tasks.gone();
+        }
+        accepted
     }
 
     fn child_document_loaded(&mut self, request: ChildDocumentRequest, ws: &WorkspaceDoc) -> bool {
@@ -1200,6 +1362,9 @@ impl View for FrondView {
     }
 
     fn ime_target(&self) -> Option<koru_workspace_host::ImeTarget> {
+        if let Some((id, rect)) = self.input_in_focus() {
+            return self.inputs.ime_target(&id, rect);
+        }
         self.slots.ime_target().filter(|_| self.in_editor())
     }
 
@@ -1210,6 +1375,12 @@ impl View for FrondView {
         event: &winit::event::Ime,
     ) -> bool {
         let current = View::ime_target(self).map(|target| target.id);
+        if self.inputs.owns(target) {
+            let current = current == Some(target);
+            let (used, event) = self.inputs.ime(&mut self.engine, target, current, event);
+            self.typed(event);
+            return used;
+        }
         let used = self.slots.ime(ws, target, current, event);
         self.settle(ws) | used
     }
@@ -1222,7 +1393,8 @@ impl View for FrondView {
         let mut changed = self.drain();
         changed |= self.tooltip.maintain(now);
         changed |= self.slots.maintain(ws, now);
-        changed | self.report()
+        changed |= self.tasks.maintain(ws, now);
+        changed | self.settle(ws)
     }
 
     fn maintenance_deadline(&self) -> Option<Instant> {
@@ -1235,11 +1407,12 @@ impl View for FrondView {
             .map(|at| (at, "frond:tooltip"))
             .into_iter()
             .chain(self.slots.clock())
+            .chain(self.tasks.deadline().map(|at| (at, "frond:tasks")))
             .min_by_key(|(at, _)| *at)
     }
 
     fn animating(&self) -> bool {
-        self.tooltip.animating(Instant::now()) || self.slots.animating()
+        self.tooltip.animating(Instant::now()) || self.slots.animating() || self.tasks.animating()
     }
 
     fn key(
@@ -1269,6 +1442,19 @@ impl View for FrondView {
         if self.in_editor() && !round && !shut {
             let used = self.slots.key(ws, key, text, mods);
             return self.settle(ws) | used;
+        }
+        if self.in_tasks() && !round && !shut {
+            let used = self.tasks.key(ws, key, text, mods);
+            // What the list has no use for, as Tab, is the window's.
+            if self.settle(ws) | used {
+                return true;
+            }
+        }
+        if let Some((id, _)) = self.input_in_focus().filter(|_| !round && !shut)
+            && let Some(event) = self.inputs.key(&mut self.engine, &id, key, text, mods)
+        {
+            self.typed(event);
+            return true;
         }
         let WinitKey::Named(key) = key else {
             return false;
@@ -1317,11 +1503,25 @@ impl View for FrondView {
             self.trouble_open = false;
         }
         if !self.grab_scrollbar(x, y) {
-            match hit {
-                Some(at) => self.pressed = Some(at),
-                None if self.caption().contains(x, y) => self.outgoing = Some(WindowRequest::Drag),
-                None => {
-                    if self.slots.mouse_down(ws, x, y, ctrl) == Some(true) {
+            let field = hit.and_then(|at| match self.targets.get(&at) {
+                Some(Target::Input(id)) => Some((at, id.clone())),
+                _ => None,
+            });
+            match (hit, field) {
+                (_, Some((at, id))) => {
+                    self.focus = Some(FocusTarget::at(at));
+                    if let Some(rect) = self.input_rect(&id) {
+                        self.inputs.click(&mut self.engine, &id, rect, x, y);
+                    }
+                }
+                (Some(at), _) => self.pressed = Some(at),
+                (None, _) if self.caption().contains(x, y) && !self.slots.on_tab(x, y) => {
+                    self.outgoing = Some(WindowRequest::Drag);
+                }
+                (None, _) => {
+                    if self.tasks.mouse_down(ws, x, y, ctrl) {
+                        self.focus_tasks();
+                    } else if self.slots.mouse_down(ws, x, y, ctrl) == Some(true) {
                         self.focus_editor();
                     }
                     self.settle(ws);
@@ -1340,17 +1540,20 @@ impl View for FrondView {
             self.layout();
             return true;
         }
+        if let Some(rect) = self.inputs.held().and_then(|id| self.input_rect(id)) {
+            return self.inputs.drag(&mut self.engine, rect, x);
+        }
         let hot = self.frame.hit_at(x, y);
         let changed = before != hot || button != caption::direct_hit(self.caption(), x, y);
         if changed {
             self.layout();
         }
-        let inside = self.slots.mouse_move(x, y);
+        let inside = self.slots.mouse_move(x, y) | self.tasks.mouse_move(x, y);
         self.point_tooltip(hot) | changed | inside
     }
 
     fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {
-        if self.slots.mouse_up(ws) {
+        if self.inputs.release() | self.slots.mouse_up(ws) | self.tasks.mouse_up(ws) {
             self.settle(ws);
             self.layout();
             return true;
@@ -1371,13 +1574,22 @@ impl View for FrondView {
 
     fn mouse_double_click(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
         if self.caption().contains(x, y)
+            && !self.slots.on_tab(x, y)
             && caption::direct_hit(self.caption(), x, y).is_none()
             && self.frame.hit_at(x, y).is_none()
         {
             self.outgoing = Some(WindowRequest::ToggleMaximise);
             return true;
         }
-        let used = self.slots.double_click(ws, x, y);
+        if let Some(at) = self.frame.hit_at(x, y)
+            && let Some(Target::Input(id)) = self.targets.get(&at)
+            && let Some(rect) = self.input_rect(id)
+        {
+            let id = id.clone();
+            self.inputs.double_click(&mut self.engine, &id, rect, x, y);
+            return true;
+        }
+        let used = self.slots.double_click(ws, x, y) || self.tasks.double_click(ws, x, y);
         self.settle(ws) | used
     }
 
@@ -1386,7 +1598,11 @@ impl View for FrondView {
         if used {
             self.focus_editor();
         }
-        self.settle(ws) | used
+        let listed = !used && self.tasks.context_menu(ws, x, y);
+        if listed {
+            self.focus_tasks();
+        }
+        self.settle(ws) | used | listed
     }
 
     fn zoom_wheel(&mut self, delta: MouseScrollDelta, x: f32, y: f32) -> bool {
@@ -1398,7 +1614,7 @@ impl View for FrondView {
             MouseScrollDelta::LineDelta(x, y) => (x * LINE_SCROLL, y * LINE_SCROLL),
             MouseScrollDelta::PixelDelta(at) => (at.x as f32, at.y as f32),
         };
-        if self.slots.scroll(delta, dx, dy) {
+        if self.slots.scroll(delta, dx, dy) || self.tasks.scroll(delta, self.pointer) {
             return;
         }
         match self.to_scroll() {
@@ -1422,6 +1638,16 @@ impl View for FrondView {
 
     fn cursor_icon(&self) -> CursorIcon {
         let (x, y) = self.pointer;
+        let over = self.frame.hit_at(x, y).and_then(|at| self.targets.get(&at));
+        if matches!(over, Some(Target::Input(_))) {
+            return CursorIcon::Text;
+        }
+        if self.tasks.contains(x, y) {
+            return self
+                .tasks
+                .page()
+                .map_or(koru_ui::cursor::IDLE, View::cursor_icon);
+        }
         self.slots
             .shown()
             .filter(|_| self.slots.in_editor(x, y))
@@ -1431,6 +1657,7 @@ impl View for FrondView {
     fn invalidate(&mut self) {
         self.cache.clear();
         self.slots.invalidate();
+        self.tasks.invalidate();
         self.layout();
     }
 
@@ -1462,8 +1689,14 @@ impl View for FrondView {
         let _scope = koru_draw::inspect::scope("KoruFrondWindow", "container", root, whole, |_| {});
         self.layout();
         koru_draw::scene::fill(scene, root, theme::p().bg, &whole);
-        let caret_on = caret_on && self.in_editor();
+        let in_editor = caret_on && self.in_editor();
+        let in_tasks = caret_on && self.in_tasks();
+        let typing = self.input_in_focus().map(|(id, _)| id);
         let slots = &mut self.slots;
+        let tasks = &mut self.tasks;
+        let inputs = &mut self.inputs;
+        let targets = &self.targets;
+        let shown = self.snapshot.as_deref();
         self.frame.paint_with_host(
             &self.tree,
             scene,
@@ -1489,7 +1722,18 @@ impl View for FrondView {
                     ),
                     lower::TABS => slots.draw_strip(scene, at, engine),
                     lower::EDITOR => {
-                        slots.draw_editor(scene, at, workspace, images, caret_on, pointer);
+                        slots.draw_editor(scene, at, workspace, images, in_editor, pointer);
+                    }
+                    lower::TASKS => tasks.draw(scene, at, workspace, images, in_tasks, pointer),
+                    lower::INPUT => {
+                        let Some(Target::Input(id)) = node.key.and_then(|key| targets.get(&key))
+                        else {
+                            return;
+                        };
+                        let focused = typing.as_deref() == Some(id);
+                        if let Some(input) = shown.and_then(|shown| inputs::find(&shown.tree, id)) {
+                            inputs.draw(scene, at, engine, input, r, focused);
+                        }
                     }
                     _ => {}
                 }
@@ -1540,6 +1784,11 @@ impl View for FrondView {
 
     fn accessibility_focus(&self, view: ViewSlot) -> Option<Occurrence> {
         let at = match &self.focus {
+            Some(FocusTarget::Slot(_)) if self.in_tasks() => {
+                let cx = self.shell(view);
+                let page = self.tasks.page()?;
+                return Some(page.accessible_focus(&self.tasks_context(&cx)));
+            }
             Some(FocusTarget::Slot(id)) => lower::key("editor", &[id]),
             _ => self.focused_control()?,
         };
@@ -1590,6 +1839,14 @@ impl View for FrondView {
             rev.str(title).f32(body.x).f32(body.w).bool(front);
         }
         rev.str(&self.slots.words());
+        if let Some(page) = self.tasks.page() {
+            page.revise(&mut rev);
+        }
+        for event in self.inputs.standing() {
+            if let FrondEvent::Input { id, value } = event {
+                rev.str(&id).str(&value);
+            }
+        }
         rev.f32(self.viewport.0).f32(self.viewport.1);
         rev.finish()
     }
@@ -1617,7 +1874,7 @@ impl View for FrondView {
         ws: &mut WorkspaceDoc,
         target: Occurrence,
         action: Action,
-        _data: Option<&accesskit::ActionData>,
+        data: Option<&accesskit::ActionData>,
     ) -> bool {
         if let ObjectKey::Model(id) = target.object
             && let close = target.part.name() == CLOSE_TAB
@@ -1629,10 +1886,36 @@ impl View for FrondView {
             self.layout();
             return pressed;
         }
+        if let Some(page) = self.tasks.page_mut()
+            && page.accessibility_action(target, action)
+        {
+            if matches!(action, Action::Click | Action::Focus) {
+                self.focus_tasks();
+            }
+            self.settle(ws);
+            self.layout();
+            return true;
+        }
         let Some(at) = self.control(target) else {
             return false;
         };
+        let field = match self.targets.get(&at) {
+            Some(Target::Input(id)) => Some(id.clone()),
+            _ => None,
+        };
         let done = match action {
+            Action::Click if field.is_some() => {
+                self.focus = Some(FocusTarget::at(at));
+                true
+            }
+            Action::SetValue => match (field, data) {
+                (Some(id), Some(accesskit::ActionData::Value(value))) => {
+                    let event = self.inputs.set(&mut self.engine, &id, value);
+                    self.typed(event);
+                    true
+                }
+                _ => false,
+            },
             Action::Click => self.activate(at),
             Action::Focus => {
                 if let Some(Target::Row { list, index }) = self.targets.get(&at).cloned()
@@ -1643,6 +1926,8 @@ impl View for FrondView {
                     self.focus = Some(FocusTarget::at(lower::key("list", &[&list])));
                 } else if self.targets.get(&at) == Some(&Target::Editor) {
                     self.focus_editor();
+                } else if self.targets.get(&at) == Some(&Target::Tasks) {
+                    self.focus_tasks();
                 } else {
                     self.focus = Some(FocusTarget::at(at));
                 }
