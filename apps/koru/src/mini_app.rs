@@ -15,7 +15,10 @@ use winit::{
     window::CursorIcon,
 };
 
-use crate::{leaf::Leaf, panes::explore::rail::RailTarget, tasks_view::TasksView};
+use crate::{
+    document_slot::DocumentSlot, leaf::Leaf, panes::explore::rail::RailTarget,
+    tasks_view::TasksView,
+};
 
 pub(crate) mod artifact;
 mod chrome;
@@ -99,21 +102,15 @@ impl Regions {
 }
 
 pub(crate) struct MiniApp {
-    pub workspace: WorkspaceId,
-    pub surface: u64,
+    /// The editor, those before it, and the document asked for. Read through
+    /// `Deref`: a mini-app is its document slot with a composition around it.
+    slot: DocumentSlot,
     live_id: uuid::Uuid,
     revision: u64,
     tasks_viewport: Option<(f32, f32)>,
-    generation: u64,
-    reactivating: bool,
     window_focused: bool,
-    pub pending: Option<(koru_workspace_host::ChildDocumentRequest, Option<NodeId>)>,
     pub tasks: TasksView,
-    pub document: Option<DocumentId>,
-    leaf: Option<Leaf>,
     leaf_paused: bool,
-    inactive: std::collections::VecDeque<(DocumentId, Leaf)>,
-    inactive_invalidated: std::collections::HashSet<DocumentId>,
     composition: Option<composition::Surface>,
     definition_cache: std::cell::RefCell<
         Option<(
@@ -137,24 +134,29 @@ pub(crate) struct MiniApp {
     pub pin: pin::State,
 }
 
+impl std::ops::Deref for MiniApp {
+    type Target = DocumentSlot;
+    fn deref(&self) -> &DocumentSlot {
+        &self.slot
+    }
+}
+
+impl std::ops::DerefMut for MiniApp {
+    fn deref_mut(&mut self) -> &mut DocumentSlot {
+        &mut self.slot
+    }
+}
+
 impl MiniApp {
     pub fn new(workspace: WorkspaceId, surface: u64, target: RailTarget) -> Self {
         Self {
-            workspace,
-            surface,
+            slot: DocumentSlot::new(workspace, surface),
             live_id: uuid::Uuid::new_v4(),
             revision: 0,
             tasks_viewport: None,
-            generation: 0,
-            reactivating: false,
             window_focused: true,
-            pending: None,
             tasks: TasksView::new(target).collection_only(),
-            document: None,
-            leaf: None,
             leaf_paused: false,
-            inactive: Default::default(),
-            inactive_invalidated: Default::default(),
             composition: None,
             definition_cache: Default::default(),
             snapshot_cache: Default::default(),
@@ -217,31 +219,9 @@ impl MiniApp {
         {
             return;
         }
-        self.reactivating = false;
-        self.generation = self.generation.wrapping_add(1);
-        self.pending = Some((
-            koru_workspace_host::ChildDocumentRequest {
-                workspace: self.workspace,
-                surface: self.surface,
-                generation: self.generation,
-                document,
-            },
-            node,
-        ));
+        self.slot.request(document, node);
     }
 
-    pub fn reactivate(&mut self) {
-        if self.pending.is_none()
-            && let Some(document) = self.document
-        {
-            self.request_document(document, None);
-            self.reactivating = true;
-        }
-    }
-
-    pub fn leaf(&self) -> Option<&Leaf> {
-        self.leaf.as_ref()
-    }
     pub fn has_tasks(&self) -> bool {
         self.composition.is_none()
     }
@@ -255,17 +235,9 @@ impl MiniApp {
             },
         )
     }
-    pub fn retained_documents(&self) -> impl Iterator<Item = DocumentId> + '_ {
-        self.document
-            .into_iter()
-            .chain(self.inactive.iter().map(|(id, _)| *id))
-    }
-    pub fn leaf_mut(&mut self) -> Option<&mut Leaf> {
-        self.leaf.as_mut()
-    }
     pub fn focused_leaf(&mut self) -> Option<&mut Leaf> {
         self.document_focused()
-            .then_some(self.leaf.as_mut())
+            .then_some(self.slot.leaf.as_mut())
             .flatten()
     }
     pub fn document_focused(&self) -> bool {
@@ -273,11 +245,6 @@ impl MiniApp {
             && !self.chrome.search_focus
             && !self.header_focused()
             && self.chrome.menu.is_none()
-    }
-    pub fn owns(&self, ws: &WorkspaceDoc) -> bool {
-        ws.id() == Some(self.workspace)
-            && self.document.is_some()
-            && self.document == ws.own_document_id()
     }
     pub fn focus_region(&mut self, region: Region) {
         if self.composition.is_some() && region == Region::Tasks {
@@ -301,74 +268,30 @@ impl MiniApp {
         {
             return false;
         }
-        if ws.id() != Some(self.workspace) || ws.own_document_id() != Some(document) {
-            return false;
-        }
-        let Some(root) = koru_workspace::document_root(ws) else {
-            return false;
-        };
-        if self.document != Some(document) {
-            let next = self
-                .inactive
-                .iter()
-                .position(|(id, _)| *id == document)
-                .and_then(|index| self.inactive.remove(index))
-                .map(|(_, leaf)| leaf)
-                .unwrap_or_else(|| Leaf::document(ws, root));
-            if let (Some(previous), Some(leaf)) = (self.document, self.leaf.take()) {
-                self.inactive.push_back((previous, leaf));
-                // Cache view state only. Store/document residency remains owned
-                // by the existing child loader; inactive leaves never reflow.
-                while self.inactive.len() >= koru_ai_core::mini_apps::composition::MAX_NODES {
-                    if let Some((document, _)) = self.inactive.pop_front() {
-                        self.inactive_invalidated.remove(&document);
-                    }
-                }
-            }
-            self.leaf = Some(next);
-            self.document = Some(document);
-            self.revision += 1;
+        match self.slot.swap(ws, document) {
+            None => return false,
+            Some(true) => self.revision += 1,
+            Some(false) => {}
         }
         if !self.reactivating {
             self.focus = Region::Document;
         }
-        self.reactivating = false;
+        self.slot.reactivating = false;
         self.layout_regions();
-        let refresh_layout = self.inactive_invalidated.remove(&document);
         let region = self.regions.document;
-        if let Some(leaf) = &mut self.leaf {
-            if refresh_layout {
-                // Appearance changes only mark inactive owners. Reshape at the
-                // final active viewport, retaining caret, scroll and undo state.
-                leaf.invalidate_deferred();
-            }
-            leaf.body_mut().defer_pending(ws);
-            if region.w > 0.0 && region.h > 0.0 {
-                if leaf.body().is_stale() {
-                    leaf.catch_up_at_viewport(ws, region.w, region.h);
-                } else if refresh_layout || leaf.view().viewport != (region.w, region.h) {
-                    leaf.set_viewport(region.w, region.h);
-                }
-            }
-        }
+        self.slot.settle(ws, region.w, region.h);
         true
     }
 
     fn layout(&mut self) {
         self.layout_regions();
-        let doc = self.regions.document;
-        if doc.w > 0.0
-            && doc.h > 0.0
-            && let Some(leaf) = &mut self.leaf
-            && leaf.view().viewport != (doc.w, doc.h)
-        {
-            leaf.set_viewport(doc.w, doc.h);
-        }
+        let region = self.regions.document;
+        self.slot.resize(region.w, region.h);
     }
 
     fn layout_regions(&mut self) {
         self.regions = if let Some(surface) = &mut self.composition {
-            surface.layout(self.viewport, self.document)
+            surface.layout(self.viewport, self.slot.document)
         } else {
             self.chrome.layout(self.viewport, self.swapped, self.focus)
         };
@@ -393,33 +316,16 @@ impl MiniApp {
     }
 
     pub fn adopt_cheap(&mut self, ws: &WorkspaceDoc) {
-        if ws.id() == Some(self.workspace)
-            && let Some((_, leaf)) = self
-                .inactive
-                .iter_mut()
-                .find(|(id, _)| ws.own_document_id() == Some(*id))
-        {
-            leaf.body_mut().defer_pending(ws);
-        }
+        self.slot.defer_pending(ws);
         if self.composition.is_none() {
             View::adopt(&mut self.tasks, ws);
-        }
-        if self.owns(ws)
-            && let Some(leaf) = &mut self.leaf
-        {
-            leaf.body_mut().defer_pending(ws);
         }
     }
 
     pub fn catch_up(&mut self, ws: &WorkspaceDoc) -> bool {
         let mut changed = self.regions.tasks.w > 0.0 && self.tasks.catch_up(ws);
-        if self.regions.document.w > 0.0
-            && self.owns(ws)
-            && let Some(leaf) = &mut self.leaf
-            && leaf.body().is_stale()
-        {
-            leaf.catch_up(ws);
-            changed = true;
+        if self.regions.document.w > 0.0 {
+            changed |= self.slot.catch_up(ws);
         }
         changed
     }
@@ -475,12 +381,9 @@ impl View for MiniApp {
             return changed;
         }
         if matches!(event, winit::event::Ime::Disabled)
-            && ws.id() == Some(self.workspace)
-            && let Some((_, leaf)) = self.inactive.iter_mut().find(|(document, leaf)| {
-                ws.own_document_id() == Some(*document) && leaf.native_ime_owner() == target.owner
-            })
+            && let Some(cancelled) = self.slot.cancel_inactive_ime(ws, target.owner)
         {
-            return leaf.native_ime_cancel(ws);
+            return cancelled;
         }
         if !self.owns(ws) {
             return false;
@@ -511,6 +414,7 @@ impl View for MiniApp {
         match self.focus {
             Region::Tasks => View::key(&mut self.tasks, ws, key, text, mods),
             Region::Document if self.owns(ws) => self
+                .slot
                 .leaf
                 .as_mut()
                 .is_some_and(|leaf| leaf.key(ws, key, text, mods)),
@@ -530,6 +434,7 @@ impl View for MiniApp {
         match region {
             Region::Tasks => View::mouse_down(&mut self.tasks, ws, x, y, ctrl),
             Region::Document if self.owns(ws) => self
+                .slot
                 .leaf
                 .as_mut()
                 .is_some_and(|leaf| leaf.mouse_down(ws, x, y, ctrl)),
@@ -566,7 +471,11 @@ impl View for MiniApp {
         composition_hover
             | match region {
                 Region::Tasks => View::mouse_move(&mut self.tasks, x, y),
-                Region::Document => self.leaf.as_mut().is_some_and(|leaf| leaf.mouse_move(x, y)),
+                Region::Document => self
+                    .slot
+                    .leaf
+                    .as_mut()
+                    .is_some_and(|leaf| leaf.mouse_move(x, y)),
             }
     }
 
@@ -577,9 +486,11 @@ impl View for MiniApp {
         }
         match self.focus {
             Region::Tasks => View::mouse_up(&mut self.tasks, ws),
-            Region::Document if self.owns(ws) => {
-                self.leaf.as_mut().is_some_and(|leaf| leaf.mouse_up(ws))
-            }
+            Region::Document if self.owns(ws) => self
+                .slot
+                .leaf
+                .as_mut()
+                .is_some_and(|leaf| leaf.mouse_up(ws)),
             _ => false,
         }
     }
@@ -600,6 +511,7 @@ impl View for MiniApp {
         match region {
             Region::Tasks => View::mouse_double_click(&mut self.tasks, ws, x, y),
             Region::Document if self.owns(ws) => self
+                .slot
                 .leaf
                 .as_mut()
                 .is_some_and(|leaf| leaf.mouse_double_click(ws, x, y)),
@@ -616,6 +528,7 @@ impl View for MiniApp {
         match region {
             Region::Tasks => View::context_menu(&mut self.tasks, ws, x, y),
             Region::Document if self.owns(ws) => self
+                .slot
                 .leaf
                 .as_mut()
                 .is_some_and(|leaf| View::context_menu(leaf, ws, x, y)),
@@ -635,7 +548,7 @@ impl View for MiniApp {
         match self.regions.hit(self.pointer.0, self.pointer.1) {
             Some(Region::Tasks) => View::scroll_by(&mut self.tasks, delta),
             Some(Region::Document) => {
-                if let Some(leaf) = &mut self.leaf {
+                if let Some(leaf) = &mut self.slot.leaf {
                     leaf.scroll_by(delta);
                 }
             }
@@ -648,7 +561,7 @@ impl View for MiniApp {
     }
     fn set_mods(&mut self, mods: ModifiersState) {
         View::set_mods(&mut self.tasks, mods);
-        if let Some(leaf) = &mut self.leaf {
+        if let Some(leaf) = &mut self.slot.leaf {
             View::set_mods(leaf, mods);
         }
     }
@@ -675,23 +588,15 @@ impl View for MiniApp {
         self.catch_up(ws);
     }
     fn invalidate(&mut self) {
-        self.inactive_invalidated
-            .extend(self.inactive.iter().map(|(document, _)| *document));
+        self.slot.invalidate();
         if let Some(surface) = &mut self.composition {
             surface.dirty = true;
         }
         self.tasks_viewport = None;
         View::invalidate(&mut self.tasks);
-        if let Some(leaf) = &mut self.leaf {
-            View::invalidate(leaf);
-        }
     }
     fn reseat(&mut self, ws: &WorkspaceDoc) {
-        if self.owns(ws)
-            && let Some(leaf) = &mut self.leaf
-        {
-            View::reseat(leaf, ws);
-        }
+        self.slot.reseat(ws);
     }
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
         self.maintenance_clock().map(|(at, _)| at)
@@ -716,7 +621,7 @@ impl View for MiniApp {
         if self.window_focused
             && self.regions.document.w > 0.0
             && !self.leaf_paused
-            && let Some(leaf) = &mut self.leaf
+            && let Some(leaf) = &mut self.slot.leaf
         {
             changed |= View::maintain(leaf, ws, now);
         }

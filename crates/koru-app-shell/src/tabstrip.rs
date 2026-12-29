@@ -51,6 +51,20 @@ impl<T: TabElement> TabStrip<T> {
         }
     }
 
+    /// A strip with no tabs, which may lose its last one and stay so.
+    ///
+    /// **Ask [`is_empty`](Self::is_empty) before asking which tab shows.**
+    /// Every strip built with [`new`](Self::new) always has one, so
+    /// [`active_tab`](Self::active_tab) and [`active_mut`](Self::active_mut)
+    /// answer without an `Option`, and stop the program here.
+    pub fn new_empty() -> Self {
+        Self {
+            pinned: TabSet::empty(),
+            main: TabSet::empty(),
+            active_group: TabGroup::Main,
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.pinned.len() + self.main.len()
     }

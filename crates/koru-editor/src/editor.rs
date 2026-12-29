@@ -806,7 +806,7 @@ pub trait Editing {
     /// slash command this owns no document range, so Cancel and submission
     /// have no text to remove and cannot write the document.
     fn request_reminder(&mut self, ws: &WorkspaceDoc, node: NodeId) -> bool {
-        if self.body().row(node).is_none() {
+        if self.body().row(node).is_none() || !self.view().capabilities.reminders {
             return false;
         }
         self.view_mut()
@@ -1434,7 +1434,7 @@ pub trait Editing {
     /// [`complete_selection_move`]: Editing::complete_selection_move
     fn open_move_selection_picker(&mut self, ws: &WorkspaceDoc) -> bool {
         use crate::view_state::{MoveSelectionPayload, PendingSelectionMove};
-        if self.view().overlay.is_open() {
+        if self.view().overlay.is_open() || !self.view().capabilities.move_selection {
             return false;
         }
         if self.body().has_row_selection() {
@@ -6322,6 +6322,8 @@ pub trait Editing {
         };
         let armable = trigger_kind
             .filter(|k| self.view().policy.arms(*k))
+            // With nothing to search, `@` is a character.
+            .filter(|k| *k != TriggerKind::At || self.view().capabilities.references)
             .filter(|_| !self.view_mut().overlay.is_open())
             // A title is a name, not a place blocks or reference pills are
             // made. `/` still opens there for its inline character commands;
@@ -6368,6 +6370,7 @@ pub trait Editing {
             // the emoji and the five attribute commands and nothing else.
             let allows = command_menu::Allows {
                 image: self.view().images_enabled,
+                window: self.view().capabilities,
                 image_offline: self.view().images_offline,
                 divider: self.view().dividers_enabled,
                 quote: self.view().quotes_enabled,
@@ -8340,6 +8343,7 @@ pub trait Editing {
         view.active = true;
         let allows = command_menu::Allows {
             image: view.images_enabled,
+            window: view.capabilities,
             image_offline: view.images_offline,
             divider: view.dividers_enabled,
             quote: view.quotes_enabled,
@@ -9109,6 +9113,7 @@ pub trait Editing {
         attr: AttrId,
         where_: OpenWhere,
     ) -> bool {
+        let where_ = self.reachable(where_);
         // **A run is not a page.** A run pill's reference resolves to a
         // `koru-run` document, which has no node tree: opening it in a
         // document tab would show an empty page. It goes out on its own
@@ -9181,11 +9186,22 @@ pub trait Editing {
             .map(crate::view_state::Reference::Node)
     }
 
+    /// `where_`, or here when the window around this view has no other window
+    /// to give.
+    fn reachable(&self, where_: OpenWhere) -> OpenWhere {
+        if where_ == OpenWhere::NewWindow && !self.view().capabilities.new_window {
+            OpenWhere::SameTab
+        } else {
+            where_
+        }
+    }
+
     /// **Ask the container to open `reference` at `where_`** — the one place
     /// each kind of reference becomes its request, for a click, an Enter, and
     /// the place chooser's answer alike.
     fn ask_open(&mut self, reference: crate::view_state::Reference, where_: OpenWhere) {
         use crate::view_state::Reference;
+        let where_ = self.reachable(where_);
         let view = self.view_mut();
         match reference {
             Reference::Node(node) => view.wants_open = Some((node, where_)),
@@ -9896,7 +9912,9 @@ pub trait Editing {
         // background tab, Shift a new window, and Alt alone asks where with
         // the place chooser. Alt with anything else held means nothing of its
         // own and falls to the ladder below it.
-        let choose = !ctrl && self.view().mods == ModifiersState::ALT;
+        let choose = !ctrl
+            && self.view().mods == ModifiersState::ALT
+            && self.view().capabilities.place_chooser;
         let where_ = if ctrl {
             OpenWhere::BackgroundTab
         } else if self.view().mods.shift_key() {
@@ -9968,6 +9986,7 @@ pub trait Editing {
         // Reminder metadata opens management for this exact object and never
         // places a caret in the row underneath it.
         if let Some(i) = self.body().row_at_y(doc_y)
+            && self.view().capabilities.reminders
             && let Some(reminder) = self.reminder_at_point(i, cx, doc_y)
         {
             let row = &self.body().rows[i];

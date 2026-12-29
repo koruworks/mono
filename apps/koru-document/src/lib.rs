@@ -806,18 +806,7 @@ impl BuiltInDocument {
         // Geometry only: the toolbar is placed against the menu's *panel*, and
         // an enabled flag changes no row's height — but the spelling block
         // changes the row *count*, so it participates.
-        let rows = context_menu::rows(
-            true,
-            true,
-            self.editor.attribute_selection_is_mixed(),
-            self.focused_task_context(),
-            self.context_reminder_node.is_some(),
-            None,
-            None,
-            self.context_pill_kind(),
-            self.context_spell().as_ref(),
-            koru_i18n::Lang::for_system(koru_window::system_locale::system_locale().as_deref()),
-        );
+        let rows = self.context_rows(self.context_spell().as_ref());
         Some(context_menu::toolbar_panel(
             &menu,
             &rows,
@@ -2572,18 +2561,7 @@ impl BuiltInDocument {
                 blockmenu::more_rows(&self.command_state(ws))
             }
             Some(OpenMenu::Window(_)) => window_menu::shape(self.pinned, self.maximized),
-            Some(OpenMenu::Context(_)) => context_menu::rows(
-                self.editor.body.focused().is_some(),
-                self.move_selection_offered(),
-                self.editor.attribute_selection_is_mixed(),
-                self.focused_task_context(),
-                self.context_reminder_node.is_some(),
-                self.focused_table_context(),
-                self.focused_block_context(),
-                self.context_pill_kind(),
-                self.context_spell().as_ref(),
-                koru_i18n::Lang::for_system(koru_window::system_locale::system_locale().as_deref()),
-            ),
+            Some(OpenMenu::Context(_)) => self.context_rows(self.context_spell().as_ref()),
             None => Vec::new(),
         }
     }
@@ -2667,7 +2645,94 @@ impl BuiltInDocument {
     /// there answers a `wants_move_selection` — offering the row would be a
     /// button that does nothing.
     fn move_selection_offered(&self) -> bool {
-        !self.window_chrome && self.editor.has_move_selection()
+        !self.window_chrome
+            && self.editor.view.capabilities.move_selection
+            && self.editor.has_move_selection()
+    }
+
+    /// The right-click menu's rows, without those this window has no answer
+    /// for.
+    fn context_rows(&self, spell: Option<&context_menu::SpellContext<'_>>) -> Vec<menu::Row> {
+        let pill = self.context_pill_kind();
+        let rows = context_menu::rows(
+            self.editor.body.focused().is_some(),
+            self.move_selection_offered(),
+            self.editor.attribute_selection_is_mixed(),
+            self.focused_task_context(),
+            self.context_reminder_node.is_some(),
+            self.focused_table_context(),
+            self.focused_block_context(),
+            pill,
+            spell,
+            koru_i18n::Lang::for_system(koru_window::system_locale::system_locale().as_deref()),
+        );
+        match self.answered_rows(pill, spell) {
+            None => rows,
+            Some(kept) => kept
+                .into_iter()
+                .filter_map(|i| rows.get(i).cloned())
+                .collect(),
+        }
+    }
+
+    /// What row `i` of [`Self::context_rows`] does.
+    fn context_choice(
+        &self,
+        i: usize,
+        pill: context_menu::PillContext,
+    ) -> Option<context_menu::Choice> {
+        let spell = self.context_spell();
+        let i = match self.answered_rows(pill, spell.as_ref()) {
+            None => i,
+            Some(kept) => *kept.get(i)?,
+        };
+        context_menu::choice_at(i, pill, spell.as_ref(), self.focused_block_context())
+    }
+
+    /// Which rows of the whole menu this window answers, or `None` for all of
+    /// them. Decided from what each row does, so the list that is drawn and
+    /// the one a press is read against are the same list.
+    fn answered_rows(
+        &self,
+        pill: context_menu::PillContext,
+        spell: Option<&context_menu::SpellContext<'_>>,
+    ) -> Option<Vec<usize>> {
+        let window = self.editor.view.capabilities;
+        if window == koru_editor::EditorCapabilities::ALL {
+            return None;
+        }
+        let block = self.focused_block_context();
+        let whole = context_menu::rows(
+            true,
+            true,
+            false,
+            self.focused_task_context(),
+            true,
+            self.focused_table_context(),
+            block,
+            pill,
+            spell,
+            koru_i18n::Lang::En,
+        );
+        let mut kept: Vec<usize> = Vec::with_capacity(whole.len());
+        for (i, row) in whole.iter().enumerate() {
+            let divider = matches!(row, menu::Row::Divider);
+            let leads = kept
+                .last()
+                .is_none_or(|last| matches!(whole[*last], menu::Row::Divider));
+            let answered = context_menu::choice_at(i, pill, spell, block)
+                .is_none_or(|choice| choice.answered_by(&window));
+            if answered && !(divider && leads) {
+                kept.push(i);
+            }
+        }
+        while kept
+            .last()
+            .is_some_and(|last| matches!(whole[*last], menu::Row::Divider))
+        {
+            kept.pop();
+        }
+        Some(kept)
     }
 
     /// The open menu's rows *without* reading the document.
@@ -2703,18 +2768,7 @@ impl BuiltInDocument {
             // The window's own state, not the caret's — so this needs no
             // document either, and shape and rows are the same list.
             Some(OpenMenu::Window(_)) => window_menu::shape(self.pinned, self.maximized),
-            Some(OpenMenu::Context(_)) => context_menu::rows(
-                self.editor.body.focused().is_some(),
-                self.move_selection_offered(),
-                self.editor.attribute_selection_is_mixed(),
-                self.focused_task_context(),
-                self.context_reminder_node.is_some(),
-                self.focused_table_context(),
-                self.focused_block_context(),
-                self.context_pill_kind(),
-                self.context_spell().as_ref(),
-                koru_i18n::Lang::for_system(koru_window::system_locale::system_locale().as_deref()),
-            ),
+            Some(OpenMenu::Context(_)) => self.context_rows(self.context_spell().as_ref()),
             None => Vec::new(),
         }
     }
@@ -2733,12 +2787,7 @@ impl BuiltInDocument {
         };
         let i = menu.hover?;
         if !matches!(
-            context_menu::choice_at(
-                i,
-                self.context_pill_kind(),
-                self.context_spell().as_ref(),
-                self.focused_block_context()
-            ),
+            self.context_choice(i, self.context_pill_kind()),
             Some(context_menu::Choice::AssignToBot)
         ) {
             return None;
@@ -2828,12 +2877,7 @@ impl BuiltInDocument {
             Key::Named(NamedKey::ArrowRight) if matches!(self.menu, Some(OpenMenu::Context(_))) => {
                 if let Some(i) = self.menu.and_then(|m| m.menu().hover)
                     && matches!(
-                        context_menu::choice_at(
-                            i,
-                            self.context_pill_kind(),
-                            self.context_spell().as_ref(),
-                            self.focused_block_context()
-                        ),
+                        self.context_choice(i, self.context_pill_kind()),
                         Some(context_menu::Choice::AssignToBot)
                     )
                 {
@@ -2968,12 +3012,7 @@ impl BuiltInDocument {
                 let on_doc = self.context_document_pill;
                 let on_file = self.context_attachment_pill;
                 let pill_kind = context_pill;
-                let choice = context_menu::choice_at(
-                    i,
-                    pill_kind,
-                    self.context_spell().as_ref(),
-                    self.focused_block_context(),
-                );
+                let choice = self.context_choice(i, pill_kind);
                 koru_workspace_host::attach_debug!(
                     "document choose_menu i={i} pill_kind={pill_kind:?} choice={choice:?} on_file={:?}",
                     on_file.map(|(row, attr, file, trashed, dangling)| {
@@ -3531,26 +3570,10 @@ impl BuiltInDocument {
             return;
         }
         let vp = self.editor.view.viewport;
-        let lang =
-            koru_i18n::Lang::for_system(koru_window::system_locale::system_locale().as_deref());
-        let shape = |view: &Self, spell: Option<&context_menu::SpellContext<'_>>| {
-            context_menu::rows(
-                view.editor.body.focused().is_some(),
-                view.move_selection_offered(),
-                view.editor.attribute_selection_is_mixed(),
-                view.focused_task_context(),
-                view.context_reminder_node.is_some(),
-                view.focused_table_context(),
-                view.focused_block_context(),
-                view.context_pill_kind(),
-                spell,
-                lang,
-            )
-        };
         // The clicked row's band, measured against the menu as it was.
         let at = {
             let spell = self.context_spell();
-            let rows = shape(self, spell.as_ref());
+            let rows = self.context_rows(spell.as_ref());
             let rect = from.menu().row_rect(&rows, vp, i);
             (rect.x + 24.0, rect.y)
         };
@@ -3558,7 +3581,7 @@ impl BuiltInDocument {
             snap.only = true;
         }
         let spell = self.context_spell();
-        let rows = shape(self, spell.as_ref());
+        let rows = self.context_rows(spell.as_ref());
         let width = menu::measure_width_text_only(&mut self.editor.view.engine, &rows);
         let mut sub = context_menu::open(at, vp.0, self.chrome_h(), width, false);
         sub.step(&rows, 1);
@@ -3758,21 +3781,8 @@ impl BuiltInDocument {
             snap
         });
         let pill = self.context_pill_kind();
-        let lang =
-            koru_i18n::Lang::for_system(koru_window::system_locale::system_locale().as_deref());
         let spell = self.context_spell();
-        let rows = context_menu::rows(
-            self.editor.body.focused().is_some(),
-            self.move_selection_offered(),
-            self.editor.attribute_selection_is_mixed(),
-            self.focused_task_context(),
-            self.context_reminder_node.is_some(),
-            self.focused_table_context(),
-            self.focused_block_context(),
-            pill,
-            spell.as_ref(),
-            lang,
-        );
+        let rows = self.context_rows(spell.as_ref());
         // Measure once at open and freeze: rows recompute each frame but the
         // panel must not resize under the pointer (koru-ui rule). The one
         // exception grows it: suggestions landing in an open placeholder

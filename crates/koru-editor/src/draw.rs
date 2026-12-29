@@ -2693,7 +2693,15 @@ pub fn draw_document_card(
             koru_draw::geometry::Rect::new(0.0, 0.0, vw, vh - view.status_h),
         )
     });
-    let [open_tab, open_window, remove] = document_card_buttons(tile.footer_rect(rect));
+    let [mut open_tab, mut open_window, remove] = document_card_buttons(tile.footer_rect(rect));
+    if !view.capabilities.new_window {
+        // The buttons close up over the one that is not there.
+        open_tab = std::mem::replace(
+            &mut open_window,
+            // Less than nothing wide: an empty one still holds its own corner.
+            koru_draw::geometry::Rect::new(0.0, 0.0, -1.0, 0.0),
+        );
+    }
     let card = crate::view_state::DocumentCard {
         rect,
         open_tab,
@@ -2768,6 +2776,9 @@ pub fn draw_document_card(
             hit == crate::view_state::DocumentCardHit::Remove,
         ),
     ] {
+        if at.w <= 0.0 {
+            continue;
+        }
         if lit {
             fill(
                 scene,

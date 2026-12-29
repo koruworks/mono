@@ -938,7 +938,8 @@ impl ManagerView {
                 owed
             }
             Self::Document(v) => Editing::body_mut(&mut v.doc).take_task_activity(),
-            Self::Chats(_) | Self::Bubble(_) | Self::Frond(_) => return handled,
+            Self::Frond(v) => v.take_task_activity(),
+            Self::Chats(_) | Self::Bubble(_) => return handled,
             Self::Task(t) => Editing::body_mut(t.page_mut().doc_mut()).take_task_activity(),
         };
         // **The invalidation moved inside the drain**, and this is what it used
@@ -975,7 +976,8 @@ impl ManagerView {
         let ended = match self {
             Self::Container(v) => v.drain_content_bursts(ws),
             Self::Document(v) => v.content_bursts(ws),
-            Self::Chats(_) | Self::Bubble(_) | Self::Frond(_) => return,
+            Self::Frond(v) => v.content_bursts(ws),
+            Self::Chats(_) | Self::Bubble(_) => return,
             Self::Task(t) => t.page_mut().content_bursts(ws),
         };
         crate::tasks::content_changed(&ended);

@@ -24,8 +24,8 @@ use rquickjs::{
 
 use crate::capabilities::Capability;
 use crate::error::{Code, FrondError, Place};
-use crate::event::FrondEvent;
-use crate::host_data::FrondWorkspaceSnapshot;
+use crate::event::{FrondEvent, HostCommand, MAX_COMMANDS};
+use crate::host_data::{DocumentKind, FrondWorkspaceSnapshot};
 use crate::source::Bundle;
 use crate::tree::{FrondTree, TreeCounts};
 
@@ -42,6 +42,32 @@ struct HostState {
     data: Arc<FrondWorkspaceSnapshot>,
     /// Moves when `data` does, so a listing is only parsed again then.
     stamp: u32,
+    /// A `render` is running, which may ask for nothing.
+    rendering: bool,
+    /// What the running call has asked for so far.
+    commands: Vec<HostCommand>,
+}
+
+impl HostState {
+    /// Ask for `id` to be shown. The empty word when it will be; otherwise
+    /// why not, in the words an author reads.
+    fn open_document(&mut self, id: String) -> Result<&'static str, Code> {
+        if self.rendering {
+            return Err(Code::CommandInRender);
+        }
+        if self.data.trashed.contains(&id) {
+            return Ok("document_trashed");
+        }
+        match self.data.documents.iter().find(|row| row.id == id) {
+            None => Ok("document_gone"),
+            Some(row) if row.kind == DocumentKind::Folder => Ok("not_a_document"),
+            Some(_) if self.commands.len() >= MAX_COMMANDS => Err(Code::TooManyCommands),
+            Some(_) => {
+                self.commands.push(HostCommand::OpenDocument(id));
+                Ok("")
+            }
+        }
+    }
 }
 
 /// What ends a call that has not ended itself.
@@ -166,6 +192,8 @@ impl FrondEngine {
                 bundle,
                 data,
                 stamp: 0,
+                rendering: false,
+                commands: Vec::new(),
             })),
             watchdog,
         };
@@ -182,7 +210,23 @@ impl FrondEngine {
         host.stamp = host.stamp.wrapping_add(1);
     }
 
+    /// What `init`, or the events since the last call, asked Koru to do.
+    pub fn take_commands(&mut self) -> Vec<HostCommand> {
+        std::mem::take(&mut self.host.borrow_mut().commands)
+    }
+
+    /// Run `onEvent`. One that fails changes nothing: neither the state nor
+    /// what it had asked for.
     pub fn event(&mut self, event: &FrondEvent) -> Result<(), FrondError> {
+        let asked = self.host.borrow().commands.len();
+        let answer = self.run_event(event);
+        if answer.is_err() {
+            self.host.borrow_mut().commands.truncate(asked);
+        }
+        answer
+    }
+
+    fn run_event(&mut self, event: &FrondEvent) -> Result<(), FrondError> {
         let json = serde_json::to_string(event)
             .map_err(|error| FrondError::new(Code::ScriptThrew, error.to_string()))?;
         let Some(script) = self.script.as_ref() else {
@@ -221,6 +265,7 @@ impl FrondEngine {
             script.stringify.clone(),
             script.render.clone(),
         );
+        self.host.borrow_mut().rendering = true;
         let json = self.call(CALL_BUDGET, move |ctx| {
             let tree: Value = render
                 .restore(ctx)?
@@ -231,8 +276,14 @@ impl FrondEngine {
                 .map(|json| json.to_string())
                 .transpose()?
                 .unwrap_or_else(|| "null".to_owned()))
-        })?;
-        FrondTree::parse(&json)
+        });
+        self.host.borrow_mut().rendering = false;
+        let (tree, counts) = FrondTree::parse(&json?)?;
+        let host = self.host.borrow();
+        for slot in tree.slots() {
+            host.bundle.manifest.granted.require(slot.capability())?;
+        }
+        Ok((tree, counts))
     }
 
     /// Run `work` against the clock, and say what went wrong in our words.
@@ -291,6 +342,11 @@ impl FrondEngine {
             (Code::OutOfMemory, String::new())
         } else if let Some(capability) = message.strip_prefix("capability_not_declared:") {
             (Code::CapabilityNotDeclared, capability.to_owned())
+        } else if let Some(code) = [Code::CommandInRender, Code::TooManyCommands]
+            .into_iter()
+            .find(|code| message == code.as_str())
+        {
+            (code, "openDocument".to_owned())
         } else if let Some(export) = message.strip_prefix("export_missing:") {
             (Code::ExportMissing, export.to_owned())
         } else if name == "SyntaxError" || message.starts_with("import \"") {
@@ -404,6 +460,18 @@ fn native<'js>(ctx: &Ctx<'js>, host: &Rc<RefCell<HostState>>) -> rquickjs::Resul
     out.set(
         "requireDocuments",
         Func::from(move |ctx: Ctx<'_>| need(&ctx, &at.borrow(), Capability::DocsRead)),
+    )?;
+    let at = host.clone();
+    out.set(
+        "openDocument",
+        Func::from(
+            move |ctx: Ctx<'_>, id: String| -> rquickjs::Result<&'static str> {
+                need(&ctx, &at.borrow(), Capability::HostDocumentEditor)?;
+                at.borrow_mut()
+                    .open_document(id)
+                    .map_err(|refused| Exception::throw_type(&ctx, refused.as_str()))
+            },
+        ),
     )?;
     let at = host.clone();
     out.set(

@@ -1503,6 +1503,7 @@ fn the_diagram_row_is_offered_only_where_code_is() {
     use crate::components::command_menu::{Allows, Command, matching};
     let with = Allows {
         image: true,
+        window: crate::EditorCapabilities::ALL,
         image_offline: false,
         divider: true,
         quote: true,

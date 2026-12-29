@@ -197,6 +197,13 @@ impl Leaf {
         d.editor.view_mut().images_enabled = false;
     }
 
+    /// What the window around this page answers. Set once, when the view is
+    /// built, as [`set_read_only`](Self::set_read_only) is.
+    pub fn set_capabilities(&mut self, capabilities: koru_editor::EditorCapabilities) {
+        let Self::Document(d) = self;
+        d.editor.view_mut().capabilities = capabilities;
+    }
+
     /// Drop the title row: this page's name is not in the document.
     ///
     /// A document opened from the library puts its name in row 0, editable in

@@ -1274,7 +1274,7 @@ impl View for BuiltInDocument {
             Some(own) => own.clone(),
             None => body_placeholder(
                 crate::caption::lang(),
-                koru_dictation::available(),
+                koru_dictation::available() && self.editor.view.capabilities.dictation,
                 koru_keys::show_hint(koru_keys::ShortcutId::Dictate, koru_keys::Section::Guide),
             ),
         };

@@ -977,7 +977,7 @@ impl MiniApp {
                                 pointer,
                             ),
                             Region::Document => {
-                                if let Some(leaf) = &mut self.leaf {
+                                if let Some(leaf) = &mut self.slot.leaf {
                                     View::draw(
                                         leaf,
                                         scene,

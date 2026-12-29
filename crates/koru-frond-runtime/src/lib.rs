@@ -27,7 +27,7 @@ pub mod worker;
 
 pub use capabilities::{Capability, Granted};
 pub use error::{Code, FrondError, Place};
-pub use event::FrondEvent;
+pub use event::{FrondEvent, HostCommand, OpenedBy};
 pub use host_data::{DocumentKind, DocumentRow, FrondWorkspaceSnapshot, WorkspaceInfo};
 pub use source::{Bundle, FrondSource, FsFrondSource, MemoryFrondSource};
 pub use worker::{FromWorker, FrondSnapshot, FrondWorker, Scope};

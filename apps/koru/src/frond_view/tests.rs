@@ -28,6 +28,8 @@ const STARTER: [(&str, &str); 3] = [
     ),
 ];
 
+mod slots;
+
 struct Fixture {
     view: FrondView,
     ws: WorkspaceDoc,
@@ -150,16 +152,11 @@ fn the_starter_lists_the_workspace_and_opens_a_folder_by_its_arrow() {
 }
 
 #[test]
-fn a_press_on_a_row_marks_it_and_puts_the_keyboard_there() {
+fn a_press_on_a_folder_opens_it_and_puts_the_keyboard_there() {
     let mut f = Fixture::started();
     let row = f.row(&f.folder);
     f.press(row);
-    f.until(|f| {
-        f.view
-            .frame
-            .node(row)
-            .is_some_and(|node| node.selected == Some(true))
-    });
+    f.until(|f| f.shows(&f.page));
     assert_eq!(f.view.focused_control(), Some(row));
     assert_eq!(f.view.shown_focus(), None, "no ring for a pointer");
 }
@@ -175,12 +172,11 @@ fn the_keyboard_reaches_the_list_opens_a_folder_and_picks_what_is_in_it() {
     let page = f.row(&f.page);
     assert_eq!(f.view.shown_focus(), Some(page));
     assert!(f.key(NamedKey::Enter));
-    f.until(|f| {
-        f.view
-            .frame
-            .node(page)
-            .is_some_and(|node| node.selected == Some(true))
-    });
+    f.until(|f| f.view.child_document_request().is_some());
+    let request = f.view.child_document_request().unwrap();
+    assert_eq!(request.document, f.page.id);
+    let node = f.view.frame.node(page).unwrap();
+    assert_ne!(node.selected, Some(true), "not marked before it is open");
     assert!(f.key(NamedKey::F6));
     assert_eq!(f.view.shown_focus(), Some(CLASSIC));
 }
@@ -291,7 +287,7 @@ fn a_screen_reader_is_given_the_rows_and_no_id_twice() {
         f.view
             .accessibility_action(&mut f.ws, target, Action::Click, None)
     );
-    f.until(|f| f.view.frame.node(f.row(&f.folder)).unwrap().selected == Some(true));
+    f.until(|f| f.shows(&f.page));
     assert_ne!(f.view.semantics_revision(), before);
     assert_eq!(f.said().occurrence, root.occurrence, "the same root");
 }

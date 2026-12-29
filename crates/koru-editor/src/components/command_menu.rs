@@ -10,6 +10,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use super::Outcome;
 use super::text_field::TextField;
 use crate::trigger::Trigger;
+use crate::view_state::EditorCapabilities;
 use koru_core::ListStyle;
 use koru_core::node::Heading;
 use koru_draw::geometry::Rect;
@@ -25,6 +26,9 @@ use koru_draw::theme;
 #[derive(Copy, Clone, Debug)]
 pub struct Allows {
     pub image: bool,
+    /// What the window around the view answers. A command it does not is
+    /// absent, as one this build hides is.
+    pub window: EditorCapabilities,
     /// `/image` is offered here but cannot work at the moment, because the store
     /// that would hold the bytes is unreachable.
     ///
@@ -556,6 +560,7 @@ pub fn matching(q: &str, allows: &Allows) -> Vec<Command> {
         // A surface this build hides is absent, not dimmed — the same answer
         // `voice` gets, for the same reason: it is not part of this product.
         .filter(|c| product_shows(*c))
+        .filter(|c| answered(*c, &allows.window))
         // Matched on the label as well as the typed name, so "list" finds the
         // list rows even though none of them is *called* list. Attachment also
         // answers to the short prefix "attach".
@@ -598,6 +603,18 @@ pub fn product_shows(command: Command) -> bool {
         Command::Remind => koru_features::reminders(),
         Command::Assign => koru_features::bots(),
         Command::Chat => koru_features::ai(),
+        _ => true,
+    }
+}
+
+/// Whether the window around this view does what `command` hands off.
+fn answered(command: Command, window: &EditorCapabilities) -> bool {
+    match command {
+        Command::Document => window.references,
+        Command::Assign | Command::Chat => window.hand_off,
+        Command::Attachment => window.attachments,
+        Command::Remind => window.reminders,
+        Command::Dictate => window.dictation,
         _ => true,
     }
 }
@@ -1095,10 +1112,33 @@ mod tests {
     use super::*;
     use winit::keyboard::ModifiersState;
 
+    /// A window that hands nothing off lists none of the commands that do,
+    /// and loses no other.
+    #[test]
+    fn a_window_that_hands_nothing_off_offers_no_command_that_would() {
+        let without = Allows {
+            window: EditorCapabilities::NONE,
+            ..ALL_ALLOWED
+        };
+        let all = matching("", &ALL_ALLOWED);
+        let left = matching("", &without);
+        let gone: Vec<_> = all.iter().filter(|c| !left.contains(c)).collect();
+        assert!(gone.contains(&&Command::Document));
+        for command in &all {
+            assert_eq!(
+                left.contains(command),
+                answered(*command, &EditorCapabilities::NONE),
+                "{command:?}"
+            );
+        }
+        assert!(gone.len() < all.len());
+    }
+
     /// Every command on the table. Tests that care about one gate clone this
     /// and turn that one off, which reads better than eight positional `bool`s.
     const ALL_ALLOWED: Allows = Allows {
         image: true,
+        window: EditorCapabilities::ALL,
         image_offline: false,
         divider: true,
         quote: true,
@@ -1621,6 +1661,7 @@ mod tests {
             Trigger::at_start(),
             Allows {
                 image: true,
+                window: EditorCapabilities::ALL,
                 image_offline: false,
                 divider: true,
                 quote: true,

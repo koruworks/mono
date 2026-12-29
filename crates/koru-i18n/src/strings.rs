@@ -7048,13 +7048,17 @@ pub enum Key {
     FrondNoWorkspace,
     FrondExpand,
     FrondCollapse,
+    FrondNotAvailable,
+    FrondDocumentInTrash,
+    FrondNothingOpen,
+    FrondNothingOpenBody,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 5218] = [
+    pub const ALL: [Key; 5222] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -12273,6 +12277,10 @@ impl Key {
         Key::FrondNoWorkspace,
         Key::FrondExpand,
         Key::FrondCollapse,
+        Key::FrondNotAvailable,
+        Key::FrondDocumentInTrash,
+        Key::FrondNothingOpen,
+        Key::FrondNothingOpenBody,
     ];
 }
 
@@ -31545,4 +31553,8 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::FrondNoWorkspace, en: "Open a workspace in Classic Koru first.", es: "Primero abre un espacio de trabajo en Koru clásico.", pt_br: "Primeiro abra um espaço de trabalho no Koru clássico.", de: "Öffnen Sie zuerst einen Arbeitsbereich im klassischen Koru.", fr: "Ouvrez d’abord un espace de travail dans Koru classique.", ar: "افتح مساحة عمل في Koru الكلاسيكي أولاً.", zh_hans: "请先在经典 Koru 中打开一个工作区。", ja: "先にクラシック Koru でワークスペースを開いてください。" },
     Row { key: Key::FrondExpand, en: "Expand", es: "Expandir", pt_br: "Expandir", de: "Aufklappen", fr: "Développer", ar: "توسيع", zh_hans: "展开", ja: "展開" },
     Row { key: Key::FrondCollapse, en: "Collapse", es: "Contraer", pt_br: "Recolher", de: "Zuklappen", fr: "Réduire", ar: "طي", zh_hans: "折叠", ja: "折りたたむ" },
+    Row { key: Key::FrondNotAvailable, en: "Not available in Frond preview. Open it in Classic Koru.", es: "No disponible en la vista previa de Frond. Ábrelo en Koru clásico.", pt_br: "Não disponível na prévia do Frond. Abra no Koru clássico.", de: "In der Frond-Vorschau nicht verfügbar. Öffnen Sie es im klassischen Koru.", fr: "Indisponible dans l’aperçu Frond. Ouvrez-le dans Koru classique.", ar: "غير متاح في معاينة Frond. افتحه في Koru الكلاسيكي.", zh_hans: "Frond 预览版中不可用。请在经典 Koru 中打开。", ja: "Frond プレビューでは利用できません。クラシック Koru で開いてください。" },
+    Row { key: Key::FrondDocumentInTrash, en: "That page is in the Trash.", es: "Esa página está en la papelera.", pt_br: "Essa página está na Lixeira.", de: "Diese Seite liegt im Papierkorb.", fr: "Cette page est dans la corbeille.", ar: "هذه الصفحة في سلة المهملات.", zh_hans: "该页面在回收站中。", ja: "そのページはゴミ箱にあります。" },
+    Row { key: Key::FrondNothingOpen, en: "Nothing open", es: "Nada abierto", pt_br: "Nada aberto", de: "Nichts geöffnet", fr: "Rien d’ouvert", ar: "لا شيء مفتوح", zh_hans: "未打开任何内容", ja: "何も開いていません" },
+    Row { key: Key::FrondNothingOpenBody, en: "Pick a page to read or write it here.", es: "Elige una página para leerla o escribir en ella aquí.", pt_br: "Escolha uma página para ler ou escrever aqui.", de: "Wählen Sie eine Seite, um sie hier zu lesen oder zu bearbeiten.", fr: "Choisissez une page pour la lire ou l’écrire ici.", ar: "اختر صفحة لقراءتها أو الكتابة فيها هنا.", zh_hans: "选择一个页面，即可在此阅读或编写。", ja: "ページを選ぶと、ここで読んだり書いたりできます。" },
 ];

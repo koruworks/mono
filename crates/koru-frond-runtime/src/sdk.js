@@ -33,6 +33,10 @@
         name in vars ? `${vars[name]}` : whole,
       );
     },
+    openDocument: (id) => {
+      const code = native.openDocument(`${id}`);
+      return freeze(code === "" ? { ok: true } : { ok: false, code });
+    },
     hostLabel: (token) => native.hostLabel(`${token}`),
   });
 };

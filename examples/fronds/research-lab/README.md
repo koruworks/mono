@@ -1,15 +1,15 @@
 # Research Lab
 
 A starter Frond: a Koru window described in JavaScript. It lists the
-workspace's pages and folders; folders open and close, and picking a row shows
-its name beside the list.
+workspace's pages and folders; folders open and close, and picking a page opens
+it in a tab beside the list, in Koru's own editor.
 
 ```powershell
 $env:KORU_ENABLE_FROND = "1"
 koru --frond examples/fronds/research-lab
 ```
 
-- `manifest.json` names the Frond and what it may read.
+- `manifest.json` names the Frond and what it may read and use.
 - `frond.js` is the whole of it: `init`, `onEvent` and `render`.
 - `locales/` holds its words, one file for each of Koru's languages.
 

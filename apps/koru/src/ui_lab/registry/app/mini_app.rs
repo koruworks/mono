@@ -144,11 +144,7 @@ pub(super) const RECORDS: &[Entry] = &[
         &[
             component("koru::mini_app::MiniApp::land", "DocumentHost"),
             support("koru::mini_app::MiniApp::request_document"),
-            support("koru::mini_app::MiniApp::reactivate"),
-            support("koru::mini_app::MiniApp::retained_documents"),
-            support("koru::mini_app::MiniApp::leaf"),
             support("koru::mini_app::MiniApp::focused_leaf"),
-            support("koru::mini_app::MiniApp::owns"),
         ],
     ),
     // Construction: pure: the validated declaration, its own TextEngine and

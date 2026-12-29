@@ -593,7 +593,7 @@ impl MiniApp {
                         root,
                         &scene::rect(r.x, r.y, r.w, r.h),
                     );
-                    if let Some(leaf) = &mut self.leaf {
+                    if let Some(leaf) = &mut self.slot.leaf {
                         View::draw(
                             leaf,
                             scene,

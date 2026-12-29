@@ -267,3 +267,65 @@ fn what_is_missing_is_named() {
     );
     assert_eq!(looped.code, Code::ScriptThrew);
 }
+
+#[test]
+fn opening_a_document_is_asked_for_and_refused_by_name() {
+    let mut engine = start(
+        "export const init = () => ({ said: '' });
+         export const onEvent = (s, e, koru) => {
+             const { ok, code } = koru.openDocument(e.id);
+             s.said = ok ? 'ok' : code;
+         };
+         export const render = (s) => ({ root: { type: 'Text', text: s.said } });",
+    )
+    .unwrap();
+    for (id, answer, asked) in [
+        ("page-1", "ok", 1),
+        ("folder-1", "not_a_document", 0),
+        ("page-9", "document_trashed", 0),
+        ("nowhere", "document_gone", 0),
+    ] {
+        engine.event(&FrondEvent::Click { id: id.into() }).unwrap();
+        assert_eq!(said(&mut engine), answer);
+        assert_eq!(engine.take_commands().len(), asked, "{id}");
+    }
+}
+
+#[test]
+fn a_command_needs_its_capability_a_reason_and_a_limit() {
+    let refused = failure(&saying("koru.openDocument('page-1').ok"));
+    assert_eq!(refused.code, Code::CommandInRender);
+
+    let eager = |times: usize| {
+        format!(
+            "export const init = (koru) => {{ for (let i = 0; i < {times}; i++) koru.openDocument('page-1') }};
+             export const onEvent = (s) => s;
+             export const render = () => ({{ root: {{ type: 'Spacer' }} }});"
+        )
+    };
+    let mut engine = start(&eager(MAX_COMMANDS)).unwrap();
+    assert_eq!(engine.take_commands().len(), MAX_COMMANDS);
+    assert_eq!(
+        failure(&eager(MAX_COMMANDS + 1)).code,
+        Code::TooManyCommands
+    );
+    let undeclared = start_from(&source(&eager(1), r#"["docs:read"]"#))
+        .err()
+        .unwrap();
+    assert_eq!(undeclared.code, Code::CapabilityNotDeclared);
+}
+
+/// The place is refused too, not only the call that fills it.
+#[test]
+fn a_slot_needs_its_capability() {
+    let script = "export const init = () => ({});
+         export const onEvent = (s) => s;
+         export const render = () => ({ root: { type: 'HostSlot', id: 'e', slot: 'document_editor' } });";
+    assert!(start(script).unwrap().render().is_ok());
+    let refused = start_from(&source(script, r#"["docs:read"]"#))
+        .unwrap()
+        .render()
+        .unwrap_err();
+    assert_eq!(refused.code, Code::CapabilityNotDeclared);
+    assert_eq!(refused.detail, "host:document_editor");
+}

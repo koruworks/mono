@@ -928,6 +928,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/manage/workspaces.rs"),
     ),
     (
+        "apps/koru/src/document_slot.rs",
+        include_str!("../../../../../../../apps/koru/src/document_slot.rs"),
+    ),
+    (
         "apps/koru/src/manager_view.rs",
         include_str!("../../../../../../../apps/koru/src/manager_view.rs"),
     ),
@@ -2058,6 +2062,7 @@ pub(super) const ROOTS: &[Root] = &[
             ),
             ("diff", Module::Records(&["C-VERSION-COMPARE"])),
             ("dock_button", Module::Records(&["C-DOCK-BUTTON"])),
+            ("document_slot", Module::Records(&["C-DOCUMENT-HOST"])),
             ("feedback", Module::Records(&["C-FEEDBACK-PAGE"])),
             (
                 "format",
@@ -3378,13 +3383,14 @@ fn the_fixed_catalog_is_served_by_the_app_host() {
         assert_eq!(claims.len(), 1, "{name} is claimed by {claims:?}");
     }
     let mini_app = app_source("apps/koru/src/mini_app.rs").unwrap();
+    let slot = app_source("apps/koru/src/document_slot.rs").unwrap();
     let tasks = app_source("apps/koru/src/tasks_view/view.rs").unwrap();
     for (host, needle) in [
         // TaskCollection: the production Tasks view, without capture.
         (mini_app, "tasks: TasksView::new(target).collection_only(),"),
         (tasks, "pub(crate) fn collection_only(mut self) -> Self {"),
         // DocumentHost: a landed document becomes the retained Leaf.
-        (mini_app, ".unwrap_or_else(|| Leaf::document(ws, root));"),
+        (slot, ".unwrap_or_else(|| Leaf::document(ws, root));"),
         (
             COMPOSITION_HOST,
             "model::NodeKind::DocumentHost { .. } => el::col(\"Document host\").fill(),",

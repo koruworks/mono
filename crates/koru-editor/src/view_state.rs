@@ -277,6 +277,62 @@ pub struct DocumentCard {
     pub document: koru_core::DocumentId,
 }
 
+/// **What the window around an editor answers for it.** An editor can only ask
+/// for these: another part of Koru has to do them. A window that does not
+/// turns them off, and then nothing here offers one: no menu row, no picker,
+/// no request left waiting for a listener that is not there.
+///
+/// Everything is on by default. Set once, when the view is built.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct EditorCapabilities {
+    /// The `@` picker and `/document`: finding another document, one of its
+    /// headings, or making a new page to link to.
+    pub references: bool,
+    /// *Move to document*, from the menu and from `@` over a selection.
+    pub move_selection: bool,
+    /// Creating, editing and managing reminders.
+    pub reminders: bool,
+    /// Asking where a link should open (`Alt`+click).
+    pub place_chooser: bool,
+    /// `/attach`.
+    pub attachments: bool,
+    /// `/dictate`.
+    pub dictation: bool,
+    /// Handing a row to a Bot, or starting a chat about it.
+    pub hand_off: bool,
+    /// Opening a link in another window. Off, that gesture opens it here.
+    pub new_window: bool,
+}
+
+impl EditorCapabilities {
+    pub const ALL: Self = Self {
+        references: true,
+        move_selection: true,
+        reminders: true,
+        place_chooser: true,
+        attachments: true,
+        dictation: true,
+        hand_off: true,
+        new_window: true,
+    };
+    pub const NONE: Self = Self {
+        references: false,
+        move_selection: false,
+        reminders: false,
+        place_chooser: false,
+        attachments: false,
+        dictation: false,
+        hand_off: false,
+        new_window: false,
+    };
+}
+
+impl Default for EditorCapabilities {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
 /// What on a document link's hover card is under a point.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum DocumentCardHit {
@@ -1167,6 +1223,8 @@ pub struct ViewState {
     /// workspace as anything, so the conservative half of the rule is also the
     /// default.
     pub workspace: Option<koru_core::WorkspaceId>,
+    /// What the window around this view answers for it.
+    pub capabilities: EditorCapabilities,
     /// Whether this view offers `/image` — images belong in prose.
     pub images_enabled: bool,
     /// Whether images cannot be stored **right now**, because the store is
@@ -1408,6 +1466,7 @@ impl Default for ViewState {
             tags: crate::chips::TagLookup::default(),
             lists: crate::chips::ListLookup::default(),
             workspace: None,
+            capabilities: EditorCapabilities::ALL,
             images_enabled: false,
             images_offline: false,
             dividers_enabled: false,

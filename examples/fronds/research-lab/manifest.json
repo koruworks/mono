@@ -4,5 +4,5 @@
   "name": "Research Lab",
   "version": "0.1.0",
   "entry": "frond.js",
-  "capabilities": ["workspace:read", "docs:read"]
+  "capabilities": ["workspace:read", "docs:read", "host:document_editor"]
 }

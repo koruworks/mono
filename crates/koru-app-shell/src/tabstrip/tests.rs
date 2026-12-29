@@ -303,3 +303,32 @@ fn taking_the_place_of_a_tab_counts_the_pins_before_it() {
     assert_eq!(s.active(), i);
     assert!(!labels(&s).contains(&"chooser"));
 }
+
+#[test]
+fn an_empty_strip_can_be_emptied_and_answers_every_question_about_nothing() {
+    let mut s: TabStrip<TestTab> = TabStrip::new_empty();
+    let nothing_to_do = |s: &mut TabStrip<TestTab>| {
+        assert!(s.is_empty());
+        assert_eq!(s.active(), 0);
+        assert!(s.get(s.active()).is_none());
+        assert!(!s.cycle(1) && !s.cycle(-1));
+        assert!(!s.close(0) && !s.select(0) && !s.move_tab(0, 1));
+        assert!(s.by_recency().is_empty());
+        assert_eq!(s.iter().count(), 0);
+    };
+    nothing_to_do(&mut s);
+
+    s.push(TestTab::content("One"));
+    s.push(TestTab::content("Two"));
+    assert_eq!(s.active_tab().label, "Two");
+    assert!(s.close(1));
+    assert_eq!(s.active_tab().label, "One");
+    assert!(
+        s.close(0),
+        "the last tab closes, and nothing takes its place"
+    );
+    nothing_to_do(&mut s);
+
+    s.push(TestTab::content("Three"));
+    assert_eq!(s.active_tab().label, "Three");
+}

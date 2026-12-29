@@ -637,6 +637,7 @@ mod tests {
     /// opens, not about what the picker lists.
     const ALL_ALLOWED: command_menu::Allows = command_menu::Allows {
         image: true,
+        window: crate::EditorCapabilities::ALL,
         image_offline: false,
         divider: true,
         quote: true,

@@ -448,6 +448,83 @@ pub fn draw(
     // same as the document scrollbar.
     scrollbar_active: bool,
 ) {
+    draw_strip(
+        scene,
+        root,
+        engine,
+        strip,
+        tabs,
+        widths,
+        scroll_x,
+        active,
+        hovered,
+        hovered_close,
+        Some(hovered_plus),
+        show_scrollbar,
+        scrollbar_active,
+    );
+}
+
+/// The strip that has nothing to offer behind a `+`, so has none. Its tabs may
+/// use all of `room`: every measurement takes [`without_new_tab`] of it.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_without_new_tab(
+    scene: &mut Scene,
+    root: Affine,
+    engine: &mut TextEngine,
+    room: Rect,
+    tabs: &[Tab<'_>],
+    widths: &[f32],
+    scroll_x: f32,
+    active: usize,
+    hovered: Option<usize>,
+    hovered_close: Option<usize>,
+    show_scrollbar: bool,
+    scrollbar_active: bool,
+) {
+    draw_strip(
+        scene,
+        root,
+        engine,
+        without_new_tab(room),
+        tabs,
+        widths,
+        scroll_x,
+        active,
+        hovered,
+        hovered_close,
+        None,
+        show_scrollbar,
+        scrollbar_active,
+    );
+}
+
+/// The strip whose [`lane`] is the whole of `room`.
+pub fn without_new_tab(room: Rect) -> Rect {
+    Rect::new(
+        room.x,
+        room.y,
+        room.w + theme::TAB_NEW_W + theme::TAB_GAP,
+        room.h,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_strip(
+    scene: &mut Scene,
+    root: Affine,
+    engine: &mut TextEngine,
+    strip: Rect,
+    tabs: &[Tab<'_>],
+    widths: &[f32],
+    scroll_x: f32,
+    active: usize,
+    hovered: Option<usize>,
+    hovered_close: Option<usize>,
+    hovered_plus: Option<bool>,
+    show_scrollbar: bool,
+    scrollbar_active: bool,
+) {
     let rects = layout(strip, widths, scroll_x);
     let _inspect_strip = koru_draw::inspect::scope(
         "Tab strip",
@@ -508,7 +585,9 @@ pub fn draw(
     drop(inspect_clip);
 
     let plus = new_tab(strip, widths, scroll_x);
-    if plus.w > 0.0 {
+    if let Some(hovered_plus) = hovered_plus
+        && plus.w > 0.0
+    {
         // The same chip the profile and workspace rows wear, and the pane's
         // toggle at the other end of the caption: one hover treatment for every
         // icon button in this row, so none of them looks like a different kind

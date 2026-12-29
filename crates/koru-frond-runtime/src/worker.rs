@@ -14,7 +14,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use crate::error::FrondError;
-use crate::event::FrondEvent;
+use crate::event::{FrondEvent, HostCommand};
 use crate::host_data::FrondWorkspaceSnapshot;
 use crate::runtime::FrondEngine;
 use crate::source::{Bundle, FrondSource};
@@ -49,6 +49,9 @@ pub struct Timings {
 #[derive(Clone, Debug)]
 pub enum FromWorker {
     Snapshot(Arc<FrondSnapshot>),
+    /// The Frond asked for these, in this order. Sent before the tree of the
+    /// same turn, so what it shows is already on its way.
+    Commands(Vec<HostCommand>),
     /// Something failed. The last tree, if there was one, still stands.
     Failed {
         generation: u64,
@@ -243,6 +246,13 @@ impl Turn {
                 continue;
             }
             *timings.event.get_or_insert_default() += began.elapsed();
+        }
+        let commands = self
+            .engine
+            .as_mut()
+            .map_or_else(Vec::new, |(_, engine)| engine.take_commands());
+        if !commands.is_empty() {
+            self.say(FromWorker::Commands(commands));
         }
         let Some((name, engine)) = &mut self.engine else {
             return;

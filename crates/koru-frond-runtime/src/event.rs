@@ -23,4 +23,40 @@ pub enum FrondEvent {
         item_id: String,
         expanded: bool,
     },
+    /// A tab was brought to the front. `id` is the strip's.
+    TabSelected {
+        id: String,
+        document_id: String,
+    },
+    TabClosed {
+        id: String,
+        document_id: String,
+    },
+    /// Koru now shows another document in the editor. Not said for one that
+    /// was already showing, so a Frond that answers this by opening it again
+    /// does not go round.
+    DocumentOpened {
+        slot_id: String,
+        document_id: String,
+        source: OpenedBy,
+    },
 }
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenedBy {
+    /// A link in the document that was showing.
+    EditorLink,
+    /// `koru.openDocument`.
+    Command,
+}
+
+/// What a Frond asked Koru to do. **Koru does it, in its own time**: nothing
+/// here holds a document, and a Frond learns of the outcome as an event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostCommand {
+    OpenDocument(String),
+}
+
+/// The most one `init` or `onEvent` may ask for.
+pub const MAX_COMMANDS: usize = 64;

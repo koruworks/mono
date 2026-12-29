@@ -1,6 +1,5 @@
 {
   "documents": "文档",
   "empty.title": "这里还没有内容",
-  "empty.body": "你在 Koru 中创建的页面和文件夹会显示在这里。",
-  "pick": "从列表中选择一个页面或文件夹。"
+  "empty.body": "你在 Koru 中创建的页面和文件夹会显示在这里。"
 }

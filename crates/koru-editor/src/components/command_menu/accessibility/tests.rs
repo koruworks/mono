@@ -8,6 +8,7 @@ fn menu() -> CommandMenu {
         crate::trigger::Trigger::at_start(),
         Allows {
             image: true,
+            window: crate::EditorCapabilities::ALL,
             image_offline: false,
             divider: true,
             quote: true,

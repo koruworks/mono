@@ -10,6 +10,7 @@ use std::collections::HashSet;
 
 use serde::Deserialize;
 
+use crate::capabilities::Capability;
 use crate::error::{Code, FrondError};
 
 /// Every node that is not a row of a list.
@@ -77,6 +78,10 @@ words!(IconName {
 });
 words!(Tone { Neutral = "neutral", Accent = "accent", Attention = "attention" });
 words!(ButtonKind { Primary = "primary", Secondary = "secondary", Ghost = "ghost" });
+words!(
+    /// A part of Koru placed whole inside a Frond.
+    SlotName { DocumentEditor = "document_editor" }
+);
 words!(Density { Compact = "compact", Comfortable = "comfortable" });
 
 /// What every box of children can say about itself.
@@ -170,6 +175,56 @@ pub struct VirtualRow {
     pub expanded: bool,
 }
 
+/// Two parts side by side. The first has `width`, or `ratio` of the room, or
+/// half of it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Split {
+    pub width: Option<f32>,
+    pub ratio: Option<f32>,
+    /// A line between the two.
+    #[serde(default)]
+    pub divider: bool,
+    pub children: Vec<Node>,
+}
+
+/// A small panel that scrolls. Everything in it is built, so what is long is
+/// a [`VirtualList`] instead.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Scroll {
+    pub id: String,
+    pub label: Option<String>,
+    pub gap: Option<Gap>,
+    pub pad: Option<Gap>,
+    #[serde(default)]
+    pub children: Vec<Node>,
+}
+
+/// Where Koru draws the open documents' tabs. The tabs are Koru's own: a
+/// Frond places them, and is told when one is chosen or closed.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TabStrip {
+    pub id: String,
+}
+
+/// Where a part of Koru is drawn. A place, and nothing about what is in it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostSlot {
+    pub id: String,
+    pub slot: SlotName,
+}
+
+impl HostSlot {
+    pub const fn capability(&self) -> Capability {
+        match self.slot {
+            SlotName::DocumentEditor => Capability::HostDocumentEditor,
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
@@ -187,6 +242,29 @@ pub enum Node {
     Badge(Badge),
     Button(Button),
     VirtualList(VirtualList),
+    Split(Split),
+    Scroll(Scroll),
+    TabStrip(TabStrip),
+    HostSlot(HostSlot),
+}
+
+impl Node {
+    pub fn children(&self) -> &[Self] {
+        match self {
+            Self::Column(stack) | Self::Row(stack) | Self::Box(stack) => &stack.children,
+            Self::Split(split) => &split.children,
+            Self::Scroll(scroll) => &scroll.children,
+            Self::Spacer(_)
+            | Self::Divider(_)
+            | Self::Text(_)
+            | Self::Icon(_)
+            | Self::Badge(_)
+            | Self::Button(_)
+            | Self::VirtualList(_)
+            | Self::TabStrip(_)
+            | Self::HostSlot(_) => &[],
+        }
+    }
 }
 
 /// What `render` returns, whole.
@@ -213,6 +291,31 @@ fn too_large(detail: impl Into<String>) -> FrondError {
 }
 
 impl FrondTree {
+    /// Every node, in reading order.
+    pub fn nodes(&self) -> impl Iterator<Item = &Node> {
+        let mut left = vec![&self.root];
+        std::iter::from_fn(move || {
+            let node = left.pop()?;
+            left.extend(node.children().iter().rev());
+            Some(node)
+        })
+    }
+
+    pub fn slots(&self) -> impl Iterator<Item = &HostSlot> {
+        self.nodes().filter_map(|node| match node {
+            Node::HostSlot(slot) => Some(slot),
+            _ => None,
+        })
+    }
+
+    /// Where the tabs go, if this tree shows them.
+    pub fn tab_strip(&self) -> Option<&TabStrip> {
+        self.nodes().find_map(|node| match node {
+            Node::TabStrip(strip) => Some(strip),
+            _ => None,
+        })
+    }
+
     /// Read and judge what `render` returned.
     pub fn parse(json: &str) -> Result<(Self, TreeCounts), FrondError> {
         let tree: Self = serde_json::from_str(json).map_err(|error| {
@@ -238,6 +341,10 @@ impl FrondTree {
 struct Check<'a> {
     counts: TreeCounts,
     ids: HashSet<&'a str>,
+    tabs: bool,
+    slots: HashSet<SlotName>,
+    /// Inside a [`Scroll`], where nothing has a height of its own to fill.
+    scrolled: bool,
 }
 
 impl<'a> Check<'a> {
@@ -278,7 +385,59 @@ impl<'a> Check<'a> {
                 self.id(&button.id)?;
                 text("label", &button.label)?;
             }
-            Node::VirtualList(list) => self.list(list)?,
+            Node::VirtualList(list) => {
+                self.fills("VirtualList")?;
+                self.list(list)?;
+            }
+            Node::Split(split) => {
+                let sized = |v: Option<f32>, most: f32| v.is_none_or(|v| (0.0..=most).contains(&v));
+                if split.children.len() != 2 {
+                    return Err(invalid("a Split has two children"));
+                }
+                if split.width.is_some() && split.ratio.is_some() {
+                    return Err(invalid("a Split has a width or a ratio, not both"));
+                }
+                if !sized(split.width, 10_000.0) || !sized(split.ratio, 1.0) {
+                    return Err(invalid("a Split's width is 0 to 10000, its ratio 0 to 1"));
+                }
+                for child in &split.children {
+                    self.node(child, depth + 1)?;
+                }
+            }
+            Node::Scroll(scroll) => {
+                self.fills("Scroll")?;
+                self.id(&scroll.id)?;
+                text("label", scroll.label.as_deref().unwrap_or_default())?;
+                self.scrolled = true;
+                for child in &scroll.children {
+                    self.node(child, depth + 1)?;
+                }
+                self.scrolled = false;
+            }
+            Node::TabStrip(strip) => {
+                self.id(&strip.id)?;
+                if std::mem::replace(&mut self.tabs, true) {
+                    return Err(invalid("more than one TabStrip"));
+                }
+            }
+            Node::HostSlot(slot) => {
+                self.fills("HostSlot")?;
+                self.id(&slot.id)?;
+                if !self.slots.insert(slot.slot) {
+                    return Err(invalid(format!(
+                        "more than one HostSlot \"{}\"",
+                        slot.slot.as_str()
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What takes the room it is given has none to take inside a [`Scroll`].
+    fn fills(&self, name: &str) -> Result<(), FrondError> {
+        if self.scrolled {
+            return Err(invalid(format!("a {name} cannot be inside a Scroll")));
         }
         Ok(())
     }
@@ -371,6 +530,32 @@ mod tests {
         assert_eq!(code(twice), Code::TreeInvalid);
         let rows = r#"{"type":"VirtualList","id":"l","items":[{"id":"a","label":""},{"id":"a","label":""}]}"#;
         assert_eq!(code(rows), Code::TreeInvalid);
+    }
+
+    #[test]
+    fn a_slot_and_a_strip_are_places_there_is_one_of() {
+        let both = r#"{"type":"Split","ratio":0.3,"children":[
+            {"type":"Scroll","id":"s","children":[{"type":"Text","text":"a"}]},
+            {"type":"Column","children":[{"type":"TabStrip","id":"t"},
+                {"type":"HostSlot","id":"e","slot":"document_editor"}]}]}"#;
+        let (tree, counts) = FrondTree::parse(&format!("{{\"root\":{both}}}")).unwrap();
+        assert_eq!(counts.nodes, 6);
+        assert_eq!(tree.tab_strip().unwrap().id, "t");
+        assert_eq!(tree.slots().next().unwrap().id, "e");
+
+        let row = |children: &str| format!(r#"{{"type":"Row","children":[{children}]}}"#);
+        for refused in [
+            row(r#"{"type":"TabStrip","id":"a"},{"type":"TabStrip","id":"b"}"#),
+            row(r#"{"type":"HostSlot","id":"a","slot":"document_editor"},{"type":"HostSlot","id":"b","slot":"document_editor"}"#),
+            r#"{"type":"HostSlot","id":"a","slot":"document_editor","documentId":"x"}"#.into(),
+            r#"{"type":"HostSlot","id":"a","slot":"terminal"}"#.into(),
+            r#"{"type":"Scroll","id":"a","children":[{"type":"VirtualList","id":"l"}]}"#.into(),
+            r#"{"type":"Split","children":[{"type":"Spacer"}]}"#.into(),
+            r#"{"type":"Split","ratio":0.5,"width":9,"children":[{"type":"Spacer"},{"type":"Spacer"}]}"#.into(),
+            r#"{"type":"Split","ratio":2,"children":[{"type":"Spacer"},{"type":"Spacer"}]}"#.into(),
+        ] {
+            assert_eq!(code(&refused), Code::TreeInvalid, "{refused}");
+        }
     }
 
     #[test]

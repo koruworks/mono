@@ -10,20 +10,20 @@
 //! scrolling, the keyboard's place, the caption, and the way back to Classic
 //! Koru.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
 use accesskit::{Action, Role};
 use koru_core::explore::ExploreEntry;
 use koru_core::schema::WorkspaceDoc;
-use koru_core::{DocumentId, ProfileId, WorkspaceEntry, WorkspaceId};
+use koru_core::{DocumentId, NodeId, ProfileId, WorkspaceEntry, WorkspaceId};
 use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
 use koru_draw::{ImageCache, el, theme};
 use koru_frond_runtime::{
     Bundle, FromWorker, FrondError, FrondEvent, FrondSnapshot, FrondSource, FrondWorker,
-    FsFrondSource, Scope, WorkspaceInfo,
+    FsFrondSource, HostCommand, Scope, WorkspaceInfo,
 };
 use koru_i18n::{Key, Lang, t};
 use koru_keys::ShortcutId;
@@ -37,7 +37,7 @@ use koru_workspace_host::accessibility::{
     WindowSlot,
 };
 use koru_workspace_host::cli::Rejected;
-use koru_workspace_host::{PaneRequest, View};
+use koru_workspace_host::{ChildDocumentRequest, PaneRequest, View};
 use vello::Scene;
 use vello::kurbo::Affine;
 use winit::event::MouseScrollDelta;
@@ -46,9 +46,11 @@ use winit::window::CursorIcon;
 
 use crate::mainview::accessibility::Shell;
 use chrome::{CLASSIC, COPY, OFFLINE, RETRY, SURFACE};
+use host_slots::{Asked, HostSlots, forward_leaf_view};
 use lower::{Lists, Target};
 
 mod chrome;
+mod host_slots;
 mod lower;
 mod snapshot_bridge;
 
@@ -85,6 +87,39 @@ pub(crate) fn load(dir: &std::path::Path) -> Result<Frond, Rejected> {
     })
 }
 
+/// Who has the keyboard. One of them at a time, and only that one is typed
+/// into.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FocusTarget {
+    /// Something Koru draws around the Frond.
+    Kernel(el::Key),
+    FrondControl(el::Key),
+    /// A part of Koru inside the Frond, by the id the Frond gave its place.
+    Slot(String),
+}
+
+impl FocusTarget {
+    fn at(key: el::Key) -> Self {
+        if [CLASSIC, RETRY, COPY, OFFLINE].contains(&key) {
+            Self::Kernel(key)
+        } else {
+            Self::FrondControl(key)
+        }
+    }
+}
+
+/// What the wheel or a held scrollbar moves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Scrolls {
+    List(String),
+    Panel(String),
+}
+
+/// A tab, and its close box, for a screen reader.
+const TAB: &str = "frond-tab";
+const CLOSE_TAB: &str = "frond-tab-close";
+const WORDS: &str = "frond-editor-words";
+
 pub struct FrondView {
     frond: Frond,
     wake: Wake,
@@ -99,6 +134,7 @@ pub struct FrondView {
     snapshot: Option<Arc<FrondSnapshot>>,
     failure: Option<FrondError>,
     lists: Lists,
+    slots: HostSlots,
 
     engine: TextEngine,
     cache: el::TextCache,
@@ -111,18 +147,18 @@ pub struct FrondView {
     pointer: (f32, f32),
     maximized: bool,
     pressed: Option<el::Key>,
-    focus: Option<el::Key>,
+    focus: Option<FocusTarget>,
     /// The last thing a person used was the keyboard, so its place is shown.
     by_keyboard: bool,
-    /// The list whose scrollbar is held, and how far below its top.
-    drag: Option<(String, f32)>,
+    /// What has its scrollbar held, and how far below its top.
+    drag: Option<(Scrolls, f32)>,
     tooltip: Tooltip,
     trouble: Option<StoreTrouble>,
     trouble_open: bool,
     window: WindowSlot,
 
     leaving: bool,
-    request: Option<PaneRequest>,
+    requests: VecDeque<PaneRequest>,
     outgoing: Option<WindowRequest>,
     debug: bool,
 }
@@ -150,6 +186,7 @@ impl FrondView {
             snapshot: None,
             failure: None,
             lists: Lists::default(),
+            slots: HostSlots::new(),
             engine,
             cache,
             tree,
@@ -168,7 +205,7 @@ impl FrondView {
             trouble_open: false,
             window: WindowSlot::from_raw(0),
             leaving: false,
-            request: None,
+            requests: VecDeque::new(),
             outgoing: None,
             debug: koru_env::switch(koru_env::name::KORU_FROND_DEBUG),
         };
@@ -225,11 +262,13 @@ impl FrondView {
             .as_ref()
             .map_or_else(Vec::new, FrondWorker::drain);
         let changed = !said.is_empty();
+        let mut commands = Vec::new();
         for message in said {
             match message {
                 FromWorker::Snapshot(snapshot) => {
                     self.lists
                         .follow(&snapshot.tree, self.viewport.1 - theme::CAPTION_H);
+                    self.slots.follow(&snapshot.tree);
                     self.failure = None;
                     if self.debug {
                         let timings = snapshot.timings;
@@ -246,7 +285,19 @@ impl FrondView {
                     }
                     self.snapshot = Some(snapshot);
                 }
+                FromWorker::Commands(asked) => commands.extend(asked),
                 FromWorker::Failed { generation, error } => self.failed(generation, error),
+            }
+        }
+        // After the tree that came with them, which may be the first to have
+        // somewhere to show a document.
+        for command in commands {
+            match command {
+                HostCommand::OpenDocument(id) => {
+                    if let Some(document) = DocumentId::parse(&id) {
+                        self.slots.open(document, None, Asked::Command);
+                    }
+                }
             }
         }
         if changed {
@@ -285,6 +336,36 @@ impl FrondView {
         }
     }
 
+    /// Answer what the editor asked for, and tell the script and the shell
+    /// what came of it. After everything that can change a document or a tab.
+    fn settle(&mut self, ws: &WorkspaceDoc) -> bool {
+        let asked = self.slots.drain(ws);
+        self.report() | asked
+    }
+
+    fn report(&mut self) -> bool {
+        let events = self.slots.take_events();
+        let any = !events.is_empty();
+        for event in events {
+            self.emit(event);
+        }
+        self.requests.extend(
+            self.slots
+                .take_released()
+                .into_iter()
+                .map(PaneRequest::CloseDocument),
+        );
+        any
+    }
+
+    pub(crate) fn take_task_activity(&mut self) -> Vec<koru_editor::tasks::TaskActivity> {
+        self.slots.take_task_activity()
+    }
+
+    pub(crate) fn content_bursts(&mut self, ws: &WorkspaceDoc) -> Vec<koru_core::EntityRef> {
+        self.slots.content_bursts(ws)
+    }
+
     // ------------------------------------------------------------ the window
 
     fn build(&mut self) -> el::El {
@@ -298,7 +379,15 @@ impl FrondView {
             .clone();
         let header = chrome::header(&mut self.engine, self.lang, &name, self.trouble.is_some());
         let body = if let Some(snapshot) = &self.snapshot {
-            let lowered = lower::lower(&snapshot.tree, &self.lists, &mut self.engine, width);
+            let lowered = lower::lower(
+                &snapshot.tree,
+                &self.lists,
+                &mut self.engine,
+                width,
+                self.slots
+                    .is_empty()
+                    .then(|| host_slots::nothing_open(self.lang)),
+            );
             self.targets = lowered.targets;
             self.stops = lowered.stops;
             lowered.el
@@ -339,11 +428,78 @@ impl FrondView {
                 break;
             }
         }
-        if self
-            .focus
-            .is_some_and(|key| key != CLASSIC && !self.stops.contains(&key))
-        {
+        let gone = match &self.focus {
+            None | Some(FocusTarget::Kernel(CLASSIC)) => false,
+            Some(FocusTarget::Kernel(key) | FocusTarget::FrondControl(key)) => {
+                !self.stops.contains(key)
+            }
+            Some(FocusTarget::Slot(id)) => {
+                self.slots.editor_id() != Some(id) || self.slots.is_empty()
+            }
+        };
+        if gone {
             self.focus = None;
+        }
+        self.slots.place(
+            &mut self.engine,
+            self.frame.rect_of(lower::TABS),
+            self.frame.rect_of(lower::EDITOR),
+        );
+    }
+
+    /// Lay out, and again if the control the keyboard went to is inside a
+    /// panel that has to scroll to show it.
+    fn layout_to_focus(&mut self) {
+        self.layout();
+        if self.reveal_focus() {
+            self.layout();
+        }
+    }
+
+    fn reveal_focus(&mut self) -> bool {
+        let Some(key) = self.focus_key() else {
+            return false;
+        };
+        let nodes = &self.frame.nodes;
+        let Some(at) = nodes.iter().position(|node| node.key == Some(key)) else {
+            return false;
+        };
+        let control = nodes[at].rect;
+        let mut above = nodes[at].parent;
+        while let Some(index) = above {
+            let node = &nodes[index];
+            above = node.parent;
+            let Some(Target::Scroll(id)) = node.key.and_then(|key| self.targets.get(&key)) else {
+                continue;
+            };
+            let view = node.viewport.unwrap_or(node.rect);
+            let past_end = (control.y + control.h - view.y - view.h).max(0.0);
+            let by = if control.y < view.y {
+                control.y - view.y
+            } else {
+                past_end.min(control.y - view.y)
+            };
+            let offset = self.lists.panel(id).offset + by;
+            return self.lists.scroll_panel(id, offset);
+        }
+        false
+    }
+
+    fn focus_key(&self) -> Option<el::Key> {
+        match self.focus.as_ref()? {
+            FocusTarget::Kernel(key) | FocusTarget::FrondControl(key) => Some(*key),
+            FocusTarget::Slot(_) => None,
+        }
+    }
+
+    fn in_editor(&self) -> bool {
+        matches!(self.focus, Some(FocusTarget::Slot(_)))
+    }
+
+    /// Give the editor the keyboard, where the Frond has one.
+    fn focus_editor(&mut self) {
+        if let Some(id) = self.slots.editor_id() {
+            self.focus = Some(FocusTarget::Slot(id.to_owned()));
         }
     }
 
@@ -353,7 +509,7 @@ impl FrondView {
 
     /// The row the keyboard is on, when a list has it.
     fn row_in_focus(&self) -> Option<(String, usize)> {
-        let Target::List(list) = self.targets.get(&self.focus?)? else {
+        let Target::List(list) = self.targets.get(&self.focus_key()?)? else {
             return None;
         };
         Some((list.clone(), self.lists.get(list)?.list.selected))
@@ -366,7 +522,7 @@ impl FrondView {
                 let row = self.list(&list)?.items.get(index)?;
                 Some(lower::row_key(&list, &row.id))
             }
-            None => self.focus,
+            None => self.focus_key(),
         }
     }
 
@@ -376,6 +532,10 @@ impl FrondView {
 
     fn caption(&self) -> Rect {
         Rect::new(0.0, 0.0, self.viewport.0, theme::CAPTION_H)
+    }
+
+    fn whole(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.viewport.0, self.viewport.1)
     }
 
     fn press_window_button(&mut self, action: caption::Action) {
@@ -401,7 +561,9 @@ impl FrondView {
             "left the frond"
         );
         match self.scope {
-            Some((_, workspace)) => self.request = Some(PaneRequest::OpenInNewWindow(workspace)),
+            Some((_, workspace)) => self
+                .requests
+                .push_back(PaneRequest::OpenInNewWindow(workspace)),
             None => self.outgoing = Some(WindowRequest::Close),
         }
     }
@@ -427,7 +589,8 @@ impl FrondView {
                 Some(Target::Button(id)) => self.emit(FrondEvent::Click { id }),
                 Some(Target::Row { list, index }) => self.select(&list, index),
                 Some(Target::Arrow { list, index }) => self.toggle(&list, index, None),
-                Some(Target::List(_)) | None => return false,
+                Some(Target::List(_) | Target::Scroll(_) | Target::Tabs | Target::Editor)
+                | None => return false,
             },
         }
         true
@@ -444,7 +607,7 @@ impl FrondView {
             return;
         };
         self.lists.stand_on(shown, index);
-        self.focus = Some(lower::key("list", &[list]));
+        self.focus = Some(FocusTarget::at(lower::key("list", &[list])));
         self.emit(FrondEvent::Select {
             id: list.to_owned(),
             item_id: row.id.clone(),
@@ -474,7 +637,7 @@ impl FrondView {
         }
         let count = self.stops.len();
         let at = self
-            .focus
+            .focus_key()
             .and_then(|key| self.stops.iter().position(|stop| *stop == key));
         let next = match (at, back) {
             (None, false) => 0,
@@ -482,17 +645,59 @@ impl FrondView {
             (Some(at), false) => (at + 1) % count,
             (Some(at), true) => (at + count - 1) % count,
         };
-        self.focus = Some(self.stops[next]);
+        self.focus = Some(FocusTarget::at(self.stops[next]));
         true
     }
 
-    /// `F6`: between the caption and the Frond.
-    fn next_region(&mut self) {
-        self.focus = if self.focus == Some(CLASSIC) {
-            self.stops.first().copied().or(Some(CLASSIC))
-        } else {
-            Some(CLASSIC)
+    /// `F6`: round the caption, the Frond's controls and the parts of Koru in
+    /// it.
+    fn next_region(&mut self, back: bool) {
+        let mut regions = vec![FocusTarget::Kernel(CLASSIC)];
+        regions.extend(self.stops.first().copied().map(FocusTarget::at));
+        // An empty editor has nothing to give the keyboard to.
+        regions.extend(
+            self.slots
+                .editor_id()
+                .filter(|_| self.slots.shown().is_some())
+                .map(|id| FocusTarget::Slot(id.to_owned())),
+        );
+        // A Frond's controls are one region, whichever of them is focused; so
+        // are the buttons on the page of one that failed.
+        let at = match &self.focus {
+            None => None,
+            Some(FocusTarget::FrondControl(_) | FocusTarget::Kernel(RETRY | COPY)) => Some(1),
+            Some(other) => regions.iter().position(|region| region == other),
         };
+        let count = regions.len();
+        let next = match (at, back) {
+            (None, _) => 0,
+            (Some(at), false) => (at + 1) % count,
+            (Some(at), true) => (at + count - 1) % count,
+        };
+        self.focus = Some(regions.swap_remove(next));
+    }
+
+    /// The arrows, on a panel that has the keyboard itself.
+    fn panel_key(&mut self, key: NamedKey) -> bool {
+        let Some(at) = self.focus_key() else {
+            return false;
+        };
+        let Some(Target::Scroll(id)) = self.targets.get(&at) else {
+            return false;
+        };
+        let state = self.lists.panel(id);
+        let page = self.frame.node(at).map_or(0.0, |node| node.rect.h * 0.9);
+        let to = match key {
+            NamedKey::ArrowUp => state.offset - LINE_SCROLL,
+            NamedKey::ArrowDown => state.offset + LINE_SCROLL,
+            NamedKey::PageUp => state.offset - page,
+            NamedKey::PageDown => state.offset + page,
+            NamedKey::Home => 0.0,
+            NamedKey::End => state.most,
+            _ => return false,
+        };
+        self.lists.scroll_panel(id, to);
+        true
     }
 
     fn list_key(&mut self, key: NamedKey) -> bool {
@@ -532,29 +737,73 @@ impl FrondView {
 
     // ------------------------------------------------------------- scrolling
 
-    /// The list under a point, or the one with the keyboard.
-    fn list_to_scroll(&self) -> Option<String> {
+    /// The list or panel under the pointer, or the list with the keyboard.
+    fn to_scroll(&self) -> Option<Scrolls> {
         let (x, y) = self.pointer;
         self.targets
             .iter()
-            .find_map(|(key, target)| match target {
-                Target::List(id) if self.frame.node(*key)?.rect.contains(x, y) => Some(id.clone()),
+            .filter(|(key, _)| {
+                self.frame
+                    .node(**key)
+                    .is_some_and(|node| node.rect.contains(x, y))
+            })
+            .find_map(|(_, target)| match target {
+                Target::List(id) => Some(Scrolls::List(id.clone())),
+                Target::Scroll(id) => Some(Scrolls::Panel(id.clone())),
                 _ => None,
             })
-            .or_else(|| self.row_in_focus().map(|(list, _)| list))
+            .or_else(|| self.row_in_focus().map(|(list, _)| Scrolls::List(list)))
+    }
+
+    /// Take hold of a scrollbar, if the press at `x, y` is on one.
+    fn grab_scrollbar(&mut self, x: f32, y: f32) -> bool {
+        let found = self.targets.iter().find_map(|(key, target)| {
+            let what = match target {
+                Target::List(id) => Scrolls::List(id.clone()),
+                Target::Scroll(id) => Scrolls::Panel(id.clone()),
+                _ => return None,
+            };
+            let bar = self.frame.scrollbar(*key)?;
+            let gutter = Rect::new(
+                bar.gutter_x,
+                bar.track_top,
+                bar.gutter_w,
+                bar.track_bottom - bar.track_top,
+            );
+            gutter.contains(x, y).then(|| {
+                let on_thumb = y >= bar.thumb_top && y < bar.thumb_top + bar.thumb_h;
+                let grab = if on_thumb {
+                    y - bar.thumb_top
+                } else {
+                    bar.thumb_h * 0.5
+                };
+                (what, grab)
+            })
+        });
+        self.drag = found;
+        self.drag_to(y)
     }
 
     fn drag_to(&mut self, y: f32) -> bool {
-        let Some((id, grab)) = &self.drag else {
+        let Some((what, grab)) = &self.drag else {
             return false;
         };
-        let key = lower::key("list", &[id]);
+        let key = match what {
+            Scrolls::List(id) => lower::key("list", &[id]),
+            Scrolls::Panel(id) => lower::key("scroll", &[id]),
+        };
         let Some(offset) = self.frame.drag_offset(key, y, *grab) else {
             return false;
         };
-        let id = id.clone();
-        if let Some(state) = self.lists.get_mut(&id) {
-            state.list.scroll = offset;
+        match what {
+            Scrolls::List(id) => {
+                if let Some(state) = self.lists.get_mut(id) {
+                    state.list.scroll = offset;
+                }
+            }
+            Scrolls::Panel(id) => {
+                self.lists.scroll_panel(id, offset);
+            }
         }
         true
     }
@@ -586,6 +835,13 @@ impl FrondView {
 
     fn published(&self, cx: &Shell, node: &el::SemNode) -> Option<SemanticNode> {
         let key = node.key?;
+        match self.targets.get(&key) {
+            Some(Target::Tabs) => return Some(self.published_tabs(cx, key)),
+            Some(Target::Editor) if !self.slots.is_empty() => {
+                return Some(self.published_editor(cx, key));
+            }
+            _ => {}
+        }
         let row = match self.targets.get(&key) {
             Some(Target::Row { list, index }) => {
                 Some((*index, self.list(list).map_or(0, |list| list.items.len())))
@@ -636,6 +892,62 @@ impl FrondView {
         )
     }
 
+    fn published_tabs(&self, cx: &Shell, key: el::Key) -> SemanticNode {
+        let tabs = self.slots.tab_places();
+        let count = tabs.len();
+        let part = |document: DocumentId, part| {
+            Occurrence::model(
+                cx.window,
+                cx.view,
+                document.as_uuid(),
+                ControlPart::new(part),
+            )
+        };
+        let children = tabs
+            .into_iter()
+            .enumerate()
+            .map(|(index, (document, title, body, close, front))| {
+                let mut tab = SemanticNode::new(part(document, TAB), Role::Tab)
+                    .with_label(title.to_owned())
+                    .with_bounds(body)
+                    .with_actions([Action::Click, Action::Focus])
+                    .with_selected(front)
+                    .with_position(index);
+                if close.w > 0.0 {
+                    tab = tab.with_children(vec![
+                        SemanticNode::new(part(document, CLOSE_TAB), Role::Button)
+                            .with_label(t(cx.lang, Key::A11yCloseTab))
+                            .with_bounds(close)
+                            .with_action(Action::Click),
+                    ]);
+                }
+                tab
+            })
+            .collect();
+        SemanticNode::new(occurrence(cx, key), Role::TabList)
+            .with_label(t(cx.lang, Key::A11yTabs))
+            .with_bounds(self.slots.strip_rect())
+            .with_size_of_set(count)
+            .with_children(children)
+    }
+
+    /// The editor, with its words to read. It publishes no paragraphs of its
+    /// own outside Classic Koru's window, as in a document's own window.
+    fn published_editor(&self, cx: &Shell, key: el::Key) -> SemanticNode {
+        let bounds = self.slots.editor_rect();
+        let mut words = occurrence(cx, key);
+        words.part = ControlPart::new(WORDS);
+        SemanticNode::new(occurrence(cx, key), Role::Group)
+            .with_label(self.slots.shown_title().unwrap_or_default())
+            .with_bounds(bounds)
+            .with_action(Action::Focus)
+            .with_children(vec![
+                SemanticNode::new(words, Role::Label)
+                    .with_label(self.slots.words())
+                    .with_bounds(bounds),
+            ])
+    }
+
     /// The control an occurrence names, if this frame shows it.
     fn control(&self, target: Occurrence) -> Option<el::Key> {
         let object = match target.object {
@@ -678,6 +990,7 @@ impl View for FrondView {
     fn set_store_trouble(&mut self, trouble: Option<StoreTrouble>) -> bool {
         let changed = trouble.is_some() != self.trouble.is_some();
         self.trouble = trouble;
+        self.slots.set_offline(self.trouble.is_some());
         self.trouble_open &= self.trouble.is_some();
         if changed {
             self.layout();
@@ -720,7 +1033,9 @@ impl View for FrondView {
         self.snapshot = None;
         self.failure = None;
         self.lists = Lists::default();
+        self.slots.reset(scope.map(|(_, workspace)| workspace));
         self.focus = None;
+        self.drag = None;
         self.send_data();
         self.layout();
         true
@@ -730,8 +1045,8 @@ impl View for FrondView {
         if entries != self.entries {
             self.entries = entries;
             self.send_data();
+            return self.slots.set_listing(&self.entries, &self.trashed);
         }
-        // Nothing to draw until the script has answered.
         false
     }
 
@@ -739,55 +1054,232 @@ impl View for FrondView {
         if trashed != self.trashed {
             self.trashed = trashed;
             self.send_data();
+            return self.slots.set_listing(&self.entries, &self.trashed);
         }
         false
     }
 
-    fn reseat(&mut self, _ws: &WorkspaceDoc) {}
+    fn set_tag_table(&mut self, tags: &[koru_core::system::TagEntry]) -> bool {
+        self.slots.set_tags(tags)
+    }
 
-    fn adopt(&mut self, _ws: &WorkspaceDoc) {}
+    fn set_list_table(&mut self, lists: &[koru_core::system::ListNode]) -> bool {
+        self.slots.set_lists(lists)
+    }
 
-    fn maintain(&mut self, _ws: &mut WorkspaceDoc, now: Instant) -> bool {
+    /// An editor belongs to the workspace it was opened in, which
+    /// [`set_pane_context`](View::set_pane_context) says.
+    fn set_workspace(&mut self, _workspace: Option<WorkspaceId>) -> bool {
+        false
+    }
+
+    fn set_window_focused(&mut self, focused: bool) {
+        self.slots.set_window_focused(focused);
+    }
+
+    fn set_mods(&mut self, mods: ModifiersState) {
+        self.slots.set_mods(mods);
+    }
+
+    fn reseat(&mut self, ws: &WorkspaceDoc) {
+        self.slots.reseat(ws);
+    }
+
+    fn adopt(&mut self, ws: &WorkspaceDoc) {
+        self.slots.adopt(ws);
+    }
+
+    // ------------------------------------------------------- its one document
+
+    fn editing_document(&self) -> Option<(WorkspaceId, DocumentId)> {
+        self.slots.editing()
+    }
+
+    fn document_is_back(&mut self, document: DocumentId) {
+        self.slots.is_back(document);
+    }
+
+    fn child_document_request(&self) -> Option<ChildDocumentRequest> {
+        self.slots.request()
+    }
+
+    fn accept_child_document(&mut self, request: ChildDocumentRequest, doc: &WorkspaceDoc) -> bool {
+        self.slots.accept(request, doc)
+    }
+
+    fn child_document_loaded(&mut self, request: ChildDocumentRequest, ws: &WorkspaceDoc) -> bool {
+        let landed = self.slots.land(request, ws);
+        self.report();
+        self.layout();
+        landed
+    }
+
+    fn child_document_failed(&mut self, request: ChildDocumentRequest) {
+        self.slots.failed(request, Key::MiniAppOpenFailed);
+        self.layout();
+    }
+
+    fn quiesce_purged_document(&mut self, document: DocumentId, _root: Option<NodeId>) -> bool {
+        let closed = self.slots.purge(document);
+        if closed {
+            self.report();
+            self.layout();
+        }
+        closed
+    }
+
+    fn cycle_tab(&mut self, delta: i32) -> bool {
+        self.slots.cycle(delta)
+    }
+
+    forward_leaf_view! {
+        shown {
+            fn take_wants_image(&mut self) -> Option<NodeId>;
+            fn take_wants_copy_image(&mut self) -> Option<String>;
+            fn take_wants_save_image_as(&mut self) -> Option<koru_workspace_host::SaveDocumentImage>;
+            fn show_document_image(&mut self, node: NodeId, title: String, image: Arc<koru_ui::media_viewer::ViewerImage>) -> bool;
+            fn take_wants_copy_diagram(&mut self) -> Option<koru_workspace_host::CopyDiagram>;
+            fn zoom_key(&mut self, intent: koru_workspace_host::ZoomIntent) -> bool;
+            fn take_wants_create_tag(&mut self) -> Option<(Vec<NodeId>, String)>;
+            fn take_wants_workspace_word(&mut self) -> Option<(String, String)>;
+            fn take_wants_save_reading(&mut self) -> Option<String>;
+            fn take_wants_reading_offers(&mut self) -> Option<String>;
+            fn take_wants_read_again(&mut self) -> Option<String>;
+            fn set_reading_offers(&mut self, target: &koru_workspace_host::reading_file::ReadingTarget, offers: Option<koru_workspace_host::reading_requests::ReadingOffers>) -> bool;
+            fn take_wants_picture_texts(&mut self) -> Vec<String>;
+            fn take_wants_copy_html(&mut self) -> Option<(String, String)>;
+            fn take_wants_paste_image(&mut self) -> Option<koru_workspace_host::PasteTarget>;
+            fn take_wants_paste_rich(&mut self) -> Option<(koru_workspace_host::PasteTarget, String)>;
+        }
+        over {
+            fn take_wants_open_image(&mut self, ws: &WorkspaceDoc) -> Option<koru_workspace_host::OpenDocumentImage>;
+            fn take_wants_save_diagram_as(&mut self, ws: &WorkspaceDoc) -> Option<koru_workspace_host::SaveDiagram>;
+            fn apply_pending_image_cut(&mut self, ws: &mut WorkspaceDoc) -> bool;
+            fn insert_image(&mut self, ws: &mut WorkspaceDoc, node: NodeId, hash: &str, mime: &str, width: Option<u32>, height: Option<u32>);
+            fn append_image(&mut self, ws: &mut WorkspaceDoc, hash: &str, mime: &str, width: Option<u32>, height: Option<u32>);
+            fn paste_images(&mut self, ws: &mut WorkspaceDoc, target: Option<koru_workspace_host::PasteTarget>, images: &[koru_workspace_host::PastedImage]);
+            fn paste_text(&mut self, ws: &mut WorkspaceDoc, text: &str);
+            fn paste_rich(&mut self, ws: &mut WorkspaceDoc, target: Option<koru_workspace_host::PasteTarget>, blocks: &[koru_workspace_host::RichBlock]);
+            fn begin_image_import(&mut self, ws: &WorkspaceDoc, ticket: koru_workspace_host::ImageTicket, place: &koru_workspace_host::ImagePlace);
+            fn finish_image_import(&mut self, ws: &mut WorkspaceDoc, ticket: koru_workspace_host::ImageTicket, place: koru_workspace_host::ImagePlace, images: &[koru_workspace_host::PastedImage]);
+        }
+    }
+
+    // A picture may still be on its way to a document whose tab is not in
+    // front, so these reach every editor.
+    fn size_image_import(
+        &mut self,
+        ticket: koru_workspace_host::ImageTicket,
+        sizes: &[(u32, u32)],
+    ) {
+        self.slots.size_image(ticket, sizes);
+    }
+
+    fn end_image_import(&mut self, ticket: koru_workspace_host::ImageTicket) -> bool {
+        self.slots.end_image(ticket)
+    }
+
+    fn set_picture_text(&mut self, hash: &str, text: Option<&str>) -> bool {
+        self.slots.set_picture_text(hash, text)
+    }
+
+    fn image_mip_side(&self) -> Option<koru_workspace_host::ImageMipSide> {
+        self.slots.shown().and_then(View::image_mip_side)
+    }
+
+    fn take_wants_stay_focused(&mut self) -> bool {
+        self.slots
+            .shown_mut()
+            .is_some_and(crate::leaf::Leaf::take_wants_stay_focused)
+    }
+
+    /// Asked of the document itself: `Leaf` does not pass this one on.
+    fn take_wants_join_new_list(&mut self) -> Option<(Vec<NodeId>, String, Option<String>)> {
+        let crate::leaf::Leaf::Document(document) = self.slots.shown_mut()?;
+        View::take_wants_join_new_list(document)
+    }
+
+    fn ime_target(&self) -> Option<koru_workspace_host::ImeTarget> {
+        self.slots.ime_target().filter(|_| self.in_editor())
+    }
+
+    fn ime(
+        &mut self,
+        ws: &mut WorkspaceDoc,
+        target: koru_workspace_host::ImeTargetId,
+        event: &winit::event::Ime,
+    ) -> bool {
+        let current = View::ime_target(self).map(|target| target.id);
+        let used = self.slots.ime(ws, target, current, event);
+        self.settle(ws) | used
+    }
+
+    fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
         if self.lang != crate::format::lang() {
             self.send_data();
         }
-        // Both, always: neither may wait for the other to have nothing.
-        self.drain() | self.tooltip.maintain(now)
+        // All of them, always: none may wait for another to have nothing.
+        let mut changed = self.drain();
+        changed |= self.tooltip.maintain(now);
+        changed |= self.slots.maintain(ws, now);
+        changed | self.report()
     }
 
     fn maintenance_deadline(&self) -> Option<Instant> {
-        self.tooltip.maintenance_deadline()
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+
+    fn maintenance_clock(&self) -> Option<(Instant, &'static str)> {
+        self.tooltip
+            .maintenance_deadline()
+            .map(|at| (at, "frond:tooltip"))
+            .into_iter()
+            .chain(self.slots.clock())
+            .min_by_key(|(at, _)| *at)
     }
 
     fn animating(&self) -> bool {
-        self.tooltip.animating(Instant::now())
+        self.tooltip.animating(Instant::now()) || self.slots.animating()
     }
 
     fn key(
         &mut self,
-        _ws: &mut WorkspaceDoc,
+        ws: &mut WorkspaceDoc,
         key: &WinitKey,
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
-        if koru_keys::registry::get(ShortcutId::ExitFrond)
-            .chord
-            .matches(key, text, mods)
-        {
+        let is = |id| koru_keys::registry::get(id).chord.matches(key, text, mods);
+        if is(ShortcutId::ExitFrond) {
             self.leave();
             return true;
+        }
+        // Taken wherever there are tabs, the last one closed or not: what it
+        // must never do is reach the window.
+        if is(ShortcutId::CloseTab) && self.slots.has_strip() {
+            self.slots.close_shown();
+            self.report();
+            self.layout();
+            return true;
+        }
+        let shift = mods.shift_key();
+        let plain = (mods - ModifiersState::SHIFT).is_empty();
+        let round = plain && *key == WinitKey::Named(NamedKey::F6);
+        let shut = self.trouble_open && *key == WinitKey::Named(NamedKey::Escape);
+        if self.in_editor() && !round && !shut {
+            let used = self.slots.key(ws, key, text, mods);
+            return self.settle(ws) | used;
         }
         let WinitKey::Named(key) = key else {
             return false;
         };
-        let shift = mods.shift_key();
-        if !(mods - ModifiersState::SHIFT).is_empty() {
+        if !plain {
             return false;
         }
         let used = match key {
             NamedKey::Tab => self.move_focus(shift),
             NamedKey::F6 => {
-                self.next_region();
+                self.next_region(shift);
                 true
             }
             NamedKey::Escape if self.trouble_open => {
@@ -796,22 +1288,26 @@ impl View for FrondView {
             }
             _ if shift => false,
             NamedKey::Enter | NamedKey::Space if self.row_in_focus().is_none() => {
-                self.focus.is_some_and(|at| self.activate(at))
+                self.focus_key().is_some_and(|at| self.activate(at))
             }
-            other => self.list_key(*other),
+            other => self.list_key(*other) || self.panel_key(*other),
         };
         if used {
             self.by_keyboard = true;
             self.tooltip.clear();
-            self.layout();
+            self.layout_to_focus();
         }
         used
     }
 
-    fn mouse_down(&mut self, _ws: &mut WorkspaceDoc, x: f32, y: f32, _ctrl: bool) -> bool {
+    fn mouse_down(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
         self.pointer = (x, y);
         self.by_keyboard = false;
         self.tooltip.clear();
+        let whole = self.whole();
+        if self.slots.press_toast(&mut self.engine, whole, x, y) {
+            return true;
+        }
         if let Some(action) = caption::direct_hit(self.caption(), x, y) {
             self.press_window_button(action);
             return true;
@@ -820,25 +1316,17 @@ impl View for FrondView {
         if hit != Some(OFFLINE) {
             self.trouble_open = false;
         }
-        match hit {
-            Some(at) => {
-                if let Some(Target::List(id)) = self.targets.get(&at) {
-                    // Only the scrollbar's gutter is the list's own to press.
-                    if let Some(bar) = self.frame.scrollbar(at) {
-                        let on_thumb = y >= bar.thumb_top && y < bar.thumb_top + bar.thumb_h;
-                        let grab = if on_thumb {
-                            y - bar.thumb_top
-                        } else {
-                            bar.thumb_h * 0.5
-                        };
-                        self.drag = Some((id.clone(), grab));
-                        self.drag_to(y);
+        if !self.grab_scrollbar(x, y) {
+            match hit {
+                Some(at) => self.pressed = Some(at),
+                None if self.caption().contains(x, y) => self.outgoing = Some(WindowRequest::Drag),
+                None => {
+                    if self.slots.mouse_down(ws, x, y, ctrl) == Some(true) {
+                        self.focus_editor();
                     }
+                    self.settle(ws);
                 }
-                self.pressed = Some(at);
             }
-            None if self.caption().contains(x, y) => self.outgoing = Some(WindowRequest::Drag),
-            None => {}
         }
         self.layout();
         true
@@ -857,17 +1345,23 @@ impl View for FrondView {
         if changed {
             self.layout();
         }
-        self.point_tooltip(hot) | changed
+        let inside = self.slots.mouse_move(x, y);
+        self.point_tooltip(hot) | changed | inside
     }
 
-    fn mouse_up(&mut self, _ws: &mut WorkspaceDoc) -> bool {
+    fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        if self.slots.mouse_up(ws) {
+            self.settle(ws);
+            self.layout();
+            return true;
+        }
         let dragged = self.drag.take().is_some();
         let Some(pressed) = self.pressed.take() else {
             return dragged;
         };
         if !dragged && self.frame.hit_at(self.pointer.0, self.pointer.1) == Some(pressed) {
             if self.stops.contains(&pressed) {
-                self.focus = Some(pressed);
+                self.focus = Some(FocusTarget::at(pressed));
             }
             self.activate(pressed);
         }
@@ -875,7 +1369,7 @@ impl View for FrondView {
         true
     }
 
-    fn mouse_double_click(&mut self, _ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+    fn mouse_double_click(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
         if self.caption().contains(x, y)
             && caption::direct_hit(self.caption(), x, y).is_none()
             && self.frame.hit_at(x, y).is_none()
@@ -883,33 +1377,60 @@ impl View for FrondView {
             self.outgoing = Some(WindowRequest::ToggleMaximise);
             return true;
         }
-        false
+        let used = self.slots.double_click(ws, x, y);
+        self.settle(ws) | used
+    }
+
+    fn context_menu(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32) -> bool {
+        let used = self.slots.context_menu(ws, x, y);
+        if used {
+            self.focus_editor();
+        }
+        self.settle(ws) | used
+    }
+
+    fn zoom_wheel(&mut self, delta: MouseScrollDelta, x: f32, y: f32) -> bool {
+        self.slots.zoom_wheel(delta, x, y)
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
-        let dy = match delta {
-            MouseScrollDelta::LineDelta(_, y) => y * LINE_SCROLL,
-            MouseScrollDelta::PixelDelta(at) => at.y as f32,
+        let (dx, dy) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => (x * LINE_SCROLL, y * LINE_SCROLL),
+            MouseScrollDelta::PixelDelta(at) => (at.x as f32, at.y as f32),
         };
-        let Some(id) = self.list_to_scroll() else {
+        if self.slots.scroll(delta, dx, dy) {
             return;
-        };
-        let Some(count) = self.list(&id).map(|list| list.items.len()) else {
-            return;
-        };
-        if let Some(state) = self.lists.get_mut(&id) {
-            let viewport_h = state.viewport_h;
-            state.list.scroll_by(-dy, count, viewport_h);
-            self.layout();
         }
+        match self.to_scroll() {
+            Some(Scrolls::List(id)) => {
+                let Some(count) = self.list(&id).map(|list| list.items.len()) else {
+                    return;
+                };
+                if let Some(state) = self.lists.get_mut(&id) {
+                    let viewport_h = state.viewport_h;
+                    state.list.scroll_by(-dy, count, viewport_h);
+                }
+            }
+            Some(Scrolls::Panel(id)) => {
+                let offset = self.lists.panel(&id).offset - dy;
+                self.lists.scroll_panel(&id, offset);
+            }
+            None => return,
+        }
+        self.layout();
     }
 
     fn cursor_icon(&self) -> CursorIcon {
-        koru_ui::cursor::IDLE
+        let (x, y) = self.pointer;
+        self.slots
+            .shown()
+            .filter(|_| self.slots.in_editor(x, y))
+            .map_or(koru_ui::cursor::IDLE, View::cursor_icon)
     }
 
     fn invalidate(&mut self) {
         self.cache.clear();
+        self.slots.invalidate();
         self.layout();
     }
 
@@ -918,20 +1439,22 @@ impl View for FrondView {
     }
 
     fn take_pane_request(&mut self) -> Option<PaneRequest> {
-        let request = self.request.take()?;
+        let request = self.requests.pop_front()?;
         // Not before: the process ends with its last window, and the request
         // is what starts the one that follows.
-        self.outgoing = Some(WindowRequest::Close);
+        if matches!(request, PaneRequest::OpenInNewWindow(_)) {
+            self.outgoing = Some(WindowRequest::Close);
+        }
         Some(request)
     }
 
     fn draw(
         &mut self,
         scene: &mut Scene,
-        _workspace: &Workspace,
-        _images: &ImageCache,
+        workspace: &Workspace,
+        images: &ImageCache,
         root: Affine,
-        _caret_on: bool,
+        caret_on: bool,
         pointer: (f32, f32),
     ) {
         let (w, h) = self.viewport;
@@ -939,12 +1462,14 @@ impl View for FrondView {
         let _scope = koru_draw::inspect::scope("KoruFrondWindow", "container", root, whole, |_| {});
         self.layout();
         koru_draw::scene::fill(scene, root, theme::p().bg, &whole);
+        let caret_on = caret_on && self.in_editor();
+        let slots = &mut self.slots;
         self.frame.paint_with_host(
             &self.tree,
             scene,
             root,
             &mut self.engine,
-            |node, scene, at, _| {
+            |node, scene, at, engine| {
                 let r = node.rect;
                 match node.name {
                     lower::PANEL => koru_draw::scene::fill(
@@ -962,6 +1487,10 @@ impl View for FrondView {
                             6.0,
                         ),
                     ),
+                    lower::TABS => slots.draw_strip(scene, at, engine),
+                    lower::EDITOR => {
+                        slots.draw_editor(scene, at, workspace, images, caret_on, pointer);
+                    }
                     _ => {}
                 }
             },
@@ -994,6 +1523,8 @@ impl View for FrondView {
                 self.trouble_open,
             );
         }
+        self.slots
+            .draw_toast(scene, root, &mut self.engine, Rect::new(0.0, 0.0, w, h));
         self.tooltip.draw(
             scene,
             root,
@@ -1008,7 +1539,10 @@ impl View for FrondView {
     }
 
     fn accessibility_focus(&self, view: ViewSlot) -> Option<Occurrence> {
-        let at = self.focused_control()?;
+        let at = match &self.focus {
+            Some(FocusTarget::Slot(id)) => lower::key("editor", &[id]),
+            _ => self.focused_control()?,
+        };
         self.frame
             .contains(at)
             .then(|| occurrence(&self.shell(view), at))
@@ -1052,6 +1586,10 @@ impl View for FrondView {
         for node in self.frame.semantics() {
             revise(&mut rev, &node);
         }
+        for (_, title, body, _, front) in self.slots.tab_places() {
+            rev.str(title).f32(body.x).f32(body.w).bool(front);
+        }
+        rev.str(&self.slots.words());
         rev.f32(self.viewport.0).f32(self.viewport.1);
         rev.finish()
     }
@@ -1076,11 +1614,21 @@ impl View for FrondView {
 
     fn accessibility_action(
         &mut self,
-        _ws: &mut WorkspaceDoc,
+        ws: &mut WorkspaceDoc,
         target: Occurrence,
         action: Action,
         _data: Option<&accesskit::ActionData>,
     ) -> bool {
+        if let ObjectKey::Model(id) = target.object
+            && let close = target.part.name() == CLOSE_TAB
+            && (close || target.part.name() == TAB)
+            && matches!(action, Action::Click | Action::Focus)
+        {
+            let pressed = self.slots.press_tab(DocumentId::from_uuid(id), close);
+            self.settle(ws);
+            self.layout();
+            return pressed;
+        }
         let Some(at) = self.control(target) else {
             return false;
         };
@@ -1092,16 +1640,18 @@ impl View for FrondView {
                     && let Some(shown) = lower::find_list(&snapshot.tree, &list)
                 {
                     self.lists.stand_on(shown, index);
-                    self.focus = Some(lower::key("list", &[&list]));
+                    self.focus = Some(FocusTarget::at(lower::key("list", &[&list])));
+                } else if self.targets.get(&at) == Some(&Target::Editor) {
+                    self.focus_editor();
                 } else {
-                    self.focus = Some(at);
+                    self.focus = Some(FocusTarget::at(at));
                 }
                 true
             }
             _ => false,
         };
         if done {
-            self.layout();
+            self.layout_to_focus();
         }
         done
     }

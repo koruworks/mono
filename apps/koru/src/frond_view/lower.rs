@@ -13,8 +13,9 @@ use koru_draw::text::TextEngine;
 use koru_draw::theme::{self, Ink, Line, Space, Surface, roles};
 use koru_draw::{el, icons};
 use koru_frond_runtime::tree::{
-    AlignTo, Badge, Button, ButtonKind, Density, Fill, FrondTree, Gap, IconName, IconSize, Node,
-    Stack, Text, TextInk, TextRole, Tone, VirtualList, VirtualRow,
+    AlignTo, Badge, Button, ButtonKind, Density, Fill, FrondTree, Gap, HostSlot, IconName,
+    IconSize, Node, Scroll, SlotName, Split, Stack, TabStrip, Text, TextInk, TextRole, Tone,
+    VirtualList, VirtualRow,
 };
 use koru_ui::button::{ActionButton, ActionStyle, Lead};
 use koru_ui::empty_state::{EmptyStateKeys, SidebarEmptyState};
@@ -27,6 +28,9 @@ use vello::kurbo::Affine;
 /// these two palette fields.
 pub(super) const PANEL: &str = "Frond panel";
 pub(super) const CHOSEN: &str = "Frond chosen";
+/// Where the window draws its own parts.
+pub(super) const TABS: &str = "Frond tabs";
+pub(super) const EDITOR: &str = "Frond editor";
 
 /// Rows built past each edge of the view, so a small scroll shows no gap.
 const OVERSCAN: usize = 4;
@@ -37,6 +41,7 @@ const INDENT: f32 = 16.0;
 const DEEPEST_INDENT: u16 = 10;
 /// The arrow's own lane, kept by rows without one so names line up.
 const ARROW_LANE: theme::Metric = theme::Metric::new("Frond row arrow", 20.0);
+const TABS_H: theme::Metric = theme::Metric::new("CAPTION_H", theme::CAPTION_H);
 
 static ROW_STATES: el::StateRecipe = el::StateRecipe {
     name: "frond row",
@@ -50,6 +55,18 @@ static ROW_STATES: el::StateRecipe = el::StateRecipe {
     focus: Some(el::Ring::Line(Line::Focus)),
 };
 
+static PANEL_STATES: el::StateRecipe = el::StateRecipe {
+    name: "frond scroll",
+    base: el::Look::NONE,
+    selected: el::Look::NONE,
+    hover: el::Look::NONE,
+    pressed: el::Look::NONE,
+    selected_hover: el::Look::NONE,
+    selected_pressed: el::Look::NONE,
+    disabled: el::Look::NONE,
+    focus: Some(el::Ring::Line(Line::Focus)),
+};
+
 /// What a key on screen stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Target {
@@ -57,6 +74,9 @@ pub(super) enum Target {
     List(String),
     Row { list: String, index: usize },
     Arrow { list: String, index: usize },
+    Scroll(String),
+    Tabs,
+    Editor,
 }
 
 /// A key for something a Frond named. Its ids are its own strings.
@@ -85,31 +105,36 @@ pub(super) struct ListState {
     pub viewport_h: f32,
 }
 
+/// How far a panel is scrolled, and how far it can be.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub(super) struct PanelState {
+    pub offset: f32,
+    pub most: f32,
+}
+
 #[derive(Default)]
-pub(super) struct Lists(HashMap<String, ListState>);
+pub(super) struct Lists {
+    lists: HashMap<String, ListState>,
+    panels: HashMap<String, PanelState>,
+}
 
 /// Every list in a tree.
-fn walk<'a>(node: &'a Node, found: &mut Vec<&'a VirtualList>) {
-    match node {
-        Node::Column(stack) | Node::Row(stack) | Node::Box(stack) => {
-            for child in &stack.children {
-                walk(child, found);
-            }
-        }
-        Node::VirtualList(list) => found.push(list),
-        Node::Spacer(_)
-        | Node::Divider(_)
-        | Node::Text(_)
-        | Node::Icon(_)
-        | Node::Badge(_)
-        | Node::Button(_) => {}
-    }
+fn lists_of(tree: &FrondTree) -> impl Iterator<Item = &VirtualList> {
+    tree.nodes().filter_map(|node| match node {
+        Node::VirtualList(list) => Some(list),
+        _ => None,
+    })
+}
+
+fn panels_of(tree: &FrondTree) -> impl Iterator<Item = &Scroll> {
+    tree.nodes().filter_map(|node| match node {
+        Node::Scroll(scroll) => Some(scroll),
+        _ => None,
+    })
 }
 
 pub(super) fn find_list<'a>(tree: &'a FrondTree, id: &str) -> Option<&'a VirtualList> {
-    let mut found = Vec::new();
-    walk(&tree.root, &mut found);
-    found.into_iter().find(|list| list.id == id)
+    lists_of(tree).find(|list| list.id == id)
 }
 
 fn row_height(list: &VirtualList) -> f32 {
@@ -123,16 +148,19 @@ impl Lists {
     /// Follow a new tree: lists it still has keep their place, lists it lost
     /// are forgotten. `viewport_h` is the most a list not yet drawn can show.
     pub fn follow(&mut self, tree: &FrondTree, viewport_h: f32) {
-        let mut found = Vec::new();
-        walk(&tree.root, &mut found);
-        let ids: HashSet<&str> = found.iter().map(|list| list.id.as_str()).collect();
-        self.0.retain(|id, _| ids.contains(id.as_str()));
-        for list in found {
-            let state = self.0.entry(list.id.clone()).or_insert_with(|| ListState {
-                list: SelectableList::new(row_height(list)),
-                at: None,
-                viewport_h,
-            });
+        let ids: HashSet<&str> = lists_of(tree).map(|list| list.id.as_str()).collect();
+        self.lists.retain(|id, _| ids.contains(id.as_str()));
+        let ids: HashSet<&str> = panels_of(tree).map(|panel| panel.id.as_str()).collect();
+        self.panels.retain(|id, _| ids.contains(id.as_str()));
+        for list in lists_of(tree) {
+            let state = self
+                .lists
+                .entry(list.id.clone())
+                .or_insert_with(|| ListState {
+                    list: SelectableList::new(row_height(list)),
+                    at: None,
+                    viewport_h,
+                });
             state.list.row_height = row_height(list);
             let place = |id: &str| list.items.iter().position(|row| row.id == id);
             state.list.selected = state
@@ -147,16 +175,29 @@ impl Lists {
     }
 
     pub fn get(&self, id: &str) -> Option<&ListState> {
-        self.0.get(id)
+        self.lists.get(id)
     }
 
     pub fn get_mut(&mut self, id: &str) -> Option<&mut ListState> {
-        self.0.get_mut(id)
+        self.lists.get_mut(id)
+    }
+
+    pub fn panel(&self, id: &str) -> PanelState {
+        self.panels.get(id).copied().unwrap_or_default()
+    }
+
+    /// Scroll a panel to `offset`, or as near as it goes. Whether it moved.
+    pub fn scroll_panel(&mut self, id: &str, offset: f32) -> bool {
+        let Some(panel) = self.panels.get_mut(id) else {
+            return false;
+        };
+        let offset = offset.clamp(0.0, panel.most);
+        std::mem::replace(&mut panel.offset, offset) != offset
     }
 
     /// Put the keyboard on a row, and bring it into view.
     pub fn stand_on(&mut self, list: &VirtualList, index: usize) {
-        if let Some(state) = self.0.get_mut(&list.id)
+        if let Some(state) = self.lists.get_mut(&list.id)
             && let Some(row) = list.items.get(index)
         {
             state.list.selected = index;
@@ -170,10 +211,18 @@ impl Lists {
     /// the rows built for it may be too few.
     pub fn measure(&mut self, frame: &el::Frame, tree: &FrondTree) -> bool {
         let mut changed = false;
-        let mut found = Vec::new();
-        walk(&tree.root, &mut found);
-        for list in found {
-            let Some(state) = self.0.get_mut(&list.id) else {
+        for scroll in panels_of(tree) {
+            let Some(node) = frame.node(key("scroll", &[&scroll.id])) else {
+                continue;
+            };
+            let (content, offset) = node.scroll.unwrap_or_default();
+            let most = (content - node.viewport.unwrap_or(node.rect).h).max(0.0);
+            let now = PanelState { offset, most };
+            let was = self.panels.insert(scroll.id.clone(), now);
+            changed |= was.is_none_or(|was| (was.most > 0.0) != (most > 0.0));
+        }
+        for list in lists_of(tree) {
+            let Some(state) = self.lists.get_mut(&list.id) else {
                 continue;
             };
             let Some(node) = frame.node(key("list", &[&list.id])) else {
@@ -203,11 +252,13 @@ pub(super) fn lower(
     lists: &Lists,
     engine: &mut TextEngine,
     width: f32,
+    nothing_open: Option<(&str, &str)>,
 ) -> Lowered {
     let mut lowering = Lowering {
         lists,
         engine,
         width,
+        nothing_open,
         targets: HashMap::new(),
         stops: Vec::new(),
         words: 0,
@@ -224,6 +275,8 @@ struct Lowering<'a> {
     lists: &'a Lists,
     engine: &'a mut TextEngine,
     width: f32,
+    /// What the editor says when no document is open in it.
+    nothing_open: Option<(&'a str, &'a str)>,
     targets: HashMap<el::Key, Target>,
     stops: Vec<el::Key>,
     /// Texts so far: they carry no id, so each is known by its place.
@@ -252,7 +305,7 @@ fn ink(ink: TextInk) -> Ink {
 
 fn glyph(icon: IconName) -> char {
     match icon {
-        IconName::Page => icons::NOTE,
+        IconName::Page => icons::DOCUMENT,
         // One folder mark for both: Koru's font has no open one, and its
         // own lists do not change the mark either.
         IconName::Folder | IconName::FolderOpen => icons::FOLDER,
@@ -292,6 +345,12 @@ impl Lowering<'_> {
             Node::Badge(badge) => self.badge(badge),
             Node::Button(button) => self.button(button),
             Node::VirtualList(list) => self.list(list),
+            Node::Split(split) => self.split(split),
+            Node::Scroll(scroll) => self.scroll(scroll),
+            Node::TabStrip(strip) => self.tabs(strip),
+            Node::HostSlot(slot) => match slot.slot {
+                SlotName::DocumentEditor => self.editor(slot),
+            },
         }
     }
 
@@ -325,6 +384,88 @@ impl Lowering<'_> {
             el = el.child(child);
         }
         el
+    }
+
+    fn split(&mut self, split: &Split) -> el::El {
+        let mut el = el::row("Frond split").items_stretch();
+        for (index, child) in split.children.iter().enumerate() {
+            let side = el::col("Frond split side")
+                .items_stretch()
+                .child(self.node(child).fill());
+            el = el.child(match (index, split.width, split.ratio) {
+                (0, Some(width), _) => side.w(el::Length::Runtime(width, "frond width")),
+                (_, Some(_), _) | (_, _, None) => side.fill(),
+                (0, None, Some(ratio)) => side.fill_weight(ratio),
+                (_, None, Some(ratio)) => side.fill_weight(1.0 - ratio),
+            });
+            if index == 0 && split.divider {
+                el = el.child(el::divider(Line::Divider));
+            }
+        }
+        el
+    }
+
+    fn scroll(&mut self, scroll: &Scroll) -> el::El {
+        let at = key("scroll", &[&scroll.id]);
+        let state = self.lists.panel(&scroll.id);
+        self.targets.insert(at, Target::Scroll(scroll.id.clone()));
+        let mut el = el::scroll_y("Frond scroll")
+            .fill()
+            .id(at)
+            .offset(state.offset)
+            .scrollbar()
+            .states(&PANEL_STATES)
+            .semantics(el::Role::Group)
+            .name_text(scroll.label.clone().unwrap_or_default());
+        // One that does not scroll is not somewhere to stop.
+        if state.most > 0.0 {
+            self.stops.push(at);
+            el = el.focusable().action(el::Action::Focus);
+        }
+        let mut inside = el::col("Frond scrolled")
+            .items_stretch()
+            .gap(space(scroll.gap.unwrap_or(Gap::None)))
+            .pad(space(scroll.pad.unwrap_or(Gap::None)));
+        for child in &scroll.children {
+            let child = self.node(child);
+            inside = inside.child(child);
+        }
+        el.child(inside)
+    }
+
+    fn tabs(&mut self, strip: &TabStrip) -> el::El {
+        let at = key("tabs", &[&strip.id]);
+        self.targets.insert(at, Target::Tabs);
+        el::row(TABS)
+            .h(TABS_H)
+            .id(at)
+            .semantics(el::Role::Group)
+            .name(koru_i18n::Key::A11yTabs)
+    }
+
+    fn editor(&mut self, slot: &HostSlot) -> el::El {
+        let at = key("editor", &[&slot.id]);
+        self.targets.insert(at, Target::Editor);
+        let el = el::col(EDITOR)
+            .fill()
+            .id(at)
+            .semantics(el::Role::Group)
+            .name_text("");
+        match self.nothing_open {
+            None => el,
+            Some((title, body)) => {
+                el.child(SidebarEmptyState::new(icons::DOCUMENT, title, body).el(
+                    self.engine,
+                    self.width,
+                    EmptyStateKeys {
+                        container: key("nothing-open", &[&slot.id]),
+                        action: None,
+                    },
+                    None,
+                    false,
+                ))
+            }
+        }
     }
 
     fn text(&mut self, text: &Text) -> el::El {
@@ -424,7 +565,7 @@ impl Lowering<'_> {
         if title.is_empty() && body.is_empty() {
             return el;
         }
-        el.child(SidebarEmptyState::new(icons::NOTE, title, body).el(
+        el.child(SidebarEmptyState::new(icons::DOCUMENT, title, body).el(
             self.engine,
             self.width,
             EmptyStateKeys {

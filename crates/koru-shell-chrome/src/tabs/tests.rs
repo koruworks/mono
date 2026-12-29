@@ -19,6 +19,19 @@ fn no_tabs_means_no_rects() {
     assert!(layout(Rect::new(0.0, 0.0, 0.0, 0.0), &uniform(3, 100.0), 0.0).is_empty());
 }
 
+/// A strip that opens no tabs of its own gives its tabs the place of `+`.
+#[test]
+fn a_strip_without_a_new_tab_button_lets_its_tabs_reach_the_end() {
+    let room = strip();
+    let widths = uniform(20, theme::TAB_MIN_W);
+    let lane = without_new_tab(room);
+    let end = max_scroll(lane, &widths);
+    let last = *layout(lane, &widths, end).last().unwrap();
+    let right = last.body.x + last.body.w;
+    assert!(right <= room.x + room.w + 0.5, "{right}");
+    assert!(right > room.x + room.w - theme::TAB_NEW_W, "{right}");
+}
+
 #[test]
 fn tabs_run_left_to_right_and_never_overlap() {
     for count in 1..=20 {

@@ -33,6 +33,10 @@ pub enum Code {
     TimedOut,
     OutOfMemory,
     CapabilityNotDeclared,
+    /// `render` asked for something to be done. It only says what to show.
+    CommandInRender,
+    /// One call asked for more than it may.
+    TooManyCommands,
     /// `render` returned something that is not a Frond tree.
     TreeInvalid,
     /// `render` returned a tree past one of the bounds.
@@ -55,6 +59,8 @@ impl Code {
             Self::TimedOut => "timed_out",
             Self::OutOfMemory => "out_of_memory",
             Self::CapabilityNotDeclared => "capability_not_declared",
+            Self::CommandInRender => "command_in_render",
+            Self::TooManyCommands => "too_many_commands",
             Self::TreeInvalid => "tree_invalid",
             Self::TreeTooLarge => "tree_too_large",
             Self::EngineUnavailable => "engine_unavailable",

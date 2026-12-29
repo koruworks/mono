@@ -43,6 +43,7 @@ pub(crate) mod code;
 mod console;
 mod diff;
 mod dock_button;
+mod document_slot;
 mod feedback;
 mod format;
 mod frond_view;

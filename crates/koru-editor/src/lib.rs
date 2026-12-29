@@ -76,8 +76,8 @@ pub use objective::row_words;
 pub use paragraph::{Paragraph, TaskRow};
 pub use policy::Policy;
 pub use view_state::{
-    ChatTarget, DragRow, Embedded, Hover, OpenWhere, PasteBatch, PasteReplacement, Reference,
-    SaveDiagramAs, SearchHighlight, SplitSide, ViewState,
+    ChatTarget, DragRow, EditorCapabilities, Embedded, Hover, OpenWhere, PasteBatch,
+    PasteReplacement, Reference, SaveDiagramAs, SearchHighlight, SplitSide, ViewState,
 };
 pub mod emoji;
 

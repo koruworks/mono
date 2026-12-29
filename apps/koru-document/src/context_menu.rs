@@ -486,6 +486,21 @@ const MIXED_NOTE: &str = "Title or body, not both";
 /// [`MIXED_NOTE`]. The row *set* is unchanged either way — dimming shifts no
 /// index, which is what keeps [`choice_at`]'s hard-coded map honest.
 impl Choice {
+    /// Whether the window around the document does what the choice hands off.
+    pub fn answered_by(self, window: &koru_editor::EditorCapabilities) -> bool {
+        match self {
+            Self::MoveToDocument => window.move_selection,
+            Self::AssignToBot => window.hand_off,
+            Self::OpenInNewWindow => window.new_window,
+            Self::Remind
+            | Self::ReminderEdit
+            | Self::ReminderPause
+            | Self::ReminderResume
+            | Self::ReminderDelete => window.reminders,
+            _ => true,
+        }
+    }
+
     /// Whether this build shows the surface the choice belongs to
     /// (`koru_features`, guide/contributing/FEATURE-FLAGS.md): the task rows with
     /// tasks (Due stays — it still makes a task), the reminder rows with

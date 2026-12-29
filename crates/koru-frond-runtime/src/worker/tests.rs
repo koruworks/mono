@@ -6,7 +6,7 @@ use crate::mock_host::FrondMockHost;
 use crate::source::MemoryFrondSource;
 use crate::tree::Node;
 
-const MANIFEST: &str = r#"{"manifest_version":1,"id":"koru.test","name":"T","version":"1","entry":"frond.js","capabilities":["docs:read"]}"#;
+const MANIFEST: &str = r#"{"manifest_version":1,"id":"koru.test","name":"T","version":"1","entry":"frond.js","capabilities":["docs:read","host:document_editor"]}"#;
 
 /// Says how many clicks it saw and how many documents there are.
 const COUNTING: &str = "
@@ -68,13 +68,14 @@ impl Rig {
                 other => panic!("{other:?}"),
             },
             FromWorker::Failed { error, .. } => panic!("{error}"),
+            FromWorker::Commands(asked) => panic!("{asked:?}"),
         }
     }
 
     fn failure(&self) -> Code {
         match self.next() {
             FromWorker::Failed { error, .. } => error.code,
-            FromWorker::Snapshot(_) => panic!("a tree"),
+            other => panic!("{other:?}"),
         }
     }
 
@@ -164,4 +165,27 @@ fn dropping_a_worker_ends_its_thread_even_mid_script() {
         drop(worker);
         assert_eq!(source.handles(), 1, "the thread is gone");
     }
+}
+
+/// Asked for in `init` and in an event, and said before the tree of the turn.
+#[test]
+fn what_a_frond_asks_for_arrives_before_its_tree() {
+    let rig = Rig::new(
+        "export const init = (koru) => { koru.openDocument('page-1'); return {}; };
+         export const onEvent = (s, e, koru) => {
+             koru.openDocument('page-2');
+             if (e.id === 'throw') throw new Error('no');
+         };
+         export const render = () => ({ root: { type: 'Text', text: '' } });",
+    );
+    let asked = |id: &str| vec![HostCommand::OpenDocument(id.into())];
+    rig.open(FrondMockHost::small());
+    assert!(matches!(rig.next(), FromWorker::Commands(c) if c == asked("page-1")));
+    rig.tree();
+    rig.click(1, "b");
+    assert!(matches!(rig.next(), FromWorker::Commands(c) if c == asked("page-2")));
+    rig.tree();
+    rig.click(1, "throw");
+    assert_eq!(rig.failure(), Code::ScriptThrew);
+    rig.tree();
 }
