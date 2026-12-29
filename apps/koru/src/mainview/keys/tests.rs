@@ -391,6 +391,12 @@ fn every_container_shortcut_in_the_registry_resolves_here() {
         if entry.id == ShortcutId::ToggleRecording {
             continue;
         }
+        // **`ExitFrond` is the fourth.** It leaves a Frond window, which takes
+        // the container's place; the container has nothing to leave.
+        // `frond_view::tests::the_registered_shortcut_leaves` drives it there.
+        if entry.id == ShortcutId::ExitFrond {
+            continue;
+        }
         let key = match entry.chord.on {
             KOn::Named(n) => Key::Named(n),
             KOn::Letter(c) => Key::Character(c.to_string().into()),

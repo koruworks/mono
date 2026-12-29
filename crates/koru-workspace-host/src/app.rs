@@ -249,28 +249,24 @@ fn trace_node(id: Option<NodeId>) -> String {
 /// documents` is its own span in `KORU_STARTUP_STATS`. Deferring them would mean
 /// a strip of tabs that draw nothing until each is clicked, which is a worse
 /// answer than a slower start.
-fn reopen_remembered_documents(workspace: &mut koru_workspace::Workspace, settings: &Settings) {
+///
+/// An `ephemeral` window remembers none and has no strip to put them in, so it
+/// opens none — and lets go of the one the open landed on, for the same reason
+/// as below.
+fn reopen_remembered_documents(
+    workspace: &mut koru_workspace::Workspace,
+    settings: &Settings,
+    ephemeral: bool,
+) {
     if !workspace.on_store() {
         return;
     }
-    // The active tab's document goes last, so it ends up active.
-    let showing = settings
-        .tabs
-        .get(settings.tab)
-        .and_then(|(w, _)| w.document_id());
     // Whatever the open landed on, which is the workspace's *first* document
     // and not necessarily one of these.
     let landed = workspace.active();
     let span = timing::Span::start("reopen documents");
-    let showing_pin = settings
-        .pinned_tab
-        .and_then(|i| settings.pinned_tabs.get(i).and_then(|p| p.document()));
-    let last = showing_pin.or(showing);
+    let (wanted, last) = documents_to_reopen(settings, ephemeral);
     let current = settings.workspace;
-    // **Every column's documents**, not just the focused one's: `tabs` is the
-    // focused group's copy, and a document open beside a chat came back as
-    // Welcome when the chat had focus. See `Settings::remembered_documents`.
-    let wanted = settings.remembered_documents();
     for (id, home) in &wanted {
         if Some(*id) != last
             && let Some(home) = home.or(current)
@@ -292,6 +288,31 @@ fn reopen_remembered_documents(workspace: &mut koru_workspace::Workspace, settin
         workspace.close_document(landed);
     }
     span.stop();
+}
+
+/// What [`reopen_remembered_documents`] opens, and which of them goes last so
+/// that it ends up active: the one that was showing.
+fn documents_to_reopen(
+    settings: &Settings,
+    ephemeral: bool,
+) -> (
+    Vec<(koru_core::DocumentId, Option<WorkspaceId>)>,
+    Option<koru_core::DocumentId>,
+) {
+    if ephemeral {
+        return (Vec::new(), None);
+    }
+    let showing = settings
+        .tabs
+        .get(settings.tab)
+        .and_then(|(w, _)| w.document_id());
+    let showing_pin = settings
+        .pinned_tab
+        .and_then(|i| settings.pinned_tabs.get(i).and_then(|p| p.document()));
+    // **Every column's documents**, not just the focused one's: `tabs` is the
+    // focused group's copy, and a document open beside a chat came back as
+    // Welcome when the chat had focus. See `Settings::remembered_documents`.
+    (settings.remembered_documents(), showing_pin.or(showing))
 }
 
 fn trace_profile(id: Option<koru_core::ProfileId>) -> String {
@@ -6587,7 +6608,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if let Some(size) = cli::window_size_from_args() {
             settings.apply_launch_window_size(size);
         }
-        let written = Written::for_window(channel_root.as_deref(), profile_id, &geometry_slot);
+        let written = Written::for_window(channel_root.as_deref(), profile_id, &geometry_slot)
+            .skip_profile_writes(host.ephemeral_profile_session());
         settings.remember_profile(profile_id);
         // **The strip belongs to the workspace that actually opened.** Usually
         // that is `settings.workspace` and `tabs=` already holds its row; but a
@@ -6653,7 +6675,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         span.stop();
         // The `&mut` borrow above has ended, so the document is available — and
         // it has to be: reopening a tab means building a view of a node.
-        reopen_remembered_documents(&mut workspace, &settings);
+        reopen_remembered_documents(&mut workspace, &settings, host.ephemeral_profile_session());
         let span = timing::Span::start("restore tabs");
         view.restore(&workspace, &settings);
         span.stop();
@@ -17202,7 +17224,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
             self.runtime
                 .settings
                 .set_opened_in(current, koru_workspace::open::now_ms());
-            reopen_remembered_documents(&mut self.runtime.workspace, &self.runtime.settings);
+            reopen_remembered_documents(
+                &mut self.runtime.workspace,
+                &self.runtime.settings,
+                self.host.ephemeral_profile_session(),
+            );
         }
         self.releasing.clear();
 
@@ -17382,7 +17408,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // workspace.
         {
             let _phase = timing::Watch::start("switch.reopen_tabs");
-            reopen_remembered_documents(&mut self.runtime.workspace, &self.runtime.settings);
+            reopen_remembered_documents(
+                &mut self.runtime.workspace,
+                &self.runtime.settings,
+                self.host.ephemeral_profile_session(),
+            );
         }
         // Prefer the document the strip is already showing over the library's
         // first entry — switching Explore must not hijack the active tab.
@@ -18169,6 +18199,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// Asked only while the person has not settled it.
     fn keep_running_in_the_background(&mut self) -> Option<bool> {
         use desktop_preferences::CloseBehavior;
+        // Kept in the notification area it could not be brought back: the
+        // Agent restores the windows that announced themselves to it.
+        if self.host.ephemeral_profile_session() {
+            return Some(false);
+        }
         let choice = match self.runtime.settings.close_behavior {
             CloseBehavior::Background => Some(true),
             CloseBehavior::Quit => Some(false),
@@ -18526,7 +18561,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// The main window again, after the person closed it: with the tabs it had,
     /// as at the next start.
     fn open_main_window(&mut self, event_loop: &ActiveEventLoop) -> WindowId {
-        reopen_remembered_documents(&mut self.runtime.workspace, &self.runtime.settings);
+        reopen_remembered_documents(
+            &mut self.runtime.workspace,
+            &self.runtime.settings,
+            self.host.ephemeral_profile_session(),
+        );
         let mut view = self.host.duplicate(&self.runtime.workspace.ws);
         view.restore(&self.runtime.workspace, &self.runtime.settings);
         let title = self.app_window_title();
@@ -24138,6 +24177,14 @@ where
     let mut directory_launch = None;
     match cli::parse(args) {
         Ok(cli::Command::Run) => {}
+        // The host already holds the Frond it was asked for; from here on this
+        // is a workspace launch like any other. A host without one is a binary
+        // that has no Frond window, and refuses rather than opening its own.
+        Ok(cli::Command::Frond(_)) if host.ephemeral_profile_session() => {}
+        Ok(cli::Command::Frond(_)) => {
+            cli::Rejected::frond_unsupported().report(&program);
+            std::process::exit(2);
+        }
         Ok(cli::Command::OpenPath(path)) => {
             if !host.supports_directory_paths() {
                 startup::fatal(
@@ -24598,6 +24645,8 @@ fn other_profile_workspace<'a>(
         .find(|workspace| workspace.id.as_uuid() == id.as_uuid())
 }
 
+#[cfg(test)]
+mod reopen_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

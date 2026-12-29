@@ -15,6 +15,9 @@ description = "The sandboxed JavaScript engine behind a Frond, with no window, n
 # the 128 MiB promise. See guide/contributing/deps/RQUICKJS.md.
 [dependencies]
 rquickjs = { version = "=0.15.0", features = ["loader"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+blake3 = { workspace = true }
 
 # rquickjs-sys carries generated bindings for the desktop targets and none for
 # the phones, so these two run bindgen (libclang, plus the target's sysroot).

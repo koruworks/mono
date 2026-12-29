@@ -7042,13 +7042,19 @@ pub enum Key {
     CloudPodsRenameFailed,
     /// Bots `…` menu item that opens the Cloud Bots subscription dashboard in the browser.
     BotsMenuManageCloudSubscription,
+    FrondClassicKoru,
+    FrondCouldNotStart,
+    FrondCopyError,
+    FrondNoWorkspace,
+    FrondExpand,
+    FrondCollapse,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 5212] = [
+    pub const ALL: [Key; 5218] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -12261,6 +12267,12 @@ impl Key {
         Key::CloudPodsRenameUnavailable,
         Key::CloudPodsRenameFailed,
         Key::BotsMenuManageCloudSubscription,
+        Key::FrondClassicKoru,
+        Key::FrondCouldNotStart,
+        Key::FrondCopyError,
+        Key::FrondNoWorkspace,
+        Key::FrondExpand,
+        Key::FrondCollapse,
     ];
 }
 
@@ -31527,4 +31539,10 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::CloudPodsRenameUnavailable, en: "Renaming Pods isn’t supported by this server yet.", es: "Este servidor aún no admite cambiar el nombre de los Pods.", pt_br: "Este servidor ainda não permite renomear Pods.", de: "Das Umbenennen von Pods wird von diesem Server noch nicht unterstützt.", fr: "Le renommage des Pods n’est pas encore pris en charge par ce serveur.", ar: "لا يدعم هذا الخادم إعادة تسمية Pods بعد.", zh_hans: "当前服务器尚不支持重命名 Pod。", ja: "このサーバーはまだ Pod 名の変更に対応していません。" },
     Row { key: Key::CloudPodsRenameFailed, en: "Couldn’t rename this Pod. Try again.", es: "No se pudo cambiar el nombre de este Pod. Inténtalo de nuevo.", pt_br: "Não foi possível renomear este Pod. Tente novamente.", de: "Dieser Pod konnte nicht umbenannt werden. Versuche es erneut.", fr: "Impossible de renommer ce Pod. Réessayez.", ar: "تعذّرت إعادة تسمية هذا Pod. حاول مرة أخرى.", zh_hans: "无法重命名此 Pod，请重试。", ja: "この Pod の名前を変更できませんでした。もう一度お試しください。" },
     Row { key: Key::BotsMenuManageCloudSubscription, en: "Manage cloud subscription", es: "Gestionar suscripción en la nube", pt_br: "Gerenciar assinatura na nuvem", de: "Cloud-Abo verwalten", fr: "Gérer l’abonnement cloud", ar: "إدارة اشتراك السحابة", zh_hans: "管理云端订阅", ja: "クラウドサブスクリプションを管理" },
+    Row { key: Key::FrondClassicKoru, en: "Classic Koru", es: "Koru clásico", pt_br: "Koru clássico", de: "Klassisches Koru", fr: "Koru classique", ar: "Koru الكلاسيكي", zh_hans: "经典 Koru", ja: "クラシック Koru" },
+    Row { key: Key::FrondCouldNotStart, en: "This Frond couldn’t start", es: "Este Frond no pudo iniciarse", pt_br: "Este Frond não pôde ser iniciado", de: "Dieser Frond konnte nicht gestartet werden", fr: "Ce Frond n’a pas pu démarrer", ar: "تعذّر بدء هذا Frond", zh_hans: "此 Frond 无法启动", ja: "この Frond を開始できませんでした" },
+    Row { key: Key::FrondCopyError, en: "Copy error", es: "Copiar error", pt_br: "Copiar erro", de: "Fehler kopieren", fr: "Copier l’erreur", ar: "نسخ الخطأ", zh_hans: "复制错误", ja: "エラーをコピー" },
+    Row { key: Key::FrondNoWorkspace, en: "Open a workspace in Classic Koru first.", es: "Primero abre un espacio de trabajo en Koru clásico.", pt_br: "Primeiro abra um espaço de trabalho no Koru clássico.", de: "Öffnen Sie zuerst einen Arbeitsbereich im klassischen Koru.", fr: "Ouvrez d’abord un espace de travail dans Koru classique.", ar: "افتح مساحة عمل في Koru الكلاسيكي أولاً.", zh_hans: "请先在经典 Koru 中打开一个工作区。", ja: "先にクラシック Koru でワークスペースを開いてください。" },
+    Row { key: Key::FrondExpand, en: "Expand", es: "Expandir", pt_br: "Expandir", de: "Aufklappen", fr: "Développer", ar: "توسيع", zh_hans: "展开", ja: "展開" },
+    Row { key: Key::FrondCollapse, en: "Collapse", es: "Contraer", pt_br: "Recolher", de: "Zuklappen", fr: "Réduire", ar: "طي", zh_hans: "折叠", ja: "折りたたむ" },
 ];

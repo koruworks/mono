@@ -54,7 +54,9 @@ pub enum Layer {
     Shell = 0,
     /// Standalone Koru Terminal input policy after window-level actions.
     Terminal = 1,
-    /// `apps/koru`'s `mainview::keys` — tabs, columns, the workspace manager.
+    /// `apps/koru`'s `mainview::keys` — tabs, columns, the workspace manager —
+    /// and its `frond_view`, a window that takes the container's place and
+    /// answers only the few chords it names itself.
     Container = 2,
     /// `apps/koru-document` — the view modes and the selection bubble.
     View = 3,
@@ -153,6 +155,10 @@ pub enum ShortcutId {
     CloseTab,
     /// Close every tab but the one showing.
     CloseOtherTabs,
+    /// Leave a Frond window for an ordinary one on the same workspace.
+    /// Answered by the Frond window alone; the ordinary window has no use for
+    /// it.
+    ExitFrond,
     /// Global search in this window.
     Search,
     ToggleExplore,
@@ -728,6 +734,12 @@ pub const REGISTRY: &[Shortcut] = &[
         Layer::Container,
         "Close other tabs",
         Chord::new(On::Letter('w'), PRIMARY_SHIFT),
+    ),
+    s(
+        ShortcutId::ExitFrond,
+        Layer::Container,
+        "Classic Koru (from a Frond window)",
+        Chord::new(On::Letter('b'), PRIMARY_SHIFT),
     ),
     s(
         ShortcutId::Search,
@@ -1424,6 +1436,7 @@ impl ShortcutId {
             | Self::ReviewPrevious
             | Self::ReviewNext
             | Self::ReviewSkip => koru_features::ai(),
+            Self::ExitFrond => koru_features::frond(),
             Self::CopyCloudDetails => koru_features::cloud_sync(),
             Self::Reminders => koru_features::reminders(),
             Self::LaunchChat => koru_features::ai(),

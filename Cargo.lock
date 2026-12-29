@@ -5248,6 +5248,7 @@ dependencies = [
  "koru-editor",
  "koru-env",
  "koru-features",
+ "koru-frond-runtime",
  "koru-git",
  "koru-history",
  "koru-i18n",
@@ -6717,7 +6718,10 @@ dependencies = [
 name = "koru-frond-runtime"
 version = "0.0.3"
 dependencies = [
+ "blake3",
  "rquickjs",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

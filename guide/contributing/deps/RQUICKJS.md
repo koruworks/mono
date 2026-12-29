@@ -41,7 +41,7 @@ Both runners set these:
 | `./apps/ios/koru.sh check-frond` | a Mac with Xcode | **not run yet** |
 
 They prove that the C compiles and the bindings generate for each target. They
-do not link, because no phone app uses the crate yet. `android-check` and
+do not link: only the desktop app, `koru`, uses the crate. `android-check` and
 `macos-check` in `ci.yml` repeat them on `main`.
 
 ## Windows

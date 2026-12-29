@@ -4345,6 +4345,17 @@ pub trait Host {
         None
     }
 
+    /// Whether this window's session is its own and ends with it.
+    ///
+    /// Such a window reads the profile's settings and writes none of them
+    /// back, and does not open the documents the profile's ordinary window
+    /// remembers: it has no tabs for them, and an ordinary window left open
+    /// beside it must find its own exactly as it left them. Its geometry row
+    /// is still written, under [`window_geometry_slot`](Self::window_geometry_slot).
+    fn ephemeral_profile_session(&self) -> bool {
+        false
+    }
+
     /// Give background host adapters the event-loop wake handle once it exists.
     /// Queuing work without this wake creates a race where `about_to_wait`
     /// drains too early and sleeps past an agent-delivered navigation.

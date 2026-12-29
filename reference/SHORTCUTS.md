@@ -40,6 +40,7 @@ Chords are shown as this platform writes them.
 | `Ctrl+N` | New window |
 | `Ctrl+W` | Close tab |
 | `Ctrl+Shift+W` | Close other tabs |
+| `Ctrl+Shift+B` | Classic Koru (from a Frond window) |
 | `Ctrl+K` | Search |
 | `Ctrl+Shift+E` | Explore |
 | `Alt+H` | Home |

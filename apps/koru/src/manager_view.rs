@@ -57,6 +57,8 @@ pub enum ManagerView {
     /// An ordinary chat window with its own keyboard, drafts and lifecycle.
     Chats(Box<crate::mainview::chats_window::Chats>),
     Bubble(Box<crate::bubble::Bubble>),
+    /// A window described by a script ([`FrondView`](crate::frond_view::FrondView)).
+    Frond(Box<crate::frond_view::FrondView>),
 }
 
 /// A document that *is* its window, popped out of a container's tab strip.
@@ -893,6 +895,7 @@ macro_rules! forward_to_the_window {
                     Self::Chats(view) => view.$name($($arg),*),
                     Self::Bubble(view) => view.$name($($arg),*),
                     Self::Task(view) => view.$name($($arg),*),
+                    Self::Frond(view) => view.$name($($arg),*),
                 }
             }
         )+
@@ -935,7 +938,7 @@ impl ManagerView {
                 owed
             }
             Self::Document(v) => Editing::body_mut(&mut v.doc).take_task_activity(),
-            Self::Chats(_) | Self::Bubble(_) => return handled,
+            Self::Chats(_) | Self::Bubble(_) | Self::Frond(_) => return handled,
             Self::Task(t) => Editing::body_mut(t.page_mut().doc_mut()).take_task_activity(),
         };
         // **The invalidation moved inside the drain**, and this is what it used
@@ -972,7 +975,7 @@ impl ManagerView {
         let ended = match self {
             Self::Container(v) => v.drain_content_bursts(ws),
             Self::Document(v) => v.content_bursts(ws),
-            Self::Chats(_) | Self::Bubble(_) => return,
+            Self::Chats(_) | Self::Bubble(_) | Self::Frond(_) => return,
             Self::Task(t) => t.page_mut().content_bursts(ws),
         };
         crate::tasks::content_changed(&ended);
@@ -985,26 +988,30 @@ impl View for ManagerView {
             Self::Container(v) => v.global_home(id),
             Self::Chats(v) => v.profile_item_home(id),
             Self::Bubble(v) => v.profile_item_home(id),
-            _ => None,
+            Self::Document(_) | Self::Task(_) => None,
+            Self::Frond(view) => view.profile_item_home(id),
         }
     }
     fn floating_item_scope(&self) -> Option<(koru_core::WorkspaceId, bool)> {
         match self {
             Self::Bubble(v) => v.floating_item_scope(),
-            _ => None,
+            Self::Container(_) | Self::Document(_) | Self::Chats(_) | Self::Task(_) => None,
+            Self::Frond(view) => view.floating_item_scope(),
         }
     }
     fn set_profile_item(&mut self, home: Option<koru_core::WorkspaceId>) {
         match self {
             Self::Bubble(v) => v.set_profile_item(home),
             Self::Chats(v) => v.set_profile_item(home),
-            _ => {}
+            Self::Container(_) | Self::Document(_) | Self::Task(_) => {}
+            Self::Frond(view) => view.set_profile_item(home),
         }
     }
     fn companion_item(&self) -> Option<koru_workspace_host::FloatingWindow> {
         match self {
             Self::Chats(v) => v.companion_item(),
-            _ => None,
+            Self::Container(_) | Self::Document(_) | Self::Bubble(_) | Self::Task(_) => None,
+            Self::Frond(view) => view.companion_item(),
         }
     }
     fn floating_companion(&self) -> bool {
@@ -1013,7 +1020,8 @@ impl View for ManagerView {
     fn floating_shape(&self) -> Option<koru_window::FloatingShape> {
         match self {
             Self::Bubble(v) => v.floating_shape(),
-            _ => None,
+            Self::Container(_) | Self::Document(_) | Self::Chats(_) | Self::Task(_) => None,
+            Self::Frond(view) => view.floating_shape(),
         }
     }
     forward_to_the_window! {
@@ -1025,26 +1033,30 @@ impl View for ManagerView {
         match self {
             Self::Chats(view) => view.window_family(),
             Self::Bubble(view) => view.window_family(),
-            _ => None,
+            Self::Container(_) | Self::Document(_) | Self::Task(_) => None,
+            Self::Frond(view) => view.window_family(),
         }
     }
     fn take_container_request(&mut self) -> Option<koru_workspace_host::ContainerRequest> {
         match self {
             Self::Chats(view) => view.take_container_request(),
             Self::Bubble(view) => view.take_container_request(),
-            _ => None,
+            Self::Container(_) | Self::Document(_) | Self::Task(_) => None,
+            Self::Frond(view) => view.take_container_request(),
         }
     }
     fn serve_container_request(&mut self, request: Box<dyn std::any::Any>) -> bool {
         match self {
             Self::Container(view) => view.receive_chat_window(request),
-            _ => false,
+            Self::Document(_) | Self::Chats(_) | Self::Bubble(_) | Self::Task(_) => false,
+            Self::Frond(view) => view.serve_container_request(request),
         }
     }
     fn child_document_request(&self) -> Option<koru_workspace_host::ChildDocumentRequest> {
         match self {
             Self::Container(view) => view.child_document_request(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => None,
+            Self::Frond(view) => view.child_document_request(),
         }
     }
 
@@ -1055,6 +1067,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.editing_document(),
             Self::Bubble(t) => t.editing_document(),
             Self::Task(t) => t.editing_document(),
+            Self::Frond(view) => view.editing_document(),
         }
     }
 
@@ -1065,6 +1078,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.ime_target(),
             Self::Bubble(t) => t.ime_target(),
             Self::Task(t) => t.ime_target(),
+            Self::Frond(view) => view.ime_target(),
         }
     }
 
@@ -1080,6 +1094,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.ime(ws, target, event),
             Self::Bubble(t) => t.ime(ws, target, event),
             Self::Task(t) => t.page_mut().ime(ws, target, event),
+            Self::Frond(view) => view.ime(ws, target, event),
         };
         if handled && matches!(event, winit::event::Ime::Commit(_)) {
             self.dispatched(ws, handled)
@@ -1110,6 +1125,7 @@ impl View for ManagerView {
             Self::Chats(c) => c.set_window_focused(focused),
             Self::Bubble(c) => c.set_window_focused(focused),
             Self::Document(_) | Self::Task(_) => {}
+            Self::Frond(view) => view.set_window_focused(focused),
         }
     }
     // The host holds this wrapper, not MainView. Forward the container's
@@ -1125,6 +1141,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.seat_accessibility(window, view),
             Self::Bubble(t) => t.seat_accessibility(window, view),
             Self::Task(t) => t.seat_accessibility(window, view),
+            Self::Frond(t) => t.seat_accessibility(window, view),
         }
     }
 
@@ -1139,6 +1156,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.semantics(view, scope),
             Self::Bubble(t) => t.semantics(view, scope),
             Self::Task(t) => t.semantics(view, scope),
+            Self::Frond(t) => t.semantics(view, scope),
         }
     }
 
@@ -1148,6 +1166,7 @@ impl View for ManagerView {
             Self::Chats(c) => c.accessibility_retired(),
             Self::Bubble(c) => c.accessibility_retired(),
             Self::Document(_) | Self::Task(_) => Vec::new(),
+            Self::Frond(view) => view.accessibility_retired(),
         }
     }
 
@@ -1160,6 +1179,7 @@ impl View for ManagerView {
             Self::Chats(c) => c.accessibility_focus(view),
             Self::Bubble(c) => c.accessibility_focus(view),
             Self::Document(_) | Self::Task(_) => None,
+            Self::Frond(t) => t.accessibility_focus(view),
         }
     }
 
@@ -1170,6 +1190,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.window_command_bounds(),
             Self::Bubble(t) => t.window_command_bounds(),
             Self::Task(t) => t.window_command_bounds(),
+            Self::Frond(view) => view.window_command_bounds(),
         }
     }
 
@@ -1180,6 +1201,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.semantics_revision(),
             Self::Bubble(t) => t.semantics_revision(),
             Self::Task(t) => t.semantics_revision(),
+            Self::Frond(view) => view.semantics_revision(),
         }
     }
 
@@ -1202,6 +1224,7 @@ impl View for ManagerView {
                 let handled = t.accessibility_action(ws, target, action, data);
                 self.dispatched(ws, handled)
             }
+            Self::Frond(view) => view.accessibility_action(ws, target, action, data),
         }
     }
 
@@ -1211,6 +1234,7 @@ impl View for ManagerView {
             // Reminder chrome belongs to the container caption, not a
             // document that was popped into its own window.
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.open_all_reminders(),
         }
     }
 
@@ -1218,6 +1242,7 @@ impl View for ManagerView {
         match self {
             Self::Container(view) => view.is_global_search(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.is_global_search(),
         }
     }
 
@@ -1225,6 +1250,7 @@ impl View for ManagerView {
         match self {
             Self::Container(view) => view.is_feedback_window(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.is_feedback_window(),
         }
     }
 
@@ -1234,6 +1260,7 @@ impl View for ManagerView {
         match self {
             Self::Container(view) => view.is_support_window(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.is_support_window(),
         }
     }
 
@@ -1243,6 +1270,7 @@ impl View for ManagerView {
             Self::Bubble(view) => view.is_auxiliary(),
             Self::Chats(view) => view.is_auxiliary(),
             Self::Document(_) | Self::Task(_) => false,
+            Self::Frond(view) => view.is_auxiliary(),
         }
     }
 
@@ -1251,6 +1279,7 @@ impl View for ManagerView {
             Self::Container(view) => view.floating_window(),
             Self::Bubble(view) => view.floating_window(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) => None,
+            Self::Frond(view) => view.floating_window(),
         }
     }
 
@@ -1258,6 +1287,7 @@ impl View for ManagerView {
         match self {
             Self::Container(view) => view.fixed_width(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.fixed_width(),
         }
     }
 
@@ -1268,6 +1298,7 @@ impl View for ManagerView {
             Self::Chats(c) => c.preferred_window_size(),
             Self::Bubble(c) => c.preferred_window_size(),
             Self::Task(_) => Some(crate::task_pane::SIZE),
+            Self::Frond(view) => view.preferred_window_size(),
         }
     }
 
@@ -1294,6 +1325,7 @@ impl View for ManagerView {
         match self {
             Self::Container(view) => view.native_surface(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => None,
+            Self::Frond(view) => view.native_surface(),
         }
     }
 
@@ -1310,6 +1342,7 @@ impl View for ManagerView {
             Self::Container(view) => view.take_background_intent(),
             Self::Bubble(view) => view.take_background_intent(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) => None,
+            Self::Frond(view) => view.take_background_intent(),
         }
     }
 
@@ -1318,6 +1351,7 @@ impl View for ManagerView {
             Self::Container(view) => view.background_deadline(),
             Self::Bubble(view) => view.background_deadline(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) => None,
+            Self::Frond(view) => view.background_deadline(),
         }
     }
 
@@ -1343,6 +1377,7 @@ impl View for ManagerView {
         match self {
             Self::Container(view) => view.maintain_assignments(workspace, now, visible, focused),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.maintain_assignments(workspace, now, visible, focused),
         }
     }
 
@@ -1351,6 +1386,7 @@ impl View for ManagerView {
             Self::Container(view) => view.background_maintain(now, app_hidden),
             Self::Bubble(view) => view.background_maintain(now, app_hidden),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) => false,
+            Self::Frond(view) => view.background_maintain(now, app_hidden),
         }
     }
 
@@ -1360,6 +1396,7 @@ impl View for ManagerView {
             Self::Bubble(view) => view.visible_after_restore(),
             Self::Chats(view) => view.visible_after_restore(),
             Self::Document(_) | Self::Task(_) => true,
+            Self::Frond(view) => view.visible_after_restore(),
         }
     }
 
@@ -1368,7 +1405,8 @@ impl View for ManagerView {
             Self::Container(view) => view.window_shown(),
             Self::Chats(view) => view.window_shown(),
             Self::Bubble(view) => view.window_shown(),
-            _ => {}
+            Self::Document(_) | Self::Task(_) => {}
+            Self::Frond(view) => view.window_shown(),
         }
     }
 
@@ -1379,6 +1417,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.show_support_reply(),
             Self::Bubble(t) => t.show_support_reply(),
             Self::Task(t) => t.page_mut().show_support_reply(),
+            Self::Frond(view) => view.show_support_reply(),
         }
     }
 
@@ -1387,6 +1426,7 @@ impl View for ManagerView {
             Self::Container(view) => view.popup_chosen(id),
             Self::Bubble(view) => view.popup_chosen(id),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) => false,
+            Self::Frond(view) => view.popup_chosen(id),
         }
     }
 
@@ -1394,6 +1434,7 @@ impl View for ManagerView {
         match self {
             Self::Container(view) => view.open_whats_new(version),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.open_whats_new(version),
         }
     }
 
@@ -1401,6 +1442,7 @@ impl View for ManagerView {
         match self {
             Self::Container(view) => view.open_send_feedback_tab(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.open_feedback_tab(),
         }
     }
 
@@ -1408,6 +1450,7 @@ impl View for ManagerView {
         match self {
             Self::Container(view) => view.close_feedback_tab(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.close_feedback_tab(),
         }
     }
 
@@ -1424,6 +1467,9 @@ impl View for ManagerView {
                 view.open_search_target(ws, document, node, trash_root, match_text)
             }
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => {
+                view.open_search_target(ws, document, node, trash_root, match_text)
+            }
         }
     }
 
@@ -1436,6 +1482,7 @@ impl View for ManagerView {
             Self::Container(view) => view.open_tasks_target(target, match_text),
             // A document popped into its own window hosts no Tasks tab.
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.open_tasks_target(target, match_text),
         }
     }
 
@@ -1443,6 +1490,7 @@ impl View for ManagerView {
         match self {
             Self::Container(view) => view.open_file_search_target(file),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.open_file_search_target(file),
         }
     }
 
@@ -1453,6 +1501,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.reseat(ws),
             Self::Bubble(t) => t.reseat(ws),
             Self::Task(t) => t.reseat(ws),
+            Self::Frond(view) => view.reseat(ws),
         }
     }
 
@@ -1465,6 +1514,7 @@ impl View for ManagerView {
             Self::Container(c) => c.show_active_document(ws, active),
             // A popped-out window is already showing its one document.
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.show_active_document(ws, active),
         }
     }
 
@@ -1474,6 +1524,7 @@ impl View for ManagerView {
             // A popped-out document window has no caption of its own to say it
             // in. The container it came from is still saying it.
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.set_store_trouble(trouble),
         }
     }
 
@@ -1486,6 +1537,7 @@ impl View for ManagerView {
             // it would look like coverage and deliver nothing. Recorded in
             // `docs/features/accessibility/README.md`.
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => {}
+            Self::Frond(view) => view.set_durability(durability),
         }
     }
 
@@ -1493,6 +1545,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.set_trashed(trashed),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.set_trashed(trashed),
         }
     }
 
@@ -1500,6 +1553,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.set_trash_empties(empties),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.set_trash_empties(empties),
         }
     }
 
@@ -1512,6 +1566,7 @@ impl View for ManagerView {
             Self::Container(c) => c.set_entries(entries, active),
             // A popped-out document window has no explore pane to fill.
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.set_entries(entries, active),
         }
     }
 
@@ -1526,6 +1581,9 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.complete_new_page_link(ws, profile, workspace, document, title),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => {
+                view.complete_new_page_link(ws, profile, workspace, document, title)
+            }
         }
     }
 
@@ -1540,6 +1598,7 @@ impl View for ManagerView {
             Self::Container(c) => c.complete_selection_move(ws, document, node, title),
             // A popped-out document disables the move row; nothing to finish.
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.complete_selection_move(ws, document, node, title),
         }
     }
 
@@ -1547,6 +1606,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.cancel_selection_move(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.cancel_selection_move(),
         }
     }
 
@@ -1567,6 +1627,9 @@ impl View for ManagerView {
             Self::Chats(t) => t.set_pane_context(profiles, current_profile, workspaces, current),
             Self::Bubble(t) => t.set_pane_context(profiles, current_profile, workspaces, current),
             Self::Task(t) => t.set_pane_context(profiles, current_profile, workspaces, current),
+            Self::Frond(view) => {
+                view.set_pane_context(profiles, current_profile, workspaces, current)
+            }
         }
     }
 
@@ -1578,6 +1641,7 @@ impl View for ManagerView {
             Self::Chats(c) => c.set_account_state(state),
             Self::Bubble(c) => c.set_account_state(state),
             Self::Document(_) | Self::Task(_) => false,
+            Self::Frond(view) => view.set_account_state(state),
         }
     }
 
@@ -1589,6 +1653,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.account_result(generation, result),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.account_result(generation, result),
         }
     }
 
@@ -1601,6 +1666,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.account_scoped_result(owner_scope, generation, result),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.account_scoped_result(owner_scope, generation, result),
         }
     }
 
@@ -1611,6 +1677,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.account_command_admitted(admission),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.account_command_admitted(admission),
         }
     }
 
@@ -1621,6 +1688,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.account_command_failed(failure),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.account_command_failed(failure),
         }
     }
 
@@ -1631,6 +1699,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.set_profile_workspace_counts(counts),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.set_profile_workspace_counts(counts),
         }
     }
 
@@ -1641,6 +1710,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.set_profile_workspaces(workspaces),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.set_profile_workspaces(workspaces),
         }
     }
 
@@ -1648,6 +1718,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.set_retained_profiles(profiles),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.set_retained_profiles(profiles),
         }
     }
 
@@ -1655,6 +1726,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.set_hidden_profile_count(count),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.set_hidden_profile_count(count),
         }
     }
 
@@ -1662,6 +1734,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.local_profile_account_bound(profile),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.local_profile_account_bound(profile),
         }
     }
 
@@ -1673,6 +1746,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.local_profile_account_bind_failed(profile, code),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.local_profile_account_bind_failed(profile, code),
         }
     }
 
@@ -1680,20 +1754,23 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.connected_profile_creation_failed(message),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.connected_profile_creation_failed(message),
         }
     }
 
     fn connected_profile_creation_conflict(&mut self) -> bool {
         match self {
             Self::Container(c) => c.connected_profile_creation_conflict(),
-            _ => false,
+            Self::Document(_) | Self::Chats(_) | Self::Bubble(_) | Self::Task(_) => false,
+            Self::Frond(view) => view.connected_profile_creation_conflict(),
         }
     }
 
     fn show_profile_manager(&mut self, profile: koru_core::ProfileId) -> bool {
         match self {
             Self::Container(c) => c.show_profile_manager(profile),
-            _ => false,
+            Self::Document(_) | Self::Chats(_) | Self::Bubble(_) | Self::Task(_) => false,
+            Self::Frond(view) => view.show_profile_manager(profile),
         }
     }
 
@@ -1707,6 +1784,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.create_profile_with_workspace(request, reply),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.create_profile_with_workspace(request, reply),
         }
     }
 
@@ -1722,6 +1800,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.ensure_live_workspace(owner, name, attempt, reply),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.ensure_live_workspace(owner, name, attempt, reply),
         }
     }
 
@@ -1733,6 +1812,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.workspace_retired(profile, workspace),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.workspace_retired(profile, workspace),
         }
     }
 
@@ -1740,6 +1820,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.profile_has_live_content(profile),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.profile_has_live_content(profile),
         }
     }
 
@@ -1750,6 +1831,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.profile_removal(profile),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => None,
+            Self::Frond(view) => view.profile_removal(profile),
         }
     }
 
@@ -1760,6 +1842,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.set_profile_wait(waiting),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.set_profile_wait(waiting),
         }
     }
 
@@ -1774,6 +1857,9 @@ impl View for ManagerView {
                 c.connected_profile_connection_paused(owner_scope, profile, retry)
             }
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => {
+                view.connected_profile_connection_paused(owner_scope, profile, retry)
+            }
         }
     }
 
@@ -1781,6 +1867,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.connected_profile_ready(owner_scope, profile),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.connected_profile_ready(owner_scope, profile),
         }
     }
 
@@ -1788,6 +1875,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.local_profile_restored(profile),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.local_profile_restored(profile),
         }
     }
 
@@ -1795,6 +1883,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.local_profile_restore_failed(message),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.local_profile_restore_failed(message),
         }
     }
 
@@ -1802,6 +1891,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.local_profile_removed(profile),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.local_profile_removed(profile),
         }
     }
 
@@ -1809,6 +1899,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.local_profile_remove_failed(profile, code),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.local_profile_remove_failed(profile, code),
         }
     }
 
@@ -1816,6 +1907,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.deleted_profile_continued_offline(profile),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.deleted_profile_continued_offline(profile),
         }
     }
 
@@ -1823,6 +1915,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.deleted_profile_continue_offline_failed(profile),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.deleted_profile_continue_offline_failed(profile),
         }
     }
 
@@ -1830,6 +1923,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.show_first_minutes(owner, profile, workspace),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.show_first_minutes(owner, profile, workspace),
         }
     }
 
@@ -1837,6 +1931,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.set_reminder_startup(facts),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.set_reminder_startup(facts),
         }
     }
 
@@ -1847,6 +1942,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.reminder_startup_result(result),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.reminder_startup_result(result),
         }
     }
 
@@ -1859,6 +1955,7 @@ impl View for ManagerView {
             // A popped-out document has no reminder bell or All Reminders
             // surface in which to own the duration picker.
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.reminder_snooze(intent),
         }
     }
 
@@ -1873,6 +1970,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.set_workspace_stats(stats),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.set_workspace_stats(stats),
         }
     }
 
@@ -1886,6 +1984,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.set_move_to_workspace_entries(workspace, entries),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.set_move_to_workspace_entries(workspace, entries),
         }
     }
 
@@ -1893,6 +1992,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.open_move_to(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.open_move_to(),
         }
     }
 
@@ -1900,6 +2000,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.transfer_failed(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.transfer_failed(),
         }
     }
 
@@ -1910,6 +2011,7 @@ impl View for ManagerView {
             // declines and the shell falls back to a native dialog rather than
             // to silence.
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.report_error(error),
         }
     }
 
@@ -1917,6 +2019,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.show_notice(message),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.show_notice(message),
         }
     }
 
@@ -1924,6 +2027,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.show_notice_reveal(message, path),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.show_notice_reveal(message, path),
         }
     }
 
@@ -1935,6 +2039,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.show_import_progress(message, progress),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.show_import_progress(message, progress),
         }
     }
 
@@ -1946,6 +2051,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.update_import_progress(message, progress),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.update_import_progress(message, progress),
         }
     }
 
@@ -1953,6 +2059,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.cancel_import_progress(message),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.cancel_import_progress(message),
         }
     }
 
@@ -1960,6 +2067,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.clear_import_progress(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.clear_import_progress(),
         }
     }
 
@@ -1971,6 +2079,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.show_import_notice(message, target),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.show_import_notice(message, target),
         }
     }
 
@@ -1983,6 +2092,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.show_import_notice_reading(message, target, reading),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.show_import_notice_reading(message, target, reading),
         }
     }
 
@@ -1990,6 +2100,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.reader_answered(state),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.reader_answered(state),
         }
     }
 
@@ -1999,6 +2110,7 @@ impl View for ManagerView {
             // Import belongs to the workspace manager; a popped-out document
             // has no surface for this modal.
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.show_import_preview(preview),
         }
     }
 
@@ -2009,6 +2121,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_pane_request(),
             Self::Bubble(t) => t.take_pane_request(),
             Self::Task(t) => t.page_mut().take_pane_request(),
+            Self::Frond(view) => view.take_pane_request(),
         }
     }
 
@@ -2025,7 +2138,8 @@ impl View for ManagerView {
     ) -> Option<Result<koru_core::schema::Cutting, koru_core::StoreError>> {
         match self {
             Self::Container(c) => c.draft_document_content(profile, workspace),
-            _ => None,
+            Self::Document(_) | Self::Chats(_) | Self::Bubble(_) | Self::Task(_) => None,
+            Self::Frond(view) => view.draft_document_content(profile, workspace),
         }
     }
 
@@ -2033,6 +2147,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.created_document(ws, document),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.created_document(ws, document),
         }
     }
 
@@ -2040,6 +2155,7 @@ impl View for ManagerView {
         match self {
             Self::Container(c) => c.prepare_document_creation_close(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => true,
+            Self::Frond(view) => view.prepare_document_creation_close(),
         }
     }
 
@@ -2056,6 +2172,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.key(ws, key, text, mods),
             Self::Bubble(t) => t.key(ws, key, text, mods),
             Self::Task(t) => t.key(ws, key, text, mods),
+            Self::Frond(view) => view.key(ws, key, text, mods),
         };
         self.dispatched(ws, handled)
     }
@@ -2067,6 +2184,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.mouse_down(ws, x, y, ctrl),
             Self::Bubble(t) => t.mouse_down(ws, x, y, ctrl),
             Self::Task(t) => t.mouse_down(ws, x, y, ctrl),
+            Self::Frond(view) => view.mouse_down(ws, x, y, ctrl),
         };
         self.dispatched(ws, handled)
     }
@@ -2078,6 +2196,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.mouse_move(x, y),
             Self::Bubble(t) => t.mouse_move(x, y),
             Self::Task(t) => t.mouse_move(x, y),
+            Self::Frond(view) => view.mouse_move(x, y),
         }
     }
 
@@ -2088,6 +2207,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.mouse_up(ws),
             Self::Bubble(t) => t.mouse_up(ws),
             Self::Task(t) => t.mouse_up(ws),
+            Self::Frond(view) => view.mouse_up(ws),
         };
         self.dispatched(ws, handled)
     }
@@ -2099,6 +2219,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.context_menu(ws, x, y),
             Self::Bubble(t) => t.context_menu(ws, x, y),
             Self::Task(t) => t.context_menu(ws, x, y),
+            Self::Frond(view) => view.context_menu(ws, x, y),
         };
         self.dispatched(ws, handled)
     }
@@ -2110,6 +2231,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.mouse_double_click(ws, x, y),
             Self::Bubble(t) => t.mouse_double_click(ws, x, y),
             Self::Task(t) => t.mouse_double_click(ws, x, y),
+            Self::Frond(view) => view.mouse_double_click(ws, x, y),
         };
         self.dispatched(ws, handled)
     }
@@ -2121,6 +2243,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.scroll_by(delta),
             Self::Bubble(t) => t.scroll_by(delta),
             Self::Task(t) => t.scroll_by(delta),
+            Self::Frond(view) => view.scroll_by(delta),
         }
     }
 
@@ -2131,6 +2254,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.set_viewport(w, h),
             Self::Bubble(t) => t.set_viewport(w, h),
             Self::Task(t) => t.set_viewport(w, h),
+            Self::Frond(view) => view.set_viewport(w, h),
         }
     }
 
@@ -2141,6 +2265,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.set_mods(mods),
             Self::Bubble(t) => t.set_mods(mods),
             Self::Task(t) => t.set_mods(mods),
+            Self::Frond(view) => view.set_mods(mods),
         }
     }
 
@@ -2151,6 +2276,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.set_maximized(maximized),
             Self::Bubble(t) => t.set_maximized(maximized),
             Self::Task(t) => t.set_maximized(maximized),
+            Self::Frond(view) => view.set_maximized(maximized),
         }
     }
 
@@ -2161,6 +2287,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.set_pinned(pinned),
             Self::Bubble(t) => t.set_pinned(pinned),
             Self::Task(t) => t.page_mut().set_pinned(pinned),
+            Self::Frond(view) => view.set_pinned(pinned),
         }
     }
 
@@ -2171,6 +2298,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.cursor_icon(),
             Self::Bubble(t) => t.cursor_icon(),
             Self::Task(t) => t.cursor_icon(),
+            Self::Frond(view) => view.cursor_icon(),
         }
     }
 
@@ -2181,6 +2309,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.adopt(ws),
             Self::Bubble(t) => t.adopt(ws),
             Self::Task(t) => t.adopt(ws),
+            Self::Frond(view) => view.adopt(ws),
         }
     }
 
@@ -2191,6 +2320,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.invalidate(),
             Self::Bubble(t) => t.invalidate(),
             Self::Task(t) => t.invalidate(),
+            Self::Frond(view) => view.invalidate(),
         }
     }
 
@@ -2209,6 +2339,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.draw(scene, workspace, images, root, caret_on, pointer),
             Self::Bubble(t) => t.draw(scene, workspace, images, root, caret_on, pointer),
             Self::Task(t) => t.draw(scene, workspace, images, root, caret_on, pointer),
+            Self::Frond(view) => view.draw(scene, workspace, images, root, caret_on, pointer),
         }
     }
 
@@ -2219,6 +2350,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.document_root(),
             Self::Bubble(t) => t.document_root(),
             Self::Task(t) => t.document_root(),
+            Self::Frond(view) => view.document_root(),
         }
     }
 
@@ -2229,6 +2361,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.active_tab_title(),
             Self::Bubble(t) => t.active_tab_title(),
             Self::Task(t) => t.page().active_tab_title(),
+            Self::Frond(view) => view.active_tab_title(),
         }
     }
 
@@ -2239,6 +2372,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.tab_presence(document),
             Self::Bubble(t) => t.tab_presence(document),
             Self::Task(t) => t.page().tab_presence(document),
+            Self::Frond(view) => view.tab_presence(document),
         }
     }
 
@@ -2246,6 +2380,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.unpin_document(document),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.unpin_document(document),
         }
     }
 
@@ -2259,6 +2394,7 @@ impl View for ManagerView {
             Self::Document(v) => v.quiesce(document, root),
             Self::Chats(_) | Self::Bubble(_) => false,
             Self::Task(t) => t.page_mut().quiesce(document, root),
+            Self::Frond(view) => view.quiesce_purged_document(document, root),
         }
     }
 
@@ -2266,6 +2402,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.set_pending_document_deletions(count),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.set_pending_document_deletions(count),
         }
     }
 
@@ -2273,6 +2410,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.take_review_document_deletions(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.take_review_document_deletions(),
         }
     }
 
@@ -2282,6 +2420,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.pinned_search_rows(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => Vec::new(),
+            Self::Frond(view) => view.pinned_search_rows(),
         }
     }
 
@@ -2292,6 +2431,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_open(),
             Self::Bubble(t) => t.take_wants_open(),
             Self::Task(t) => t.page_mut().take_wants_open(),
+            Self::Frond(view) => view.take_wants_open(),
         }
     }
 
@@ -2299,6 +2439,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.take_wants_stay_focused(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.take_wants_stay_focused(),
         }
     }
 
@@ -2311,6 +2452,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.open_background_tab(ws, document, home),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.open_background_tab(ws, document, home),
         }
     }
 
@@ -2318,6 +2460,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.take_wants_popout(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => None,
+            Self::Frond(view) => view.take_wants_popout(),
         }
     }
 
@@ -2325,6 +2468,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.pane_drag_document(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => None,
+            Self::Frond(view) => view.pane_drag_document(),
         }
     }
 
@@ -2332,6 +2476,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.foreign_tab_hover(ws, doc, x, y),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.foreign_tab_hover(ws, doc, x, y),
         }
     }
 
@@ -2341,6 +2486,7 @@ impl View for ManagerView {
                 v.foreign_tab_leave();
             }
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => {}
+            Self::Frond(view) => view.foreign_tab_leave(),
         }
     }
 
@@ -2348,6 +2494,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.foreign_tab_drop(ws, doc, x, y),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.foreign_tab_drop(ws, doc, x, y),
         }
     }
 
@@ -2355,6 +2502,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.complete_foreign_drop(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => {}
+            Self::Frond(view) => view.complete_foreign_drop(),
         }
     }
 
@@ -2362,6 +2510,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.set_foreign_targeted(targeted),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.set_foreign_targeted(targeted),
         }
     }
 
@@ -2369,6 +2518,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.take_wants_session_popout(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => None,
+            Self::Frond(view) => view.take_wants_session_popout(),
         }
     }
 
@@ -2378,7 +2528,15 @@ impl View for ManagerView {
                 let seat: Option<crate::mainview::launcher::Seat> = *seat;
                 seat.map(|seat| v.take_seat(seat)).is_some()
             }
-            _ => false,
+            (
+                Self::Container(_)
+                | Self::Document(_)
+                | Self::Task(_)
+                | Self::Chats(_)
+                | Self::Bubble(_)
+                | Self::Frond(_),
+                _,
+            ) => false,
         }
     }
 
@@ -2387,6 +2545,7 @@ impl View for ManagerView {
             Self::Container(v) => v.take_wants_new_window(),
             Self::Chats(v) => v.take_wants_new_window(),
             Self::Document(_) | Self::Task(_) | Self::Bubble(_) => None,
+            Self::Frond(view) => view.take_wants_new_window(),
         }
     }
 
@@ -2394,6 +2553,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.shows_session(session),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.shows_session(session),
         }
     }
 
@@ -2401,6 +2561,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.open_new_session_chooser(),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.open_new_session_chooser(),
         }
     }
 
@@ -2408,6 +2569,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.open_session_tab(session),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.open_session_tab(session),
         }
     }
 
@@ -2415,6 +2577,7 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.open_chat_tab(chat, block),
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.open_chat_tab(chat, block),
         }
     }
 
@@ -2425,6 +2588,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_restore_tab(),
             Self::Bubble(t) => t.take_wants_restore_tab(),
             Self::Task(t) => t.page_mut().take_wants_restore_tab(),
+            Self::Frond(view) => view.take_wants_restore_tab(),
         }
     }
 
@@ -2441,6 +2605,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_window_request(),
             Self::Bubble(t) => t.take_window_request(),
             Self::Task(t) => t.take_window_request(),
+            Self::Frond(view) => view.take_window_request(),
         }
     }
 
@@ -2451,6 +2616,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.request_close(),
             Self::Bubble(t) => t.request_close(),
             Self::Task(t) => t.page_mut().request_close(),
+            Self::Frond(view) => view.request_close(),
         }
     }
 
@@ -2458,6 +2624,7 @@ impl View for ManagerView {
         match self {
             Self::Container(_) => true,
             Self::Document(_) | Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.is_container(),
         }
     }
 
@@ -2469,6 +2636,7 @@ impl View for ManagerView {
             Self::Container(view) => view.request_runtime_transition(target),
             Self::Document(view) => view.request_runtime_transition(target),
             Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.request_runtime_transition(target),
         }
     }
 
@@ -2477,6 +2645,7 @@ impl View for ManagerView {
             Self::Container(view) => view.cancel_runtime_transition(),
             Self::Document(view) => view.cancel_runtime_transition(),
             Self::Task(_) | Self::Chats(_) | Self::Bubble(_) => {}
+            Self::Frond(view) => view.cancel_runtime_transition(),
         }
     }
 
@@ -2487,6 +2656,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_sharing_toggle(),
             Self::Bubble(t) => t.take_wants_sharing_toggle(),
             Self::Task(t) => t.page_mut().take_wants_sharing_toggle(),
+            Self::Frond(view) => view.take_wants_sharing_toggle(),
         }
     }
 
@@ -2497,6 +2667,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_image(),
             Self::Bubble(t) => t.take_wants_image(),
             Self::Task(t) => t.page_mut().take_wants_image(),
+            Self::Frond(view) => view.take_wants_image(),
         }
     }
 
@@ -2507,6 +2678,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_attachment(),
             Self::Bubble(t) => t.take_wants_attachment(),
             Self::Task(t) => t.page_mut().take_wants_attachment(),
+            Self::Frond(view) => view.take_wants_attachment(),
         }
     }
 
@@ -2517,6 +2689,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_dictation(),
             Self::Bubble(t) => t.take_wants_dictation(),
             Self::Task(t) => t.page_mut().take_wants_dictation(),
+            Self::Frond(view) => view.take_wants_dictation(),
         }
     }
 
@@ -2538,6 +2711,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.show_voice_consent(offer),
             Self::Bubble(t) => t.show_voice_consent(offer),
             Self::Task(t) => t.page_mut().show_voice_consent(offer),
+            Self::Frond(view) => view.show_voice_consent(offer),
         }
     }
 
@@ -2548,6 +2722,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.dictate(ws, action),
             Self::Bubble(t) => t.dictate(ws, action),
             Self::Task(t) => t.page_mut().dictate(ws, action),
+            Self::Frond(view) => view.dictate(ws, action),
         }
     }
 
@@ -2558,6 +2733,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.dictation_status(status),
             Self::Bubble(t) => t.dictation_status(status),
             Self::Task(t) => t.page_mut().dictation_status(status),
+            Self::Frond(view) => view.dictation_status(status),
         }
     }
 
@@ -2568,6 +2744,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.dictation_hit(x, y),
             Self::Bubble(t) => t.dictation_hit(x, y),
             Self::Task(t) => t.page().dictation_hit(x, y),
+            Self::Frond(view) => view.dictation_hit(x, y),
         }
     }
 
@@ -2578,6 +2755,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.dictation_cancel_hit(x, y),
             Self::Bubble(t) => t.dictation_cancel_hit(x, y),
             Self::Task(t) => t.page().dictation_cancel_hit(x, y),
+            Self::Frond(view) => view.dictation_cancel_hit(x, y),
         }
     }
 
@@ -2588,6 +2766,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.dictation_send_hit(x, y),
             Self::Bubble(t) => t.dictation_send_hit(x, y),
             Self::Task(t) => t.page().dictation_send_hit(x, y),
+            Self::Frond(view) => view.dictation_send_hit(x, y),
         }
     }
 
@@ -2598,6 +2777,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.arm_dictation_send(),
             Self::Bubble(t) => t.arm_dictation_send(),
             Self::Task(t) => t.page_mut().arm_dictation_send(),
+            Self::Frond(view) => view.arm_dictation_send(),
         }
     }
 
@@ -2608,6 +2788,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.dictation_switch_high_accuracy_hit(x, y),
             Self::Bubble(t) => t.dictation_switch_high_accuracy_hit(x, y),
             Self::Task(t) => t.page().dictation_switch_high_accuracy_hit(x, y),
+            Self::Frond(view) => view.dictation_switch_high_accuracy_hit(x, y),
         }
     }
 
@@ -2618,6 +2799,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.arm_chat_voice_download(),
             Self::Bubble(t) => t.arm_chat_voice_download(),
             Self::Task(t) => t.page_mut().arm_chat_voice_download(),
+            Self::Frond(view) => view.arm_chat_voice_download(),
         }
     }
 
@@ -2628,6 +2810,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.dictation_records(),
             Self::Bubble(t) => t.dictation_records(),
             Self::Task(t) => t.page().dictation_records(),
+            Self::Frond(view) => view.dictation_records(),
         }
     }
 
@@ -2638,6 +2821,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.dictation_refused(refusal),
             Self::Bubble(t) => t.dictation_refused(refusal),
             Self::Task(t) => t.page_mut().dictation_refused(refusal),
+            Self::Frond(view) => view.dictation_refused(refusal),
         }
     }
 
@@ -2648,6 +2832,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.voice_models_changed(),
             Self::Bubble(t) => t.voice_models_changed(),
             Self::Task(t) => t.page_mut().voice_models_changed(),
+            Self::Frond(view) => view.voice_models_changed(),
         }
     }
 
@@ -2658,6 +2843,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.voice_meter_wanted(),
             Self::Bubble(t) => t.voice_meter_wanted(),
             Self::Task(t) => t.page().voice_meter_wanted(),
+            Self::Frond(view) => view.voice_meter_wanted(),
         }
     }
 
@@ -2668,6 +2854,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.voice_meter_level(level),
             Self::Bubble(t) => t.voice_meter_level(level),
             Self::Task(t) => t.page_mut().voice_meter_level(level),
+            Self::Frond(view) => view.voice_meter_level(level),
         }
     }
 
@@ -2681,6 +2868,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.show_voice_download(message, fraction),
             Self::Bubble(t) => t.show_voice_download(message, fraction),
             Self::Task(t) => t.page_mut().show_voice_download(message, fraction),
+            Self::Frond(view) => view.show_voice_download(message, fraction),
         }
     }
 
@@ -2691,6 +2879,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.update_voice_download(message, fraction),
             Self::Bubble(t) => t.update_voice_download(message, fraction),
             Self::Task(t) => t.page_mut().update_voice_download(message, fraction),
+            Self::Frond(view) => view.update_voice_download(message, fraction),
         }
     }
 
@@ -2701,6 +2890,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.cancel_voice_download(message),
             Self::Bubble(t) => t.cancel_voice_download(message),
             Self::Task(t) => t.page_mut().cancel_voice_download(message),
+            Self::Frond(view) => view.cancel_voice_download(message),
         }
     }
 
@@ -2711,6 +2901,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.clear_voice_download(),
             Self::Bubble(t) => t.clear_voice_download(),
             Self::Task(t) => t.page_mut().clear_voice_download(),
+            Self::Frond(view) => view.clear_voice_download(),
         }
     }
 
@@ -2726,6 +2917,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.insert_attachment(ws, node, files),
             Self::Bubble(t) => t.insert_attachment(ws, node, files),
             Self::Task(t) => t.page_mut().insert_attachment(ws, node, files),
+            Self::Frond(view) => view.insert_attachment(ws, node, files),
         }
     }
 
@@ -2736,6 +2928,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.attachment_cancelled(ws, node),
             Self::Bubble(t) => t.attachment_cancelled(ws, node),
             Self::Task(t) => t.page_mut().attachment_cancelled(ws, node),
+            Self::Frond(view) => view.attachment_cancelled(ws, node),
         }
     }
 
@@ -2748,6 +2941,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_file_action(),
             Self::Bubble(t) => t.take_wants_file_action(),
             Self::Task(t) => t.page_mut().take_wants_file_action(),
+            Self::Frond(view) => view.take_wants_file_action(),
         }
     }
 
@@ -2761,6 +2955,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_save_diagram_as(ws),
             Self::Bubble(t) => t.take_wants_save_diagram_as(ws),
             Self::Task(t) => t.page_mut().take_wants_save_diagram_as(ws),
+            Self::Frond(view) => view.take_wants_save_diagram_as(ws),
         }
     }
 
@@ -2771,6 +2966,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_copy_diagram(),
             Self::Bubble(t) => t.take_wants_copy_diagram(),
             Self::Task(t) => t.page_mut().take_wants_copy_diagram(),
+            Self::Frond(view) => view.take_wants_copy_diagram(),
         }
     }
 
@@ -2781,6 +2977,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_workspace_word(),
             Self::Bubble(t) => t.take_wants_workspace_word(),
             Self::Task(t) => t.page_mut().take_wants_workspace_word(),
+            Self::Frond(view) => view.take_wants_workspace_word(),
         }
     }
 
@@ -2791,6 +2988,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_create_tag(),
             Self::Bubble(t) => t.take_wants_create_tag(),
             Self::Task(t) => t.page_mut().take_wants_create_tag(),
+            Self::Frond(view) => view.take_wants_create_tag(),
         }
     }
 
@@ -2801,6 +2999,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_join_new_list(),
             Self::Bubble(t) => t.take_wants_join_new_list(),
             Self::Task(t) => t.page_mut().take_wants_join_new_list(),
+            Self::Frond(view) => view.take_wants_join_new_list(),
         }
     }
 
@@ -2811,6 +3010,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_create_list(),
             Self::Bubble(t) => t.take_wants_create_list(),
             Self::Task(t) => t.page_mut().take_wants_create_list(),
+            Self::Frond(view) => view.take_wants_create_list(),
         }
     }
 
@@ -2821,6 +3021,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_list_edits(),
             Self::Bubble(t) => t.take_wants_list_edits(),
             Self::Task(t) => t.page_mut().take_wants_list_edits(),
+            Self::Frond(view) => view.take_wants_list_edits(),
         }
     }
 
@@ -2854,6 +3055,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_task_commands(),
             Self::Bubble(t) => t.take_wants_task_commands(),
             Self::Task(t) => t.page_mut().take_wants_task_commands(),
+            Self::Frond(view) => view.take_wants_task_commands(),
         }
     }
 
@@ -2870,6 +3072,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_task_view(),
             Self::Bubble(t) => t.take_wants_task_view(),
             Self::Task(t) => t.page_mut().take_wants_task_view(),
+            Self::Frond(view) => view.take_wants_task_view(),
         }
     }
 
@@ -2880,6 +3083,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_task_list(),
             Self::Bubble(t) => t.take_wants_task_list(),
             Self::Task(t) => t.page_mut().take_wants_task_list(),
+            Self::Frond(view) => view.take_wants_task_list(),
         }
     }
 
@@ -2898,6 +3102,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.task_command_failed(command, error),
             Self::Bubble(t) => t.task_command_failed(command, error),
             Self::Task(t) => t.page_mut().task_command_failed(command, error),
+            Self::Frond(view) => view.task_command_failed(command, error),
         }
     }
 
@@ -2911,6 +3116,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.task_command_landed(landed),
             Self::Bubble(t) => t.task_command_landed(landed),
             Self::Task(t) => t.page_mut().task_command_landed(landed),
+            Self::Frond(view) => view.task_command_landed(landed),
         }
     }
 
@@ -2921,6 +3127,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.set_tag_table(tags),
             Self::Bubble(t) => t.set_tag_table(tags),
             Self::Task(t) => t.page_mut().set_tag_table(tags),
+            Self::Frond(view) => view.set_tag_table(tags),
         }
     }
 
@@ -2931,6 +3138,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.set_list_table(lists),
             Self::Bubble(t) => t.set_list_table(lists),
             Self::Task(t) => t.page_mut().set_list_table(lists),
+            Self::Frond(view) => view.set_list_table(lists),
         }
     }
 
@@ -2941,6 +3149,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.set_workspace(workspace),
             Self::Bubble(t) => t.set_workspace(workspace),
             Self::Task(t) => t.set_workspace(workspace),
+            Self::Frond(view) => view.set_workspace(workspace),
         }
     }
 
@@ -2951,6 +3160,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_copy_image(),
             Self::Bubble(t) => t.take_wants_copy_image(),
             Self::Task(t) => t.page_mut().take_wants_copy_image(),
+            Self::Frond(view) => view.take_wants_copy_image(),
         }
     }
 
@@ -2964,6 +3174,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_open_image(ws),
             Self::Bubble(t) => t.take_wants_open_image(ws),
             Self::Task(t) => t.page_mut().take_wants_open_image(ws),
+            Self::Frond(view) => view.take_wants_open_image(ws),
         }
     }
 
@@ -2979,6 +3190,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.show_document_image(node, title, image),
             Self::Bubble(t) => t.show_document_image(node, title, image),
             Self::Task(t) => t.page_mut().show_document_image(node, title, image),
+            Self::Frond(view) => view.show_document_image(node, title, image),
         }
     }
 
@@ -2989,6 +3201,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_save_image_as(),
             Self::Bubble(t) => t.take_wants_save_image_as(),
             Self::Task(t) => t.page_mut().take_wants_save_image_as(),
+            Self::Frond(view) => view.take_wants_save_image_as(),
         }
     }
 
@@ -2999,6 +3212,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_save_reading(),
             Self::Bubble(t) => t.take_wants_save_reading(),
             Self::Task(t) => t.page_mut().take_wants_save_reading(),
+            Self::Frond(view) => view.take_wants_save_reading(),
         }
     }
 
@@ -3009,6 +3223,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_reading_offers(),
             Self::Bubble(t) => t.take_wants_reading_offers(),
             Self::Task(t) => t.page_mut().take_wants_reading_offers(),
+            Self::Frond(view) => view.take_wants_reading_offers(),
         }
     }
 
@@ -3019,6 +3234,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_read_again(),
             Self::Bubble(t) => t.take_wants_read_again(),
             Self::Task(t) => t.page_mut().take_wants_read_again(),
+            Self::Frond(view) => view.take_wants_read_again(),
         }
     }
 
@@ -3033,6 +3249,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.set_reading_offers(target, offers),
             Self::Bubble(t) => t.set_reading_offers(target, offers),
             Self::Task(t) => t.page_mut().set_reading_offers(target, offers),
+            Self::Frond(view) => view.set_reading_offers(target, offers),
         }
     }
 
@@ -3043,6 +3260,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_picture_texts(),
             Self::Bubble(t) => t.take_wants_picture_texts(),
             Self::Task(t) => t.page_mut().take_wants_picture_texts(),
+            Self::Frond(view) => view.take_wants_picture_texts(),
         }
     }
 
@@ -3053,6 +3271,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.set_picture_text(hash, text),
             Self::Bubble(t) => t.set_picture_text(hash, text),
             Self::Task(t) => t.page_mut().set_picture_text(hash, text),
+            Self::Frond(view) => view.set_picture_text(hash, text),
         }
     }
 
@@ -3063,6 +3282,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_copy_html(),
             Self::Bubble(t) => t.take_wants_copy_html(),
             Self::Task(t) => t.page_mut().take_wants_copy_html(),
+            Self::Frond(view) => view.take_wants_copy_html(),
         }
     }
 
@@ -3073,6 +3293,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.apply_pending_image_cut(ws),
             Self::Bubble(t) => t.apply_pending_image_cut(ws),
             Self::Task(t) => t.page_mut().apply_pending_image_cut(ws),
+            Self::Frond(view) => view.apply_pending_image_cut(ws),
         }
     }
 
@@ -3093,6 +3314,7 @@ impl View for ManagerView {
             Self::Task(t) => t
                 .page_mut()
                 .insert_image(ws, node, hash, mime, width, height),
+            Self::Frond(view) => view.insert_image(ws, node, hash, mime, width, height),
         }
     }
 
@@ -3110,6 +3332,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.append_image(ws, hash, mime, width, height),
             Self::Bubble(t) => t.append_image(ws, hash, mime, width, height),
             Self::Task(t) => t.page_mut().append_image(ws, hash, mime, width, height),
+            Self::Frond(view) => view.append_image(ws, hash, mime, width, height),
         }
     }
 
@@ -3120,6 +3343,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_paste_image(),
             Self::Bubble(t) => t.take_wants_paste_image(),
             Self::Task(t) => t.page_mut().take_wants_paste_image(),
+            Self::Frond(view) => view.take_wants_paste_image(),
         }
     }
 
@@ -3130,6 +3354,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_wants_paste_rich(),
             Self::Bubble(t) => t.take_wants_paste_rich(),
             Self::Task(t) => t.page_mut().take_wants_paste_rich(),
+            Self::Frond(view) => view.take_wants_paste_rich(),
         }
     }
 
@@ -3145,6 +3370,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.paste_images(ws, target, images),
             Self::Bubble(t) => t.paste_images(ws, target, images),
             Self::Task(t) => t.page_mut().paste_images(ws, target, images),
+            Self::Frond(view) => view.paste_images(ws, target, images),
         }
     }
 
@@ -3155,6 +3381,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.paste_text(ws, text),
             Self::Bubble(t) => t.paste_text(ws, text),
             Self::Task(t) => t.page_mut().paste_text(ws, text),
+            Self::Frond(view) => view.paste_text(ws, text),
         }
     }
 
@@ -3170,6 +3397,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.begin_image_import(ws, ticket, place),
             Self::Bubble(t) => t.begin_image_import(ws, ticket, place),
             Self::Task(t) => t.page_mut().begin_image_import(ws, ticket, place),
+            Self::Frond(view) => view.begin_image_import(ws, ticket, place),
         }
     }
 
@@ -3184,6 +3412,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.size_image_import(ticket, sizes),
             Self::Bubble(t) => t.size_image_import(ticket, sizes),
             Self::Task(t) => t.page_mut().size_image_import(ticket, sizes),
+            Self::Frond(view) => view.size_image_import(ticket, sizes),
         }
     }
 
@@ -3200,6 +3429,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.finish_image_import(ws, ticket, place, images),
             Self::Bubble(t) => t.finish_image_import(ws, ticket, place, images),
             Self::Task(t) => t.page_mut().finish_image_import(ws, ticket, place, images),
+            Self::Frond(view) => view.finish_image_import(ws, ticket, place, images),
         }
     }
 
@@ -3210,6 +3440,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.end_image_import(ticket),
             Self::Bubble(t) => t.end_image_import(ticket),
             Self::Task(t) => t.page_mut().end_image_import(ticket),
+            Self::Frond(view) => view.end_image_import(ticket),
         }
     }
 
@@ -3220,6 +3451,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.image_mip_side(),
             Self::Bubble(t) => t.image_mip_side(),
             Self::Task(t) => t.page().image_mip_side(),
+            Self::Frond(view) => view.image_mip_side(),
         }
     }
 
@@ -3235,6 +3467,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.paste_rich(ws, target, blocks),
             Self::Bubble(t) => t.paste_rich(ws, target, blocks),
             Self::Task(t) => t.page_mut().paste_rich(ws, target, blocks),
+            Self::Frond(view) => view.paste_rich(ws, target, blocks),
         }
     }
 
@@ -3245,6 +3478,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.animating(),
             Self::Bubble(t) => t.animating(),
             Self::Task(t) => t.page().animating(),
+            Self::Frond(view) => view.animating(),
         }
     }
 
@@ -3255,6 +3489,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.maintenance_deadline(),
             Self::Bubble(t) => t.maintenance_deadline(),
             Self::Task(t) => t.page().maintenance_deadline(),
+            Self::Frond(view) => view.maintenance_deadline(),
         }
     }
 
@@ -3265,6 +3500,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.maintenance_clock(),
             Self::Bubble(t) => t.maintenance_clock(),
             Self::Task(t) => t.page().maintenance_clock(),
+            Self::Frond(view) => view.maintenance_clock(),
         }
     }
 
@@ -3275,6 +3511,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.maintain(ws, now),
             Self::Bubble(t) => t.maintain(ws, now),
             Self::Task(t) => t.page_mut().maintain(ws, now),
+            Self::Frond(view) => view.maintain(ws, now),
         }
     }
 
@@ -3285,6 +3522,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.last_maintain_was_ambient_only(),
             Self::Bubble(t) => t.last_maintain_was_ambient_only(),
             Self::Task(t) => t.page().last_maintain_was_ambient_only(),
+            Self::Frond(view) => view.last_maintain_was_ambient_only(),
         }
     }
 
@@ -3302,6 +3540,7 @@ impl View for ManagerView {
             Self::Task(t) => t
                 .page_mut()
                 .ambient_dirty_patches(scale_zoom, viewport_w, viewport_h),
+            Self::Frond(view) => view.ambient_dirty_patches(scale_zoom, viewport_w, viewport_h),
         }
     }
 
@@ -3312,6 +3551,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.cycle_tab(delta),
             Self::Bubble(t) => t.cycle_tab(delta),
             Self::Task(t) => t.page_mut().cycle_tab(delta),
+            Self::Frond(view) => view.cycle_tab(delta),
         }
     }
 
@@ -3326,6 +3566,7 @@ impl View for ManagerView {
             // A popped-out document is one document in one window; there is
             // nowhere it has been.
             Self::Document(_) | Self::Task(_) | Self::Bubble(_) => false,
+            Self::Frond(view) => view.navigate_history(ws, delta),
         }
     }
 
@@ -3336,6 +3577,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.restore(ws, settings),
             Self::Bubble(t) => t.restore(ws, settings),
             Self::Task(t) => t.page_mut().restore(ws, settings),
+            Self::Frond(view) => view.restore(ws, settings),
         }
     }
 
@@ -3346,6 +3588,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.capture(settings),
             Self::Bubble(t) => t.capture(settings),
             Self::Task(t) => t.page().capture(settings),
+            Self::Frond(view) => view.capture(settings),
         }
     }
 
@@ -3356,6 +3599,7 @@ impl View for ManagerView {
             Self::Chats(t) => t.take_popout_close_setting(),
             Self::Bubble(t) => t.take_popout_close_setting(),
             Self::Task(t) => t.page_mut().take_popout_close_setting(),
+            Self::Frond(view) => view.take_popout_close_setting(),
         }
     }
 
@@ -3365,6 +3609,7 @@ impl View for ManagerView {
             Self::Document(v) => v.set_popout_close(choice),
             Self::Chats(_) | Self::Bubble(_) => {}
             Self::Task(_) => {}
+            Self::Frond(view) => view.set_popout_close(choice),
         }
     }
 

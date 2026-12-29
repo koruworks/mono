@@ -1,30 +1,33 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The engine a Frond runs in: QuickJS-NG through `rquickjs`, and nothing that
-//! knows about a window, a Store or how anything is drawn.
+//! **What runs a Frond**: a folder of JavaScript that describes a native Koru
+//! interface. This crate reads the folder, runs the script in a sandbox on a
+//! thread of its own, and hands back a tree of what to show.
 //!
-//! `rquickjs` is sealed in here. No type of it crosses the public API, so the
-//! engine can be replaced without touching the desktop.
+//! It knows nothing about a window, a Store or how anything is drawn, because
+//! the phones are to run the same Fronds. `rquickjs` is sealed in here: no
+//! type of it crosses the public API, so the engine can be replaced without
+//! touching the desktop.
+//!
+//! ```text
+//! source ─→ manifest, scripts ─→ runtime (QuickJS) ─→ tree ─→ the window
+//!                                   ↑ events, workspace copy ───────┘
+//! ```
 
-use rquickjs::{Context, Runtime};
+pub mod capabilities;
+pub mod error;
+pub mod event;
+pub mod host_data;
+pub mod manifest;
+pub mod mock_host;
+pub mod runtime;
+pub mod source;
+pub mod tree;
+pub mod worker;
 
-/// Start an engine, run one script in it, and hand back what it computed (12).
-///
-/// The compile gate for the phones checks this crate; this is what it compiles.
-pub fn engine_probe() -> Result<i32, String> {
-    let runtime = Runtime::new().map_err(|error| error.to_string())?;
-    let context = Context::full(&runtime).map_err(|error| error.to_string())?;
-    context
-        .with(|ctx| ctx.eval::<i32, _>("[1, 2, 3].map((n) => n * 2).reduce((a, b) => a + b, 0)"))
-        .map_err(|error| error.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_engine_builds_and_runs() {
-        assert_eq!(engine_probe(), Ok(12));
-    }
-}
+pub use capabilities::{Capability, Granted};
+pub use error::{Code, FrondError, Place};
+pub use event::FrondEvent;
+pub use host_data::{DocumentKind, DocumentRow, FrondWorkspaceSnapshot, WorkspaceInfo};
+pub use source::{Bundle, FrondSource, FsFrondSource, MemoryFrondSource};
+pub use worker::{FromWorker, FrondSnapshot, FrondWorker, Scope};

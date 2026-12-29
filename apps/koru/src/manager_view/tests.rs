@@ -451,3 +451,19 @@ fn a_document_window_docks_its_page() {
         Some(koru_workspace_host::Docked::Page { page, .. }) if page == root
     ));
 }
+
+/// **A window kind is never answered for by a wildcard.** `_ =>` over
+/// [`ManagerView`] is how a new kind of window gets another's answer with
+/// nothing failing to compile.
+#[test]
+fn no_wildcard_answers_for_a_kind_of_window() {
+    let source = include_str!("../manager_view.rs");
+    let from = source.find("macro_rules! forward_to_the_window").unwrap();
+    let matching = &source[from..];
+    let wild: Vec<&str> = matching
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("_ =>") || line.starts_with("_ if "))
+        .collect();
+    assert!(wild.is_empty(), "{wild:?}");
+}

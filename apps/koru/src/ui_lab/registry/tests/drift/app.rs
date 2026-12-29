@@ -2064,6 +2064,12 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Excluded("support: the display language and date and size wording"),
             ),
             (
+                "frond_view",
+                Module::Excluded(
+                    "host: a window a script describes; every part it draws is a shared component",
+                ),
+            ),
+            (
                 "global_dictation",
                 Module::Excluded("data: what the Agent last said about dictation into other apps"),
             ),

@@ -18,6 +18,7 @@
 //! | [`ENABLE_CANVAS`] | `KORU_ENABLE_CANVAS` | canvases: the Canvases view and canvas tabs |
 //! | [`ENABLE_SOCIALS`] | `KORU_ENABLE_SOCIALS` | Socials, and the Agent's Socials publisher |
 //! | [`ENABLE_MINI_APPS`] | `KORU_ENABLE_MINI_APPS` | mini-apps: chat mini-app offers, native mini-app tabs, saved mini-app artifacts, rail pins, and mini-app AI/MCP tools |
+//! | [`ENABLE_FROND`] | `KORU_ENABLE_FROND` | Fronds: the `--frond <dir>` launch, which opens a workspace in a window a small program describes |
 //!
 //! `guide/contributing/FEATURE-FLAGS.md` is the per-surface list.
 //!
@@ -25,8 +26,8 @@
 //!
 //! A flag's default is decided when *this crate* is compiled, from
 //! `option_env!` on each `KORU_ENABLE_*` name: Cloud sync, agents, Koru
-//! Projects, Tasks and Koru AI are **on** when unset; the other four flags are **off**. The release
-//! tool forwards each of the eight that is set, as `1` or `0`, to
+//! Projects, Tasks and Koru AI are **on** when unset; the other flags are **off**. The release
+//! tool forwards each name in [`env::ALL`] that is set, as `1` or `0`, to
 //! `cargo build` (`koru-release::package::run_cargo`), so a release bakes a
 //! surface on or off by setting it in its environment or in
 //! `.env.production`.
@@ -96,6 +97,8 @@ pub struct Features {
     /// mini-app tabs, reopening saved mini-app artifacts, rail pins, and
     /// exposing mini-app tools in the AI and MCP servers.
     pub mini_apps: bool,
+    /// Fronds: the `--frond <dir>` launch.
+    pub frond: bool,
 }
 
 impl Features {
@@ -110,6 +113,7 @@ impl Features {
         canvas: true,
         socials: true,
         mini_apps: true,
+        frond: true,
     };
     /// The simplified product: documents, files and shell sessions.
     pub const ALL_OFF: Features = Features {
@@ -123,6 +127,7 @@ impl Features {
         canvas: false,
         socials: false,
         mini_apps: false,
+        frond: false,
     };
     /// What this build baked in, before any run-time override.
     pub const BAKED: Features = Features {
@@ -136,6 +141,7 @@ impl Features {
         canvas: ENABLE_CANVAS,
         socials: ENABLE_SOCIALS,
         mini_apps: ENABLE_MINI_APPS,
+        frond: ENABLE_FROND,
     };
 
     /// The baked defaults with each variable `lookup` reports as set taking
@@ -157,6 +163,7 @@ impl Features {
             canvas: flag(env::KORU_ENABLE_CANVAS, baked.canvas),
             socials: flag(env::KORU_ENABLE_SOCIALS, baked.socials),
             mini_apps: flag(env::KORU_ENABLE_MINI_APPS, baked.mini_apps),
+            frond: flag(env::KORU_ENABLE_FROND, baked.frond),
         }
     }
 }
@@ -168,7 +175,7 @@ impl std::fmt::Display for Features {
         let word = |on: bool| if on { "on" } else { "off" };
         write!(
             f,
-            "cloud_sync={} agents={} agent_views={} code={} tasks={} ai={} reminders={} canvas={} socials={} mini_apps={}",
+            "cloud_sync={} agents={} agent_views={} code={} tasks={} ai={} reminders={} canvas={} socials={} mini_apps={} frond={}",
             word(self.cloud_sync),
             word(self.agents),
             word(self.agent_views),
@@ -178,7 +185,8 @@ impl std::fmt::Display for Features {
             word(self.reminders),
             word(self.canvas),
             word(self.socials),
-            word(self.mini_apps)
+            word(self.mini_apps),
+            word(self.frond)
         )
     }
 }
@@ -195,9 +203,10 @@ pub mod env {
     pub const KORU_ENABLE_CANVAS: &str = "KORU_ENABLE_CANVAS";
     pub const KORU_ENABLE_SOCIALS: &str = "KORU_ENABLE_SOCIALS";
     pub const KORU_ENABLE_MINI_APPS: &str = "KORU_ENABLE_MINI_APPS";
-    /// All ten, in [`super::Features`] field order — what the release tool
+    pub const KORU_ENABLE_FROND: &str = "KORU_ENABLE_FROND";
+    /// All eleven, in [`super::Features`] field order — what the release tool
     /// forwards to `cargo build`.
-    pub const ALL: [&str; 10] = [
+    pub const ALL: [&str; 11] = [
         KORU_ENABLE_CLOUD_SYNC,
         KORU_ENABLE_AGENTS,
         KORU_ENABLE_AGENT_VIEWS,
@@ -208,6 +217,7 @@ pub mod env {
         KORU_ENABLE_CANVAS,
         KORU_ENABLE_SOCIALS,
         KORU_ENABLE_MINI_APPS,
+        KORU_ENABLE_FROND,
     ];
 }
 
@@ -244,6 +254,9 @@ pub const ENABLE_SOCIALS: bool = switch_value(option_env!("KORU_ENABLE_SOCIALS")
 /// Mini-apps, as baked into this build. **Off when unset**;
 /// `KORU_ENABLE_MINI_APPS=1` turns them on.
 pub const ENABLE_MINI_APPS: bool = switch_value(option_env!("KORU_ENABLE_MINI_APPS"));
+/// Fronds, as baked into this build. **Off when unset, in every channel**
+/// (ADR-FROND): `KORU_ENABLE_FROND=1` lets `--frond <dir>` open one.
+pub const ENABLE_FROND: bool = switch_value(option_env!("KORU_ENABLE_FROND"));
 
 /// **What this process shows.** Latched on first call: a surface does not
 /// appear or vanish mid-session.
@@ -332,6 +345,10 @@ pub fn socials() -> bool {
 /// and AI/MCP mini-app tools) are enabled.
 pub fn mini_apps() -> bool {
     features().mini_apps
+}
+/// `--frond <dir>` opens a Frond window. Off, the launch is refused.
+pub fn frond() -> bool {
+    features().frond
 }
 
 // ------------------------------------------------------- hidden for now

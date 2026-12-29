@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+use crate::mock_host::FrondMockHost;
+use crate::source::MemoryFrondSource;
+use crate::tree::Node;
+
+const ALL: &str = r#"["workspace:read","docs:read","host:document_editor","host:tasks_view"]"#;
+
+fn source(script: &str, capabilities: &str) -> MemoryFrondSource {
+    MemoryFrondSource::new([
+        (
+            "manifest.json",
+            &*format!(
+                r#"{{"manifest_version":1,"id":"koru.test","name":"T","version":"1","entry":"frond.js","capabilities":{capabilities}}}"#
+            ),
+        ),
+        ("frond.js", script),
+    ])
+}
+
+fn start_from(source: &MemoryFrondSource) -> Result<FrondEngine, FrondError> {
+    FrondEngine::start(
+        Arc::new(Bundle::load(source)?),
+        Arc::new(FrondMockHost::small().snapshot()),
+        Arc::default(),
+    )
+}
+
+fn start(script: &str) -> Result<FrondEngine, FrondError> {
+    start_from(&source(script, ALL))
+}
+
+/// A Frond whose `render` says the result of one expression.
+fn saying(expression: &str) -> String {
+    format!(
+        "export const init = () => ({{ n: 0 }});
+         export const onEvent = (s) => {{ s.n += 1; }};
+         export const render = (state, koru) => ({{ root: {{ type: 'Text', text: String({expression}) }} }});"
+    )
+}
+
+fn said(engine: &mut FrondEngine) -> String {
+    match engine.render().unwrap().0.root {
+        Node::Text(text) => text.text,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn answer(expression: &str) -> String {
+    said(&mut start(&saying(expression)).unwrap())
+}
+
+fn failure(script: &str) -> FrondError {
+    start(script)
+        .and_then(|mut engine| engine.render().map(|_| ()))
+        .unwrap_err()
+}
+
+fn click() -> FrondEvent {
+    FrondEvent::Click { id: "b".into() }
+}
+
+#[test]
+fn state_lives_between_calls_changed_in_place_or_returned() {
+    let mut engine = start(&saying("state.n")).unwrap();
+    engine.event(&click()).unwrap();
+    engine.event(&click()).unwrap();
+    assert_eq!(said(&mut engine), "2");
+    let mut engine = start(
+        "export const init = () => 'a';
+         export const onEvent = (s, e) => s + e.type + e.id;
+         export const render = (s) => ({ root: { type: 'Text', text: s } });",
+    )
+    .unwrap();
+    engine.event(&click()).unwrap();
+    assert_eq!(said(&mut engine), "aclickb");
+}
+
+#[test]
+fn a_frond_reads_what_it_declared_and_nothing_else() {
+    assert_eq!(answer("koru.workspace().name"), "Research");
+    assert_eq!(answer("koru.documents().length"), "3");
+    assert_eq!(answer("koru.documents()[1].parentId"), "folder-1");
+    assert_eq!(answer("koru.locale() + koru.dir()"), "enltr");
+
+    let script = saying("koru.documents().length");
+    let refused = start_from(&source(&script, r#"["workspace:read"]"#))
+        .unwrap()
+        .render()
+        .unwrap_err();
+    assert_eq!(refused.code, Code::CapabilityNotDeclared);
+    assert_eq!(refused.detail, "docs:read");
+}
+
+/// The listing is shared between calls, so nothing a Frond does to it may
+/// reach the next one.
+#[test]
+fn the_listing_is_frozen_and_follows_the_workspace() {
+    let mut engine = start(&saying(
+        "(() => { try { koru.documents()[0].title = 'x' } catch {} return koru.documents()[0].title })()",
+    ))
+    .unwrap();
+    let first = said(&mut engine);
+    assert_ne!(first, "x");
+    let mut data = FrondMockHost::small().snapshot();
+    data.documents[0].title = "Renamed".into();
+    engine.set_data(Arc::new(data));
+    assert_eq!(said(&mut engine), "Renamed");
+}
+
+#[test]
+fn words_come_from_the_fronds_own_tables() {
+    let source = source(
+        &saying("koru.t('hello', { who: 'you' }) + koru.t('none')"),
+        ALL,
+    );
+    source.write("locales/en.json", r#"{"hello":"Hi {who} {what} "}"#);
+    assert_eq!(
+        said(&mut start_from(&source).unwrap()),
+        "Hi you {what} none"
+    );
+}
+
+/// **No ambient authority**: every global is one the language itself defines.
+#[test]
+fn nothing_of_the_machine_is_in_reach() {
+    for name in [
+        "fetch",
+        "require",
+        "process",
+        "std",
+        "os",
+        "console",
+        "print",
+        "load",
+        "setTimeout",
+        "XMLHttpRequest",
+        "WebSocket",
+        "Worker",
+        "koru",
+        "native",
+        "Deno",
+        "Bun",
+    ] {
+        assert_eq!(answer(&format!("typeof globalThis['{name}']")), "undefined");
+    }
+    for name in ["fs", "node:fs", "std", "os", "https://a.b/c.js", "../up.js"] {
+        let script = format!("import x from '{name}'; {}", saying("1"));
+        assert_eq!(failure(&script).code, Code::ScriptInvalid, "{name}");
+        let later = saying(&format!("import('{name}').then(() => 1)"));
+        assert_eq!(answer_text(&later), "[object Promise]");
+    }
+    // The SDK cannot be changed for whoever reads it next.
+    assert_eq!(
+        answer("(() => { try { koru.locale = 1 } catch {} return typeof koru.locale })()"),
+        "function"
+    );
+}
+
+fn answer_text(script: &str) -> String {
+    said(&mut start(script).unwrap())
+}
+
+#[test]
+fn a_frond_can_be_more_than_one_file() {
+    let source = source(
+        "import { word } from './lib/words.js';
+         export const init = () => 0, onEvent = () => 0;
+         export const render = () => ({ root: { type: 'Text', text: word } });",
+        ALL,
+    );
+    source.write(
+        "lib/words.js",
+        "import { up } from '../up.js'; export const word = up;",
+    );
+    source.write("up.js", "export const up = 'found';");
+    assert_eq!(said(&mut start_from(&source).unwrap()), "found");
+    assert_eq!(beside("lib/a.js", "../b.js").as_deref(), Some("b.js"));
+    assert_eq!(beside("a.js", "../b.js"), None);
+    assert_eq!(beside("a.js", "b.js"), None);
+}
+
+#[test]
+fn a_loop_that_never_ends_is_ended() {
+    let mut engine = start(
+        "export const init = () => 0;
+         export const onEvent = () => { while (true) {} };
+         export const render = () => ({ root: { type: 'Spacer' } });",
+    )
+    .unwrap();
+    let stopped = engine.event(&click()).unwrap_err();
+    assert_eq!(stopped.code, Code::TimedOut);
+    assert!(stopped.code.poisons_the_engine());
+    // Catching it does not help: the clock is asked again at once.
+    let stubborn = failure(
+        "export const init = () => { while (true) { try { while (true) {} } catch {} } };
+         export const onEvent = () => 0, render = () => 0;",
+    );
+    assert_eq!(stubborn.code, Code::TimedOut);
+    // Nor does handing the work to promises that never stop making more.
+    let promised = failure(
+        "const again = () => Promise.resolve().then(again);
+         export const init = () => { again(); }, onEvent = () => 0;
+         export const render = () => ({ root: { type: 'Spacer' } });",
+    );
+    assert_eq!(promised.code, Code::TimedOut);
+}
+
+/// The owner ends a running script from another thread, without its deadline.
+#[test]
+fn cancelling_ends_a_running_script() {
+    let cancel = Arc::new(AtomicBool::new(true));
+    let source = source(&saying("(() => { while (true) {} })()"), ALL);
+    let ended = FrondEngine::start(
+        Arc::new(Bundle::load(&source).unwrap()),
+        Arc::new(FrondMockHost::small().snapshot()),
+        cancel,
+    )
+    .and_then(|mut engine| engine.render().map(|_| ()))
+    .unwrap_err();
+    assert_eq!(ended.code, Code::TimedOut);
+}
+
+/// **The ceiling is ours, not the machine's**, and the next engine is whole.
+#[test]
+fn memory_is_bounded_and_a_new_engine_starts_clean() {
+    let bomb = failure(
+        "export const init = () => { const held = []; while (true) held.push(new Uint8Array(1 << 20)); };
+         export const onEvent = () => 0, render = () => 0;",
+    );
+    assert_eq!(bomb.code, Code::OutOfMemory);
+    assert!(bomb.code.poisons_the_engine());
+    assert_eq!(answer("6 * 7"), "42");
+}
+
+#[test]
+fn an_error_says_where_it_was_thrown() {
+    let thrown = failure(
+        "export const init = () => 0, onEvent = () => 0;\n\
+         export const render = () => {\n  throw new Error('Divorce papers');\n};",
+    );
+    assert_eq!(thrown.code, Code::ScriptThrew);
+    assert_eq!(thrown.detail, "Divorce papers");
+    let at = thrown.at.unwrap();
+    assert_eq!((at.file.as_str(), at.line), ("frond.js", 3));
+
+    let unparsed = failure("export const init = () => 0;\nexport const = 3;");
+    assert_eq!(unparsed.code, Code::ScriptInvalid);
+    assert_eq!(unparsed.at.map(|at| at.line), Some(2));
+}
+
+#[test]
+fn what_is_missing_is_named() {
+    let missing = failure("export const init = () => 0; export const render = () => 0;");
+    assert_eq!(missing.code, Code::ExportMissing);
+    assert_eq!(missing.detail, "onEvent");
+    for tree in ["undefined", "() => 1", "{}", "7"] {
+        let script = format!(
+            "export const init = () => 0, onEvent = () => 0; export const render = () => ({tree});"
+        );
+        assert_eq!(failure(&script).code, Code::TreeInvalid, "{tree}");
+    }
+    let looped = failure(
+        "export const init = () => 0, onEvent = () => 0;
+         export const render = () => { const a = {}; a.root = a; return a; };",
+    );
+    assert_eq!(looped.code, Code::ScriptThrew);
+}

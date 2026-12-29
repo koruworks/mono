@@ -928,6 +928,9 @@ impl DocViewPrefs {
 #[derive(Debug, Default)]
 pub struct Written {
     profile: Option<String>,
+    /// This window leaves the profile file alone
+    /// ([`Host::ephemeral_profile_session`](crate::Host::ephemeral_profile_session)).
+    skip_profile: bool,
     window: koru_window::WindowRowWriter,
 }
 
@@ -951,6 +954,7 @@ impl Written {
     pub fn for_window(root: Option<&Path>, profile: koru_core::ProfileId, slot: &str) -> Self {
         Self {
             profile: None,
+            skip_profile: false,
             window: koru_window::WindowRowWriter::open(
                 koru_window::window_geometry_path(root),
                 window_key(profile, slot),
@@ -959,13 +963,22 @@ impl Written {
         }
     }
 
+    /// Never write the profile file from this window, whatever changes.
+    ///
+    /// Decided here rather than at each save: there are nine of them, and the
+    /// one that forgot would replace another window's tabs with none.
+    pub fn skip_profile_writes(mut self, skip: bool) -> Self {
+        self.skip_profile = skip;
+        self
+    }
+
     /// What would be written, given the two rendered bodies.
     ///
     /// **Pure, so it is what the tests assert on** — the alternative is a test
     /// that writes into a real profile directory.
     pub fn changes(&self, profile: &str, window_row: &str) -> Changes {
         Changes {
-            profile: self.profile.as_deref() != Some(profile),
+            profile: !self.skip_profile && self.profile.as_deref() != Some(profile),
             window_row: self.window.would_write(window_row),
         }
     }
@@ -2585,7 +2598,7 @@ impl Settings {
 
     /// Parse the file body. Split out so the minimised-sentinel and the guards
     /// against a bad write are testable without touching disk.
-    fn from_text(text: &str) -> Self {
+    pub(crate) fn from_text(text: &str) -> Self {
         let mut s = Self::default();
         let mut x = None;
         let mut y = None;
@@ -2896,9 +2909,11 @@ impl Settings {
     /// patched to the authority by [`crate::preferences::SettingsLink`], which
     /// is what stops two windows saving at once from losing one another's.
     pub fn save_all(&self, profile_dir: &Path, peer: &str, written: &mut Written) {
-        let body = self.profile_body();
-        self.write_profile(profile_dir, peer, &body);
-        written.profile = Some(body);
+        if !written.skip_profile {
+            let body = self.profile_body();
+            self.write_profile(profile_dir, peer, &body);
+            written.profile = Some(body);
+        }
 
         written.window.write_if_changed(self.window_row());
     }
@@ -3606,6 +3621,27 @@ mod tests {
             },
             "moving the window must not rewrite the session"
         );
+    }
+
+    /// A window whose session is its own never touches the profile's file, on
+    /// the first save or any other, and still keeps its own place on screen.
+    #[test]
+    fn an_ephemeral_window_writes_its_geometry_and_no_profile() {
+        let mut written = Written::default().skip_profile_writes(true);
+        let geometry_only = Changes {
+            profile: false,
+            window_row: true,
+        };
+        assert_eq!(written.changes("profile", "row"), geometry_only);
+        written.window.write_if_changed("row");
+        assert!(!written.changes("another profile", "row").any());
+
+        // The unconditional save, at the way out of the process: a folder that
+        // is not there would be made by the write this must not do.
+        let folder = Path::new("no-such-folder-koru-ephemeral");
+        Settings::default().save_all(folder, "", &mut written);
+        assert_eq!(written.profile, None);
+        assert!(!folder.exists());
     }
 
     /// The pane's width is per workspace, so switching and coming back gives

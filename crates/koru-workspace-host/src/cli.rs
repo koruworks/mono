@@ -56,6 +56,13 @@ pub enum Command {
     /// left is in [`UiCommand`]. A binary that hosts no Lab must refuse this
     /// rather than open its ordinary window.
     Ui(UiCommand),
+    /// `--frond <dir>`: open the workspace in a window the Frond in this
+    /// folder describes.
+    ///
+    /// Everything a workspace launch says about *which* workspace still
+    /// applies and is read from the same line; a flag that asks for a
+    /// different launch is refused beside it.
+    Frond(PathBuf),
 }
 
 /// What a `--ui` launch was given: everything the Lab reads from the command
@@ -326,6 +333,19 @@ const FLAGS: &[Flag] = &[
         ],
     },
     Flag {
+        name: FROND_FLAG,
+        short: None,
+        value: Value::Required,
+        args: "--frond <dir>",
+        help: &[
+            "Open the workspace in a window described by the Frond in this",
+            "folder. Needs KORU_ENABLE_FROND=1. The window's tabs are not",
+            "saved. May be given with --root, --profile, --store-profile,",
+            "--workspace, --pick-profile, --peer, --window-size and",
+            "--no-search; any other option is refused.",
+        ],
+    },
+    Flag {
         name: "--backup",
         short: None,
         value: Value::Optional,
@@ -404,6 +424,18 @@ pub enum Why {
     RepeatedWithUi,
     /// `--ui`, handed to a program that hosts no UI Lab.
     UiUnsupported,
+    /// Something `--frond` cannot be combined with: another kind of launch, a
+    /// one-shot command, or a file to open.
+    NotWithFrond,
+    /// `--frond` given twice. A window is described by one Frond.
+    RepeatedFrond,
+    /// `--frond`, while Fronds are switched off in this build.
+    FrondDisabled,
+    /// `--frond`, handed to a program that opens no Frond window.
+    FrondUnsupported,
+    /// The folder `--frond` named holds no Frond this build can open. Carries
+    /// the runtime's own account of which file and field.
+    FrondInvalid(String),
 }
 
 impl Rejected {
@@ -440,6 +472,23 @@ impl Rejected {
                 "`{}` is not supported by this program - the UI Lab opens with `koru {UI_FLAG}`",
                 self.arg
             ),
+            Why::NotWithFrond => format!(
+                "`{}` cannot be combined with `{FROND_FLAG}` - a Frond window opens a \
+                 workspace, and takes only the options that say which",
+                self.arg
+            ),
+            Why::RepeatedFrond => {
+                format!("`{FROND_FLAG}` was given more than once - give it once")
+            }
+            Why::FrondDisabled => format!(
+                "`{}` is switched off in this build - set KORU_ENABLE_FROND=1 to turn it on",
+                self.arg
+            ),
+            Why::FrondUnsupported => format!(
+                "`{}` is not supported by this program - a Frond opens with `koru {FROND_FLAG} <dir>`",
+                self.arg
+            ),
+            Why::FrondInvalid(what) => format!("`{}` cannot open that folder: {what}", self.arg),
         }
     }
 
@@ -453,6 +502,28 @@ impl Rejected {
             arg: UI_FLAG.to_string(),
             why: Why::UiUnsupported,
         }
+    }
+
+    fn frond(why: Why) -> Self {
+        Self {
+            arg: FROND_FLAG.to_string(),
+            why,
+        }
+    }
+
+    /// `--frond`, while the build has Fronds switched off.
+    pub fn frond_disabled() -> Self {
+        Self::frond(Why::FrondDisabled)
+    }
+
+    /// `--frond`, refused by a program that opens no Frond window.
+    pub fn frond_unsupported() -> Self {
+        Self::frond(Why::FrondUnsupported)
+    }
+
+    /// `--frond` naming a folder with no Frond that can be opened.
+    pub fn frond_invalid(what: String) -> Self {
+        Self::frond(Why::FrondInvalid(what))
     }
 
     /// Say it, then show what is accepted. Both go to stderr: this path always
@@ -511,6 +582,7 @@ where
     // so it makes no difference which side of `--ui` a conflict was written.
     let mut seen: Vec<&'static str> = Vec::new();
     let mut window_size = None;
+    let mut frond = None;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -611,6 +683,13 @@ where
                 }
                 window_size = size;
             }
+            FROND_FLAG => {
+                // The separated spelling keeps the path's own code units.
+                frond = match step {
+                    2 => Some(PathBuf::from(&raw[i + 1])),
+                    _ => value.map(PathBuf::from),
+                };
+            }
             _ => {}
         }
         seen.push(flag.name);
@@ -625,6 +704,16 @@ where
             });
         }
         return Ok(Command::Ui(ui));
+    }
+    if let Some(frond) = frond {
+        frond_allows(&seen)?;
+        if let Some(path) = path {
+            return Err(Rejected {
+                arg: path.to_string_lossy().into_owned(),
+                why: Why::NotWithFrond,
+            });
+        }
+        return Ok(Command::Frond(frond));
     }
     if path.is_some()
         && let Some(flag) = other_launch
@@ -696,6 +785,40 @@ fn ui_command(
         }
     }
     Ok(UiCommand { window_size })
+}
+
+/// The Frond window's flag.
+const FROND_FLAG: &str = "--frond";
+
+/// What may stand beside `--frond`: the options that say which workspace to
+/// open and how large. Everything else asks for a different launch.
+const BESIDE_FROND: [&str; 8] = [
+    "--root",
+    "--profile",
+    "--store-profile",
+    "--workspace",
+    "--pick-profile",
+    "--peer",
+    WINDOW_SIZE_FLAG,
+    "--no-search",
+];
+
+/// Refuse a `--frond` line that also asks for something else, quoting the
+/// first flag that does not belong.
+fn frond_allows(seen: &[&'static str]) -> Result<(), Rejected> {
+    if let Some(conflict) = seen
+        .iter()
+        .find(|name| **name != FROND_FLAG && !BESIDE_FROND.contains(name))
+    {
+        return Err(Rejected {
+            arg: conflict.to_string(),
+            why: Why::NotWithFrond,
+        });
+    }
+    if seen.iter().filter(|name| **name == FROND_FLAG).count() > 1 {
+        return Err(Rejected::frond(Why::RepeatedFrond));
+    }
+    Ok(())
 }
 
 /// The closest flag to `typed`, if one is close enough to be worth suggesting.
@@ -985,6 +1108,97 @@ mod tests {
         let bad = parse(argv(&["first.md", "notes.md"])).unwrap_err();
         assert_eq!(bad.why, Why::Unexpected);
         assert!(bad.message().contains("notes.md"), "{}", bad.message());
+    }
+
+    #[test]
+    fn a_frond_launch_keeps_its_folder_and_the_workspace_options() {
+        let folder = || Command::Frond(PathBuf::from("examples/lab"));
+        assert_eq!(parse(argv(&["--frond", "examples/lab"])), Ok(folder()));
+        assert_eq!(parse(argv(&["--frond=examples/lab"])), Ok(folder()));
+        let line = argv(&[
+            "--root",
+            "D:/tmp/root",
+            "--frond",
+            "examples/lab",
+            "--window-size",
+            "1024x768",
+            "--workspace",
+            "w",
+            "--no-search",
+        ]);
+        assert_eq!(parse(line.clone()), Ok(folder()));
+        assert_eq!(root_from(line.clone()), Some(PathBuf::from("D:/tmp/root")));
+        assert_eq!(window_size_from(line), Some((1024.0, 768.0)));
+    }
+
+    #[test]
+    fn a_frond_launch_refuses_every_other_kind_of_launch_in_either_order() {
+        for flag in FLAGS {
+            if flag.name == FROND_FLAG
+                || flag.name == UI_FLAG
+                || matches!(flag.name, "--help" | "--version")
+            {
+                continue;
+            }
+            let mut tokens = vec![flag.name];
+            match flag.value {
+                Value::Required if flag.name == WINDOW_SIZE_FLAG => tokens.push("1024x768"),
+                Value::Required => tokens.push("x"),
+                _ => {}
+            }
+            let before = [tokens.clone(), vec!["--frond", "lab"]].concat();
+            let after = [vec!["--frond", "lab"], tokens].concat();
+            for line in [before, after] {
+                match parse(argv(&line)) {
+                    Ok(command) => {
+                        assert!(BESIDE_FROND.contains(&flag.name), "{line:?} was accepted");
+                        assert_eq!(command, Command::Frond(PathBuf::from("lab")));
+                    }
+                    Err(bad) => {
+                        assert!(!BESIDE_FROND.contains(&flag.name), "{line:?} was refused");
+                        assert_eq!(
+                            (bad.arg.as_str(), &bad.why),
+                            (flag.name, &Why::NotWithFrond)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_frond_launch_takes_one_folder_and_no_file() {
+        let bad = parse(argv(&["--frond", "a", "--frond", "b"])).unwrap_err();
+        assert_eq!(bad.why, Why::RepeatedFrond);
+        let bad = parse(argv(&["--frond", "a", "notes.md"])).unwrap_err();
+        assert_eq!(
+            (bad.arg.as_str(), &bad.why),
+            ("notes.md", &Why::NotWithFrond)
+        );
+        assert_eq!(
+            parse(argv(&["--frond"])).unwrap_err().why,
+            Why::MissingValue
+        );
+        assert_eq!(
+            parse(argv(&["--frond", "a", "--ui"])).unwrap_err().why,
+            Why::NotWithUi
+        );
+    }
+
+    #[test]
+    fn a_refused_frond_says_what_to_do_about_it() {
+        assert!(
+            Rejected::frond_disabled()
+                .message()
+                .contains("KORU_ENABLE_FROND=1")
+        );
+        assert!(
+            Rejected::frond_unsupported()
+                .message()
+                .contains("koru --frond")
+        );
+        let bad = Rejected::frond_invalid("frond.json: missing `id`".into());
+        assert!(bad.message().contains("frond.json: missing `id`"));
     }
 
     /// The table is the only source, so every flag it lists has to parse and

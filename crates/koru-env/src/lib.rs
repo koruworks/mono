@@ -540,6 +540,11 @@ pub const VARS: &[EnvVar] = &[
         "cargo test -p koru-session-runtime, on a developer machine with an authenticated provider CLI",
     ),
     switch_var(
+        name::KORU_FROND_DEBUG,
+        "Logs a Frond window's timings and counts: how long the program took to start, to answer an event and to describe itself, how many nodes and rows it asked for, and how many rows were laid out. Never its content.",
+        "koru.exe",
+    ),
+    switch_var(
         name::KORU_JANK,
         "The stall watch: logs any span over the floor (50 ms unless KORU_JANK_MS raises it). `koru.bat jank` sets it for one run.",
         "koru.exe and every shell-based binary",
@@ -647,6 +652,11 @@ pub const VARS: &[EnvVar] = &[
         name::KORU_ENABLE_MINI_APPS,
         "Enables mini-apps: offering mini-app tools in chat, opening or refining native mini-app tabs, reopening saved mini-app artifacts, rail pins, and exposing mini-app tools in the AI and MCP servers. Off by default; a release bakes it on by setting it for koru-release, and a set value overrides the baked one at run time.",
         "koru.exe (product surfaces), koru-ai-server, koru-mcp-server",
+    ),
+    switch_var(
+        name::KORU_ENABLE_FROND,
+        "Lets `koru --frond <dir>` open a workspace in a window described by a Frond, a small JavaScript program run in a sandbox. Off by default, in every channel; while it is off that launch is refused.",
+        "koru.exe",
     ),
     // -------------------------------------------- behaviour / test switches
     switch_var(
@@ -1063,6 +1073,8 @@ pub mod name {
     pub const KORU_ENABLE_CANVAS: &str = "KORU_ENABLE_CANVAS";
     pub const KORU_ENABLE_SOCIALS: &str = "KORU_ENABLE_SOCIALS";
     pub const KORU_ENABLE_MINI_APPS: &str = "KORU_ENABLE_MINI_APPS";
+    pub const KORU_ENABLE_FROND: &str = "KORU_ENABLE_FROND";
+    pub const KORU_FROND_DEBUG: &str = "KORU_FROND_DEBUG";
     pub const KORU_INPUT_DEBUG: &str = "KORU_INPUT_DEBUG";
     pub const KORU_RECORDING_DEBUG: &str = "KORU_RECORDING_DEBUG";
     pub const KORU_WORKER_OWNS_GROUP: &str = "KORU_WORKER_OWNS_GROUP";

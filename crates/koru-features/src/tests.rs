@@ -229,6 +229,7 @@ fn a_test_build_shows_everything_and_an_override_is_per_thread() {
                 && !canvas()
                 && !socials()
                 && !mini_apps()
+                && !frond()
         );
         // Nested overrides restore the outer one.
         testing::with(
@@ -243,6 +244,20 @@ fn a_test_build_shows_everything_and_an_override_is_per_thread() {
         assert_eq!(*other, Features::ALL_ON, "another thread is not overridden");
     });
     assert_eq!(*features(), Features::ALL_ON);
+}
+
+#[test]
+fn fronds_are_off_by_default_and_overridable_in_both_directions() {
+    if option_env!("KORU_ENABLE_FROND").is_none() {
+        assert!(!Features::BAKED.frond, "Fronds are refused when unset");
+    }
+    let set = |value: &'static str| {
+        move |name: &str| (name == env::KORU_ENABLE_FROND).then(|| value.to_owned())
+    };
+    assert!(Features::resolve(Features::ALL_OFF, set("1")).frond);
+    let off = Features::resolve(Features::ALL_ON, set("0"));
+    assert!(!off.frond);
+    testing::with(off, || assert!(!frond()));
 }
 
 #[test]
@@ -330,6 +345,6 @@ fn projects_ship_in_every_channel_and_one_switch_turns_them_off() {
 fn the_summary_names_every_flag() {
     assert_eq!(
         Features::ALL_OFF.to_string(),
-        "cloud_sync=off agents=off agent_views=off code=off tasks=off ai=off reminders=off canvas=off socials=off mini_apps=off"
+        "cloud_sync=off agents=off agent_views=off code=off tasks=off ai=off reminders=off canvas=off socials=off mini_apps=off frond=off"
     );
 }

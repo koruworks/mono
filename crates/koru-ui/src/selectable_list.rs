@@ -2,6 +2,8 @@
 
 //! Geometry and selection for a keyboard/mouse driven list.
 
+use std::ops::Range;
+
 use koru_draw::geometry::Rect;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,6 +28,20 @@ impl ListScrollbar {
         let thumb_top = (pointer_y - grab_offset).clamp(self.track_top, self.track_top + travel);
         ((thumb_top - self.track_top) / travel) * self.max_scroll
     }
+}
+
+/// The rows a viewport needs built, and the empty space that stands in for the
+/// rest.
+///
+/// `space_above + rows + space_below` is exactly the content's height, so a
+/// tree holding only these rows scrolls, and draws its scrollbar, as the whole
+/// list would.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListBand {
+    pub rows: Range<usize>,
+    pub space_above: f32,
+    pub space_below: f32,
+    pub content_height: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +83,37 @@ impl SelectableList {
 
     pub fn row_y(&self, top: f32, row: usize) -> f32 {
         top + row as f32 * self.row_height - self.scroll
+    }
+
+    /// Which of `len` rows a `viewport_height` viewport shows at the current
+    /// scroll, with `overscan` more either side.
+    ///
+    /// The scroll is clamped for the answer and left as it is, so a list that
+    /// just became shorter still names rows it has.
+    pub fn visible_band(&self, len: usize, viewport_height: f32, overscan: usize) -> ListBand {
+        let content_height = len as f32 * self.row_height;
+        if len == 0 || self.row_height <= 0.0 {
+            return ListBand {
+                rows: 0..0,
+                space_above: 0.0,
+                space_below: 0.0,
+                content_height: 0.0,
+            };
+        }
+        let viewport_height = viewport_height.max(0.0);
+        let scroll = self
+            .scroll
+            .clamp(0.0, self.max_scroll(len, viewport_height));
+        let first = (scroll / self.row_height).floor() as usize;
+        let last = ((scroll + viewport_height) / self.row_height).ceil() as usize;
+        let start = first.saturating_sub(overscan).min(len);
+        let end = last.saturating_add(overscan).clamp(start, len);
+        ListBand {
+            space_above: start as f32 * self.row_height,
+            space_below: (len - end) as f32 * self.row_height,
+            rows: start..end,
+            content_height,
+        }
     }
 
     pub fn ensure_visible(&mut self, len: usize, viewport_height: f32) {
@@ -182,6 +229,41 @@ mod tests {
         assert_eq!(bar.thumb_height, 20.0);
         assert_eq!(bar.thumb_top, 50.0);
         assert_eq!(bar.scroll_for_pointer(70.0, 20.0), 70.0);
+    }
+
+    #[test]
+    fn the_band_holds_the_visible_rows_and_keeps_the_whole_extent() {
+        let mut list = SelectableList::new(20.0);
+        list.scroll = 1_010.0;
+        let band = list.visible_band(5_000, 100.0, 2);
+        // Rows 50..=55 are in sight: the scroll cuts the first in half.
+        assert_eq!(band.rows, 48..58);
+        for row in 50..56 {
+            assert!(band.rows.contains(&row));
+        }
+        let built = band.rows.len() as f32 * list.row_height;
+        assert_eq!(
+            band.space_above + built + band.space_below,
+            band.content_height
+        );
+        assert_eq!(band.content_height, 100_000.0);
+    }
+
+    #[test]
+    fn the_band_does_not_grow_with_the_list() {
+        let list = SelectableList::new(20.0);
+        let few = list.visible_band(50, 400.0, 4).rows.len();
+        let many = list.visible_band(5_000, 400.0, 4).rows.len();
+        assert_eq!(few, many);
+    }
+
+    #[test]
+    fn a_band_past_the_end_names_only_rows_there_are() {
+        let mut list = SelectableList::new(20.0);
+        list.scroll = 10_000.0;
+        assert_eq!(list.visible_band(10, 60.0, 1).rows, 6..10);
+        assert_eq!(list.visible_band(2, 60.0, 1).rows, 0..2);
+        assert_eq!(list.visible_band(0, 60.0, 1).rows, 0..0);
     }
 
     #[test]

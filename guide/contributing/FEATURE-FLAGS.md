@@ -22,14 +22,15 @@ fresh review without rebuilding or deleting any existing database.
 **What a build shows.** Decided by the maintainers on 2026-10-08: the next release of
 Koru shows documents, files and terminal/shell session tabs — plus Welcome,
 Settings, Manage, Trash, Feedback, Search, Updates, What's New, Linked devices
-and Voice. Eight larger surfaces are built and tested behind flags — the
+and Voice. Nine larger surfaces are built and tested behind flags — the
 first five from 2026-10-08, canvases and Socials from 2026-10-10, agent views
 from 2026-10-16. **Cloud sync, agent sessions, Tasks and Koru AI ship on by
 default**. Cloud sync defaults on in every build (maintainers, 2026-11-07).
 Explore's Agents and Artifacts views were on from 2026-11-15 and are hidden
 again after the A2UI merge (maintainers, 2026-11-20). Mini-apps are gated off
-by default behind `ENABLE_MINI_APPS`. Agent views, reminders, canvases, Socials
-and mini-apps are **hidden** until switched on. Nothing was deleted, and the
+by default behind `ENABLE_MINI_APPS`, and Fronds behind `ENABLE_FROND`
+(2026-12-29). Agent views, reminders, canvases, Socials, mini-apps and Fronds
+are **hidden** until switched on. Nothing was deleted, and the
 flags are mostly **UI only**: every background worker (reminders, sync, the
 delegate runner, the session host) starts exactly as it does with the flag on.
 **Two exceptions**: Koru Agent starts the Socials publisher only while
@@ -50,13 +51,14 @@ mini-apps. The decision record is ADR-450.
 | `ENABLE_CANVAS` | `KORU_ENABLE_CANVAS` | off | Canvases: the Canvases view, its `+` flyout, canvas tabs, canvas search results and canvases in the Manage tab's document counts. With agents off as well, a shown canvas is cards and images only |
 | `ENABLE_SOCIALS` | `KORU_ENABLE_SOCIALS` | off | Socials: the Socials view, its `+` row, *New social post* and the Socials tab — **and the publisher in Koru Agent**, which starts only with the flag on; off, a scheduled post waits |
 | `ENABLE_MINI_APPS` | `KORU_ENABLE_MINI_APPS` | off | Mini-apps: offering mini-app tools in chat, opening or refining native mini-app tabs, reopening saved mini-app artifacts, rail pins, and exposing mini-app tools in `koru-ai-server` and `koru-mcp-server` |
+| `ENABLE_FROND` | `KORU_ENABLE_FROND` | off | Fronds: `koru --frond <folder>`, a window described in JavaScript, and its shortcut in the hints |
 
 ## How the answer is reached
 
 All of it is in one leaf crate, [`crates/koru-features`](../../crates/koru-features/src/lib.rs):
 `koru_features::features()` (a `&'static Features` latched in a `OnceLock`) and
 one accessor per flag — `cloud_sync()`, `agents()`, `agent_views()`, `code()`,
-`tasks()`, `ai()`, `reminders()`, `canvas()`, `socials()`, `mini_apps()`. Five answer for
+`tasks()`, `ai()`, `reminders()`, `canvas()`, `socials()`, `mini_apps()`, `frond()`. Five answer for
 a rule over the flags: `agent_views()` is `agents && agent_views`;
 `code()` is `agents && code`;
 `delegate()` controls **Re-run** and requires `ai() && agent_views()`.
@@ -66,7 +68,7 @@ whether a link to a chat is delivered — is `ai() || bots()`.
 1. **Baked in.** Each `ENABLE_*` constant is `option_env!("KORU_ENABLE_*")`
    read through koru-env's truthiness rule when `koru-features` is compiled.
    Cloud sync, agents, Koru Projects, Tasks and Koru AI are **on** when unset,
-   in every release channel; the other four flags are **off**. This applies to
+   in every release channel; the other flags are **off**. This applies to
    development and release builds on every platform. (Koru Projects was
    nightly-only until 2026-12-20; `KORU_ENABLE_CODE=0` is what is left of
    that, and the flag and its variable keep the name `CODE`.)
@@ -89,7 +91,7 @@ settings or automatically enable sync for every Profile or workspace.
 
 ## Baking a surface into a release
 
-`koru-release` forwards each of the ten variables that is set to its
+`koru-release` forwards each of the eleven variables that is set to its
 `cargo build` invocations, normalised by koru-env's rule (on becomes `1`,
 off becomes `0`); an unset one is removed and takes the default above. Set
 them in the packager's environment or in `.env.production`, which the release
@@ -333,6 +335,13 @@ agents hidden a canvas is **cards and images**
   mini-app bridge capabilities silently, and `koru-mcp-server` omits mini-app
   tools from `tools/list`, `koru_ai_tool_catalog()`, and toolset notes and
   refuses direct mini-app calls.
+
+### `ENABLE_FROND` off
+
+- `koru --frond <folder>` is refused with exit code 2 before a Store, an Agent
+  or a window starts, and says which variable turns it on.
+- No hint teaches `Ctrl+Shift+B`. An ordinary Koru window never answers to it,
+  with the flag on or off.
 
 ## Hidden for now: constants, not flags
 

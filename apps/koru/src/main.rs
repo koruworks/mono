@@ -45,6 +45,7 @@ mod diff;
 mod dock_button;
 mod feedback;
 mod format;
+mod frond_view;
 mod global_dictation;
 mod input_engine;
 mod leaf;
@@ -123,9 +124,26 @@ struct Manager {
     /// Real workspace chrome, with inert services and no content identity,
     /// shown only while the required setup modal owns the window.
     setup_background: Option<Box<MainView>>,
+    /// `--frond`: this process is one window described by a script, and
+    /// nothing it does to its window is remembered for the profile.
+    frond: Option<frond_view::Frond>,
 }
 
 impl Manager {
+    /// This process's window, when it is a Frond's.
+    fn frond_window(&self) -> Option<ManagerView> {
+        let frond = self.frond.clone()?;
+        let proxy = self.wake.clone();
+        let wake = std::sync::Arc::new(move || {
+            if let Some(proxy) = &proxy {
+                let _ = proxy.send_event(koru_workspace_host::app::Wake::Workspaces);
+            }
+        });
+        Some(ManagerView::Frond(Box::new(frond_view::FrondView::new(
+            frond, wake,
+        ))))
+    }
+
     fn workspace_links(&self) -> koru_workspaces_ui::WorkspaceLinks {
         #[cfg(test)]
         {
@@ -149,6 +167,14 @@ impl Manager {
 }
 
 impl Host for Manager {
+    fn window_geometry_slot(&self) -> Option<&'static str> {
+        self.frond.as_ref().map(|_| "frond")
+    }
+
+    fn ephemeral_profile_session(&self) -> bool {
+        self.frond.is_some()
+    }
+
     fn draw_profile_setup_background(
         &mut self,
         scene: &mut vello::Scene,
@@ -184,7 +210,7 @@ impl Host for Manager {
         companion: bool,
         item: Option<uuid::Uuid>,
     ) -> Option<ManagerView> {
-        if !bots::shown() || !koru_window::non_activating::is_supported() {
+        if self.frond.is_some() || !bots::shown() || !koru_window::non_activating::is_supported() {
             return None;
         }
         let scope = bots_hub::Scope {
@@ -600,6 +626,11 @@ impl Host for Manager {
         workspace_name: &str,
         pinned: &[(String, koru_core::DocumentId, koru_core::WorkspaceId, bool)],
     ) {
+        // What the Agent is told here is where it sends a search result or a
+        // chat, and a Frond has nowhere to show either.
+        if self.frond.is_some() {
+            return;
+        }
         let pins: Vec<koru_agent_wire::SearchPin> = pinned
             .iter()
             .map(
@@ -657,6 +688,9 @@ impl Host for Manager {
     fn initial(&mut self, workspace: &mut Workspace) -> ManagerView {
         self.setup_background = None;
         koru_editor::prepare(workspace);
+        if let Some(view) = self.frond_window() {
+            return view;
+        }
         let mut view = MainView::new_with_agent(
             if self.test_upgrade {
                 agent::UpdateFeed::test_upgrade()
@@ -695,6 +729,9 @@ impl Host for Manager {
     }
 
     fn duplicate(&mut self, _ws: &WorkspaceDoc) -> ManagerView {
+        if let Some(view) = self.frond_window() {
+            return view;
+        }
         // A second window opens where the first one did: on a welcome tab.
         let mut view = MainView::new_with_agent(
             if self.test_upgrade {
@@ -825,6 +862,18 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // A Frond is read and judged here, before a Store, an Agent or a window:
+    // a folder that is not one costs a sentence and nothing else.
+    let frond = match &command {
+        koru_workspace_host::cli::Command::Frond(dir) => match frond_view::load(dir) {
+            Ok(frond) => Some(frond),
+            Err(bad) => {
+                bad.report(&koru_workspace_host::cli::program_name());
+                std::process::exit(2);
+            }
+        },
+        _ => None,
+    };
     // The element layer's fixture theme, in a build that has it: chosen here,
     // before the host resolves the preference, and pinned so neither the
     // preference nor the OS replaces it. Nothing is written anywhere. After
@@ -845,7 +894,9 @@ fn main() {
     // skip all of it and are answered by `koru_workspace_host::run` below.
     let run = matches!(
         &command,
-        koru_workspace_host::cli::Command::Run | koru_workspace_host::cli::Command::OpenPath(_)
+        koru_workspace_host::cli::Command::Run
+            | koru_workspace_host::cli::Command::OpenPath(_)
+            | koru_workspace_host::cli::Command::Frond(_)
     );
     let directory_path = match &command {
         koru_workspace_host::cli::Command::OpenPath(path) => {
@@ -871,6 +922,7 @@ fn main() {
     // store. Must run before logging, taskbar, Agent, and Store initialization.
     if run {
         let automated_launch = reopen_claim.is_some()
+            || frond.is_some()
             || std::env::args().any(|arg| {
                 matches!(
                     arg.as_str(),
@@ -1027,7 +1079,10 @@ fn main() {
         )
     };
     let span = koru_core::timing::Span::start("taskbar");
-    let handed_off = run && !force_new_window && !picked_root && taskbar::prepare(request);
+    // A Frond stands beside whatever Koru is running: it hands nothing over,
+    // and does not become the process others hand things to.
+    let beside = picked_root || frond.is_some();
+    let handed_off = run && !force_new_window && !beside && taskbar::prepare(request);
     tracing::info!(
         target: "koru::taskbar",
         handed_off,
@@ -1046,7 +1101,7 @@ fn main() {
     } else if floating_chat {
         taskbar::request_floating_chat();
     }
-    if run && !picked_root {
+    if run && !beside {
         taskbar::install_jump_list();
         // **After `prepare`, because that is what decides.** Winning the
         // activation pipe is what makes this the one process on the machine
@@ -1056,7 +1111,7 @@ fn main() {
     // **Linux's app-menu entry follows the folder.** An entry naming a `koru`
     // that is gone, because the folder moved, is pointed at this one; an
     // entry that is fine, or none at all, is left alone. Queued off the main thread.
-    if run && koru_autostart::app_menu::SUPPORTED {
+    if run && frond.is_none() && koru_autostart::app_menu::SUPPORTED {
         app_menu::repair();
     }
     // ------------------------------------------------------------- the agent
@@ -1127,6 +1182,7 @@ fn main() {
             test_upgrade,
             agent,
             wake: None,
+            frond,
         },
         "Koru",
     );
