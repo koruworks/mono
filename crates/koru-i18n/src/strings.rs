@@ -7054,13 +7054,17 @@ pub enum Key {
     FrondNothingOpenBody,
     FrondTasksOff,
     FrondTaskListNotFound,
+    FrondReloaded,
+    FrondHasError,
+    FrondChangeNotLoaded,
+    FrondFolderUnreadable,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 5224] = [
+    pub const ALL: [Key; 5228] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -12285,6 +12289,10 @@ impl Key {
         Key::FrondNothingOpenBody,
         Key::FrondTasksOff,
         Key::FrondTaskListNotFound,
+        Key::FrondReloaded,
+        Key::FrondHasError,
+        Key::FrondChangeNotLoaded,
+        Key::FrondFolderUnreadable,
     ];
 }
 
@@ -31563,4 +31571,8 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::FrondNothingOpenBody, en: "Pick a page to read or write it here.", es: "Elige una página para leerla o escribir en ella aquí.", pt_br: "Escolha uma página para ler ou escrever aqui.", de: "Wählen Sie eine Seite, um sie hier zu lesen oder zu bearbeiten.", fr: "Choisissez une page pour la lire ou l’écrire ici.", ar: "اختر صفحة لقراءتها أو الكتابة فيها هنا.", zh_hans: "选择一个页面，即可在此阅读或编写。", ja: "ページを選ぶと、ここで読んだり書いたりできます。" },
     Row { key: Key::FrondTasksOff, en: "Tasks are turned off", es: "Las tareas están desactivadas", pt_br: "As tarefas estão desativadas", de: "Aufgaben sind deaktiviert", fr: "Les tâches sont désactivées", ar: "المهام متوقفة", zh_hans: "任务已关闭", ja: "タスクはオフになっています" },
     Row { key: Key::FrondTaskListNotFound, en: "Task list not found", es: "No se encontró la lista de tareas", pt_br: "Lista de tarefas não encontrada", de: "Aufgabenliste nicht gefunden", fr: "Liste de tâches introuvable", ar: "لم يتم العثور على قائمة المهام", zh_hans: "找不到任务列表", ja: "タスクリストが見つかりません" },
+    Row { key: Key::FrondReloaded, en: "Reloaded", es: "Recargado", pt_br: "Recarregado", de: "Neu geladen", fr: "Rechargé", ar: "أُعيد التحميل", zh_hans: "已重新加载", ja: "再読み込みしました" },
+    Row { key: Key::FrondHasError, en: "This Frond has an error", es: "Este Frond tiene un error", pt_br: "Este Frond tem um erro", de: "Dieser Frond hat einen Fehler", fr: "Ce Frond contient une erreur", ar: "في هذا Frond خطأ", zh_hans: "此 Frond 出现错误", ja: "この Frond でエラーが発生しました" },
+    Row { key: Key::FrondChangeNotLoaded, en: "The last change couldn’t be loaded", es: "No se pudo cargar el último cambio", pt_br: "Não foi possível carregar a última alteração", de: "Die letzte Änderung konnte nicht geladen werden", fr: "La dernière modification n’a pas pu être chargée", ar: "تعذّر تحميل آخر تغيير", zh_hans: "无法加载最近的更改", ja: "最後の変更を読み込めませんでした" },
+    Row { key: Key::FrondFolderUnreadable, en: "This Frond’s folder can’t be read", es: "No se puede leer la carpeta de este Frond", pt_br: "Não é possível ler a pasta deste Frond", de: "Der Ordner dieses Fronds kann nicht gelesen werden", fr: "Le dossier de ce Frond est illisible", ar: "تتعذّر قراءة مجلد هذا Frond", zh_hans: "无法读取此 Frond 的文件夹", ja: "この Frond のフォルダーを読み取れません" },
 ];

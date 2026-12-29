@@ -316,6 +316,47 @@ fn a_command_needs_its_capability_a_reason_and_a_limit() {
 }
 
 /// The place is refused too, not only the call that fills it.
+/// The next load is handed the state, or starts over where it cannot be.
+#[test]
+fn a_reload_goes_on_from_the_state_or_starts_over() {
+    let after = |on_reload: &str| {
+        let script = format!("{}{on_reload}", saying("JSON.stringify(state)"));
+        let mut before = start(&script).unwrap();
+        before.event(&click()).unwrap();
+        let bundle = Bundle::load(&source(&script, ALL)).unwrap();
+        let mut engine = FrondEngine::start_from(
+            Arc::new(bundle),
+            Arc::new(FrondMockHost::small().snapshot()),
+            Arc::default(),
+            before.carry(),
+        )
+        .unwrap();
+        (said(&mut engine), engine.take_commands().len())
+    };
+    assert_eq!(after("").0, r#"{"n":0}"#);
+    let and = |body: &str| {
+        after(&format!(
+            "export const onReload = (before, koru) => {{ {body} }};"
+        ))
+    };
+    assert_eq!(and("return { n: before.n + 1 }").0, r#"{"n":2}"#);
+    assert_eq!(and("before.n += 5").0, r#"{"n":6}"#);
+    assert_eq!(
+        and("koru.openDocument('page-1'); throw new Error('no')"),
+        (r#"{"n":0}"#.to_owned(), 0),
+        "and what it asked for is forgotten"
+    );
+    // A state JSON cannot say is not carried.
+    let mut engine = start(
+        "export const init = () => { const s = {}; s.s = s; return s; };
+         export const onEvent = () => {};
+         export const render = () => ({ root: { type: 'Spacer' } });",
+    )
+    .unwrap();
+    assert_eq!(engine.carry(), None);
+    engine.render().unwrap();
+}
+
 #[test]
 fn a_slot_needs_its_capability() {
     let script = "export const init = () => ({});

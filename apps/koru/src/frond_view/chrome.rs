@@ -5,12 +5,14 @@
 //! went wrong. A Frond can change neither.
 
 use koru_draw::text::TextEngine;
-use koru_draw::theme::{self, Space, roles};
+use koru_draw::theme::{self, Ink, Space, roles};
 use koru_draw::{el, icons};
+use koru_frond_runtime::FrondError;
 use koru_i18n::{Key, Lang, t};
 use koru_shell_chrome::status_chip;
 use koru_ui::button::ActionStyle;
 use koru_ui::empty_state::{EmptyStateKeys, SidebarEmptyState};
+use koru_ui::status_card::{StatusCard, StatusCardKeys, StatusTone};
 
 use super::lower::press_button;
 
@@ -19,6 +21,15 @@ pub(super) const CLASSIC: el::Key = el::Key::surface(SURFACE, "classic-koru");
 pub(super) const RETRY: el::Key = el::Key::surface(SURFACE, "retry");
 pub(super) const COPY: el::Key = el::Key::surface(SURFACE, "copy-error");
 pub(super) const OFFLINE: el::Key = el::Key::surface(SURFACE, "offline");
+/// *Classic Koru* again, beside the error it is a way round.
+pub(super) const LEAVE: el::Key = el::Key::surface(SURFACE, "leave");
+const RELOADED: el::Key = el::Key::surface(SURFACE, "reloaded");
+pub(super) const TROUBLE: StatusCardKeys = StatusCardKeys {
+    card: el::Key::surface(SURFACE, "trouble"),
+    title: el::Key::surface(SURFACE, "trouble-title"),
+    status: el::Key::surface(SURFACE, "trouble-status"),
+    note: el::Key::surface(SURFACE, "trouble-note"),
+};
 const NAME: el::Key = el::Key::surface(SURFACE, "name");
 const MESSAGE: el::Key = el::Key::surface(SURFACE, "message");
 
@@ -28,13 +39,15 @@ const LIGHTS_W: theme::Metric =
     theme::Metric::new("traffic lights", koru_window::traffic_lights::LANE_W);
 const CHIP_W: theme::Metric = theme::Metric::new("CHIP_W", status_chip::CHIP_W);
 
-/// The caption, with the Frond's own part of it, or its name. The window's own buttons are drawn over the room kept for
-/// them, and the Store's chip over its own.
+/// The caption, with the Frond's own part of it, or its name. The window's own
+/// buttons are drawn over the room kept for them, and the Store's chip over
+/// its own. `reloaded` says for a moment that a saved change is on screen.
 pub(super) fn header(
     engine: &mut TextEngine,
     lang: Lang,
     name: &str,
     own: Option<el::El>,
+    reloaded: bool,
     offline: bool,
 ) -> el::El {
     let mut header = el::row("Frond caption")
@@ -55,6 +68,17 @@ pub(super) fn header(
             .semantics(el::Role::Heading)
             .name_text(name),
     });
+    if reloaded {
+        header = header.child(
+            el::text(t(lang, Key::FrondReloaded))
+                .named("Reloaded")
+                .role(roles::META)
+                .ink(Ink::Hint)
+                .id(RELOADED)
+                .semantics(el::Role::Group)
+                .name(Key::FrondReloaded),
+        );
+    }
     if offline {
         header = header.child(
             el::row("Store away")
@@ -78,9 +102,71 @@ pub(super) fn header(
         .child(el::row("Window buttons").w(BUTTONS_W))
 }
 
+/// The most of a message that is drawn. *Copy error* has the rest.
+const MOST_SHOWN: usize = 240;
+
+/// What the script said, on one line and no longer than can be read.
+fn brief(detail: &str) -> String {
+    let line = detail.lines().next().unwrap_or_default();
+    match line.char_indices().nth(MOST_SHOWN) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line.to_owned(),
+    }
+}
+
+/// The code, and the place in the Frond's files when it is known.
+fn code_and_place(error: &FrondError) -> String {
+    match &error.at {
+        Some(at) => format!("{} · {at}", error.code.as_str()),
+        None => error.code.as_str().to_owned(),
+    }
+}
+
+/// Under a Frond that still works, or did a moment ago: what went wrong, with
+/// everything above it left as it was.
+pub(super) fn trouble(
+    engine: &mut TextEngine,
+    lang: Lang,
+    title: Key,
+    error: &FrondError,
+) -> el::El {
+    let title = t(lang, title);
+    let status = code_and_place(error);
+    let note = Some(brief(&error.detail)).filter(|note| !note.is_empty());
+    let actions = [
+        (RETRY, Key::BotsRetry, ActionStyle::Secondary),
+        (COPY, Key::FrondCopyError, ActionStyle::Ghost),
+        (LEAVE, Key::FrondClassicKoru, ActionStyle::Ghost),
+    ]
+    .map(|(at, label, style)| press_button(engine, at, t(lang, label), style, None));
+    let card = StatusCard {
+        name: [title, &status, note.as_deref().unwrap_or_default()].join(". "),
+        title: title.to_owned(),
+        status,
+        tone: StatusTone::Attention,
+        note,
+    };
+    el::col("Frond trouble")
+        .child(el::divider(theme::Line::Divider))
+        .child(el::col("Frond trouble card").pad(Space::S2).child(card.el(
+            TROUBLE,
+            None,
+            actions.into(),
+        )))
+}
+
 /// The whole window, for a Frond that never drew anything.
-pub(super) fn failed(engine: &mut TextEngine, lang: Lang, width: f32, error: &str) -> el::El {
-    let words = SidebarEmptyState::new(icons::WARNING, t(lang, Key::FrondCouldNotStart), error).el(
+pub(super) fn failed(
+    engine: &mut TextEngine,
+    lang: Lang,
+    width: f32,
+    error: &FrondError,
+) -> el::El {
+    let mut said = code_and_place(error);
+    if !error.detail.is_empty() {
+        said = format!("{said}: {}", brief(&error.detail));
+    }
+    let words = SidebarEmptyState::new(icons::WARNING, t(lang, Key::FrondCouldNotStart), &said).el(
         engine,
         width,
         EmptyStateKeys {

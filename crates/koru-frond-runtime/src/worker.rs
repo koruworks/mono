@@ -4,6 +4,10 @@
 //! sends what a person did, keeps drawing the last tree, and is woken when
 //! there is another.
 //!
+//! **It also watches the folder.** A Frond that is edited is loaded beside the
+//! one that is running, and takes its place only once it has drawn; until
+//! then, and if it cannot, the one before goes on.
+//!
 //! One worker belongs to one window, on one workspace of one profile. The
 //! owner names that pair in [`Scope`] and the worker only carries it, so a
 //! message can be checked against the window it reaches.
@@ -13,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-use crate::error::FrondError;
+use crate::error::{Code, FrondError};
 use crate::event::{FrondEvent, HostCommand};
 use crate::host_data::FrondWorkspaceSnapshot;
 use crate::runtime::FrondEngine;
@@ -52,11 +56,26 @@ pub enum FromWorker {
     /// The Frond asked for these, in this order. Sent before the tree of the
     /// same turn, so what it shows is already on its way.
     Commands(Vec<HostCommand>),
-    /// Something failed. The last tree, if there was one, still stands.
+    /// Something failed. The last tree, if there was one, still stands, and a
+    /// tree that follows does not mean it is over: [`Self::Recovered`] does.
     Failed {
         generation: u64,
+        stage: Stage,
         error: FrondError,
     },
+    /// What last failed at this stage is behind us.
+    Recovered(Stage),
+}
+
+/// Where a Frond failed. The two are kept apart because each has its own end:
+/// a folder that cannot be loaded stays so however well the Frond that is
+/// still running answers.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Reading the folder, starting what is in it, and its first tree.
+    Load,
+    /// Answering an event, or drawing, once it runs.
+    Run,
 }
 
 enum ToWorker {
@@ -79,6 +98,10 @@ pub struct FrondWorker {
 /// nothing; a built-in that loops on its own cannot be interrupted, and the
 /// window does not hang for it.
 const STOP_WAIT: Duration = Duration::from_millis(250);
+
+/// How often the folder is looked at. What is found is acted on when it is
+/// the same twice, so files are not read while they are being written.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
 
 impl FrondWorker {
     /// Start the thread. It runs nothing until the first
@@ -105,8 +128,11 @@ impl FrondWorker {
                     out,
                     wake: Box::new(wake),
                     data: None,
-                    engine: None,
+                    running: None,
                     generation: 0,
+                    watch: Watch::default(),
+                    load_failed: false,
+                    run_failed: None,
                 }
                 .run(&inbox);
             })?;
@@ -158,47 +184,139 @@ impl Drop for FrondWorker {
     }
 }
 
+/// What a look at the folder found.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Seen {
+    Files(blake3::Hash),
+    Refused(Code),
+}
+
+/// Notices that the folder changed.
+#[derive(Default)]
+struct Watch {
+    /// What the last load, or the last refusal, was about.
+    judged: Option<Seen>,
+    /// Something else, seen once.
+    pending: Option<Seen>,
+}
+
+impl Watch {
+    /// Whether `now` is news: not what was judged, and seen twice in a row.
+    fn settles(&mut self, now: Seen) -> bool {
+        if self.judged == Some(now) {
+            self.pending = None;
+            return false;
+        }
+        if self.pending != Some(now) {
+            self.pending = Some(now);
+            return false;
+        }
+        self.judged = Some(now);
+        self.pending = None;
+        true
+    }
+}
+
+fn look(source: &dyn FrondSource) -> (Seen, Option<FrondError>) {
+    match Bundle::digest_of(source) {
+        Ok(digest) => (Seen::Files(digest), None),
+        Err(error) => (Seen::Refused(error.code), Some(error)),
+    }
+}
+
+/// The load that is answering.
+struct Running {
+    name: String,
+    digest: blake3::Hash,
+    engine: FrondEngine,
+}
+
+/// Which call of a running Frond failed last.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Call {
+    Event,
+    Render,
+}
+
 struct Turn {
     source: Box<dyn FrondSource>,
     cancel: Arc<AtomicBool>,
     out: Sender<FromWorker>,
     wake: Box<dyn Fn()>,
     data: Option<Arc<FrondWorkspaceSnapshot>>,
-    engine: Option<(String, FrondEngine)>,
+    running: Option<Running>,
     generation: u64,
+    watch: Watch,
+    /// What the window was told of and not yet told is over.
+    load_failed: bool,
+    run_failed: Option<Call>,
 }
 
 impl Turn {
     fn run(&mut self, inbox: &Receiver<ToWorker>) {
-        while let Ok(first) = inbox.recv() {
-            // Everything already waiting is one turn: a listing that changed
-            // ten times is read once, and one tree is drawn after the last.
-            let mut data = None;
-            let mut reload = false;
-            let mut events = Vec::new();
-            for message in std::iter::once(first).chain(inbox.try_iter()) {
-                match message {
-                    ToWorker::Data(new) => data = Some(new),
-                    ToWorker::Event(generation, event) => {
-                        // Typing goes faster than some scripts: only what the
-                        // field holds now is news.
-                        if let FrondEvent::Input { id, .. } = &event
-                            && let Some((at, FrondEvent::Input { id: last, .. })) = events.last()
-                            && *at == generation
-                            && last == id
-                        {
-                            events.pop();
-                        }
-                        events.push((generation, event));
-                    }
-                    ToWorker::Reload => reload = true,
+        let mut look_at = Instant::now() + LOOK_EVERY;
+        loop {
+            // Nothing is loaded before there is a workspace, so there is
+            // nothing to look after either.
+            let first = if self.data.is_none() {
+                match inbox.recv() {
+                    Ok(message) => Some(message),
+                    Err(_) => return,
                 }
+            } else {
+                match inbox.recv_timeout(look_at.saturating_duration_since(Instant::now())) {
+                    Ok(message) => Some(message),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            };
+            if let Some(first) = first {
+                self.hear(std::iter::once(first).chain(inbox.try_iter()));
             }
             if self.cancel.load(Ordering::Relaxed) {
                 return;
             }
-            self.turn(data, reload, events);
+            if self.data.is_some() && Instant::now() >= look_at {
+                self.look();
+                look_at = Instant::now() + LOOK_EVERY;
+            }
         }
+    }
+
+    /// Everything already waiting is one turn: a listing that changed ten
+    /// times is read once, and one tree is drawn after the last.
+    fn hear(&mut self, messages: impl Iterator<Item = ToWorker>) {
+        let mut data = None;
+        let mut reload = false;
+        let mut events = Vec::new();
+        for message in messages {
+            match message {
+                ToWorker::Data(new) => data = Some(new),
+                ToWorker::Event(generation, event) => {
+                    // Typing goes faster than some scripts: only what the
+                    // field holds now is news.
+                    if let FrondEvent::Input { id, .. } = &event
+                        && let Some((at, FrondEvent::Input { id: last, .. })) = events.last()
+                        && *at == generation
+                        && last == id
+                    {
+                        events.pop();
+                    }
+                    events.push((generation, event));
+                }
+                ToWorker::Reload => reload = true,
+            }
+        }
+        if self.cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(data) = data {
+            if let Some(running) = &mut self.running {
+                running.engine.set_data(data.clone());
+            }
+            self.data = Some(data);
+        }
+        self.turn(reload, events);
     }
 
     fn say(&self, message: FromWorker) {
@@ -208,93 +326,196 @@ impl Turn {
         }
     }
 
-    fn fail(&mut self, error: FrondError) {
+    fn fail(&mut self, stage: Stage, error: FrondError) {
         if self.cancel.load(Ordering::Relaxed) {
             return;
         }
-        if error.code.poisons_the_engine() {
-            self.engine = None;
-        }
         self.say(FromWorker::Failed {
             generation: self.generation,
+            stage,
             error,
         });
     }
 
-    fn turn(
-        &mut self,
-        data: Option<Arc<FrondWorkspaceSnapshot>>,
-        reload: bool,
-        events: Vec<(u64, FrondEvent)>,
-    ) {
-        if let Some(data) = data {
-            if let Some((_, engine)) = &mut self.engine {
-                engine.set_data(data.clone());
-            }
-            self.data = Some(data);
+    fn load_failed(&mut self, error: FrondError) {
+        self.load_failed = true;
+        self.fail(Stage::Load, error);
+    }
+
+    /// A call of the running Frond failed. One that was cut off in the middle
+    /// may have left anything half done, so that engine is not used again.
+    fn call_failed(&mut self, call: Call, error: FrondError) {
+        if error.code.poisons_the_engine() {
+            self.running = None;
+        }
+        self.run_failed = Some(call);
+        self.fail(Stage::Run, error);
+    }
+
+    fn load_recovered(&mut self) {
+        if std::mem::take(&mut self.load_failed) {
+            self.say(FromWorker::Recovered(Stage::Load));
+        }
+    }
+
+    fn run_recovered(&mut self) {
+        if self.run_failed.take().is_some() {
+            self.say(FromWorker::Recovered(Stage::Run));
+        }
+    }
+
+    /// See whether the folder holds something else now, and load that.
+    fn look(&mut self) {
+        let (seen, error) = look(&*self.source);
+        if !self.watch.settles(seen) {
+            return;
+        }
+        if let Some(error) = error {
+            // Gone, or past reading. What runs is in memory and goes on.
+            self.load_failed(error);
+        } else if self
+            .running
+            .as_ref()
+            .is_some_and(|running| Seen::Files(running.digest) == seen)
+        {
+            // Put back as it was.
+            self.load_recovered();
+        } else {
+            self.load(true);
+        }
+    }
+
+    fn turn(&mut self, reload: bool, events: Vec<(u64, FrondEvent)>) {
+        // A new load has seen none of the events, and its ids may mean other
+        // things: they go with the tree they were made on.
+        if (reload || self.running.is_none()) && self.load(reload) {
+            return;
         }
         let mut timings = Timings::default();
-        if reload || self.engine.is_none() {
-            let began = Instant::now();
-            match self.start() {
-                Ok(()) => timings.start = Some(began.elapsed()),
-                Err(None) => return,
-                Err(Some(error)) => return self.fail(error),
-            }
-        }
+        let mut failed = false;
         for (generation, event) in events {
-            // Made on a tree this load did not draw: its ids may mean other
-            // things now.
             if generation != self.generation {
                 continue;
             }
-            let Some((_, engine)) = &mut self.engine else {
+            let Some(running) = &mut self.running else {
                 break;
             };
             let began = Instant::now();
-            if let Err(error) = engine.event(&event) {
-                self.fail(error);
+            if let Err(error) = running.engine.event(&event) {
+                failed = true;
+                self.call_failed(Call::Event, error);
                 continue;
             }
             *timings.event.get_or_insert_default() += began.elapsed();
         }
-        let commands = self
-            .engine
-            .as_mut()
-            .map_or_else(Vec::new, |(_, engine)| engine.take_commands());
+        let Some(running) = &mut self.running else {
+            // Cut off just now. Start clean at once, or the next thing the
+            // person does would be lost to a tree nobody answers for.
+            if failed {
+                self.load(false);
+            }
+            return;
+        };
+        let commands = running.engine.take_commands();
         if !commands.is_empty() {
             self.say(FromWorker::Commands(commands));
         }
-        let Some((name, engine)) = &mut self.engine else {
+        let Some(running) = &mut self.running else {
             return;
         };
-        let began = Instant::now();
-        match engine.render() {
-            Ok((tree, counts)) => {
-                timings.render = began.elapsed();
-                timings.counts = counts;
-                let snapshot = FrondSnapshot {
-                    generation: self.generation,
-                    name: name.clone(),
-                    tree,
-                    timings,
-                };
-                self.say(FromWorker::Snapshot(Arc::new(snapshot)));
+        match draw(running, timings) {
+            Ok(snapshot) => {
+                let answered = timings.event.is_some() && !failed;
+                if self.run_failed == Some(Call::Render) || answered {
+                    self.run_recovered();
+                }
+                self.show(snapshot);
             }
-            Err(error) => self.fail(error),
+            Err(error) => self.call_failed(Call::Render, error),
         }
     }
 
-    /// Load the Frond afresh. `Err(None)` while there is no workspace yet.
-    fn start(&mut self) -> Result<(), Option<FrondError>> {
-        let data = self.data.clone().ok_or(None)?;
-        self.generation += 1;
-        let bundle = Arc::new(Bundle::load(&*self.source)?);
-        let name = bundle.manifest.name.clone();
-        let engine = FrondEngine::start(bundle, data, self.cancel.clone())?;
-        self.engine = Some((name, engine));
-        Ok(())
+    fn show(&self, (name, tree, timings): (String, FrondTree, Timings)) {
+        self.say(FromWorker::Snapshot(Arc::new(FrondSnapshot {
+            generation: self.generation,
+            name,
+            tree,
+            timings,
+        })));
     }
+
+    /// Load what the folder holds, **beside** whatever is running, and change
+    /// over once it has drawn. Whether it did. `asked` when that is because of
+    /// the folder or the person, and not to replace an engine that was cut off.
+    fn load(&mut self, asked: bool) -> bool {
+        let Some(data) = self.data.clone() else {
+            return false;
+        };
+        // Looked at first: a file saved after this is still news.
+        self.watch = Watch {
+            judged: Some(look(&*self.source).0),
+            pending: None,
+        };
+        let began = Instant::now();
+        let carried = self
+            .running
+            .as_ref()
+            .and_then(|running| running.engine.carry());
+        let loaded = Bundle::load(&*self.source).and_then(|bundle| {
+            let (name, digest) = (bundle.manifest.name.clone(), bundle.digest);
+            let engine =
+                FrondEngine::start_from(Arc::new(bundle), data, self.cancel.clone(), carried)?;
+            let start = Some(began.elapsed());
+            let mut running = Running {
+                name,
+                digest,
+                engine,
+            };
+            let commands = running.engine.take_commands();
+            let drawn = draw(
+                &mut running,
+                Timings {
+                    start,
+                    ..Timings::default()
+                },
+            )?;
+            Ok((running, commands, drawn))
+        });
+        match loaded {
+            Ok((running, commands, drawn)) => {
+                self.running = Some(running);
+                self.generation += 1;
+                self.load_recovered();
+                // A Frond that was mended has not failed at anything yet. One
+                // that was only started again has, and nobody has had time to
+                // read why.
+                if asked || self.run_failed == Some(Call::Render) {
+                    self.run_recovered();
+                }
+                if !commands.is_empty() {
+                    self.say(FromWorker::Commands(commands));
+                }
+                self.show(drawn);
+                true
+            }
+            Err(error) => {
+                self.load_failed(error);
+                false
+            }
+        }
+    }
+}
+
+/// Run `render`, and count.
+fn draw(
+    running: &mut Running,
+    mut timings: Timings,
+) -> Result<(String, FrondTree, Timings), FrondError> {
+    let began = Instant::now();
+    let (tree, counts) = running.engine.render()?;
+    timings.render = began.elapsed();
+    timings.counts = counts;
+    Ok((running.name.clone(), tree, timings))
 }
 
 #[cfg(test)]

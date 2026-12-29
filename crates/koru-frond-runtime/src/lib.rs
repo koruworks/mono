@@ -15,6 +15,7 @@
 //! ```
 
 pub mod capabilities;
+pub mod check;
 pub mod error;
 pub mod event;
 pub mod host_data;
@@ -25,9 +26,12 @@ pub mod source;
 pub mod tree;
 pub mod worker;
 
+#[cfg(test)]
+mod contract_tests;
+
 pub use capabilities::{Capability, Granted};
 pub use error::{Code, FrondError, Place};
 pub use event::{FrondEvent, HostCommand, OpenedBy};
 pub use host_data::{DocumentKind, DocumentRow, FrondWorkspaceSnapshot, WorkspaceInfo};
 pub use source::{Bundle, FrondSource, FsFrondSource, MemoryFrondSource};
-pub use worker::{FromWorker, FrondSnapshot, FrondWorker, Scope};
+pub use worker::{FromWorker, FrondSnapshot, FrondWorker, Scope, Stage};

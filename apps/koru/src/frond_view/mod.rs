@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use accesskit::{Action, Role};
 use koru_core::explore::ExploreEntry;
@@ -22,8 +22,8 @@ use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
 use koru_draw::{ImageCache, el, theme};
 use koru_frond_runtime::{
-    Bundle, FromWorker, FrondError, FrondEvent, FrondSnapshot, FrondSource, FrondWorker,
-    FsFrondSource, HostCommand, Scope, WorkspaceInfo,
+    Bundle, Code, FromWorker, FrondError, FrondEvent, FrondSnapshot, FrondSource, FrondWorker,
+    FsFrondSource, HostCommand, Scope, Stage, WorkspaceInfo,
 };
 use koru_i18n::{Key, Lang, t};
 use koru_keys::ShortcutId;
@@ -46,7 +46,7 @@ use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
 use crate::mainview::accessibility::Shell;
-use chrome::{CLASSIC, COPY, OFFLINE, RETRY, SURFACE};
+use chrome::{CLASSIC, COPY, LEAVE, OFFLINE, RETRY, SURFACE};
 use host_slots::{Asked, HostSlots, forward_leaf_view};
 use inputs::Inputs;
 use lower::{Lists, Target};
@@ -92,6 +92,80 @@ pub(crate) fn load(dir: &std::path::Path) -> Result<Frond, Rejected> {
     })
 }
 
+/// `koru --frond-check <dir>`: try the Frond, print what came of it, and the
+/// code to exit with. Nothing here is a log, so what the script said may be in
+/// it: it goes to whoever asked.
+pub(crate) fn check(dir: &std::path::Path) -> i32 {
+    if !koru_features::frond() {
+        Rejected::frond_disabled()
+            .for_check()
+            .report(&koru_workspace_host::cli::program_name());
+        return 2;
+    }
+    let tongues = Lang::ALL.map(|lang| koru_frond_runtime::check::Tongue {
+        tag: lang.tag(),
+        rtl: lang.is_rtl(),
+    });
+    let report = koru_frond_runtime::check::check(&FsFrondSource::new(dir), &tongues);
+    let json = serde_json::to_string_pretty(&report).unwrap_or_default();
+    // Not `println!`: a reader that has gone is no reason to panic.
+    let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{json}\n").as_bytes());
+    i32::from(report.status != koru_frond_runtime::check::Status::Ok)
+}
+
+/// What is wrong with the Frond now. A folder that cannot be loaded and a
+/// call that failed are two things, and each is over when it is over.
+#[derive(Default)]
+struct Faults {
+    load: Option<FrondError>,
+    run: Option<FrondError>,
+}
+
+impl Faults {
+    fn at(&mut self, stage: Stage) -> &mut Option<FrondError> {
+        match stage {
+            Stage::Load => &mut self.load,
+            Stage::Run => &mut self.run,
+        }
+    }
+
+    /// The one to show, and what it is called. The folder's first: mending
+    /// that is what will mend the other.
+    fn shown(&self) -> Option<(Key, &FrondError)> {
+        let load = self.load.as_ref().map(|error| {
+            let unreadable = error.code == Code::SourceUnreadable;
+            let title = if unreadable {
+                Key::FrondFolderUnreadable
+            } else {
+                Key::FrondChangeNotLoaded
+            };
+            (title, error)
+        });
+        load.or_else(|| Some((Key::FrondHasError, self.run.as_ref()?)))
+    }
+}
+
+/// Copy `text`. **Never the desktop's clipboard under test**: `koru-ui` stands
+/// one in for its own tests only, and a suite that runs beside a person would
+/// take away what they had copied.
+#[cfg(not(test))]
+fn put_on_clipboard(text: &str) {
+    koru_ui::clipboard::put_plain(text);
+}
+
+#[cfg(test)]
+thread_local! {
+    static COPIED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn put_on_clipboard(text: &str) {
+    COPIED.with(|copied| *copied.borrow_mut() = Some(text.to_owned()));
+}
+
+/// How long the caption says a change was loaded.
+const SAY_RELOADED: Duration = Duration::from_secs(2);
+
 /// Who has the keyboard. One of them at a time, and only that one is typed
 /// into.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,7 +179,7 @@ enum FocusTarget {
 
 impl FocusTarget {
     fn at(key: el::Key) -> Self {
-        if [CLASSIC, RETRY, COPY, OFFLINE].contains(&key) {
+        if [CLASSIC, RETRY, COPY, LEAVE, OFFLINE].contains(&key) {
             Self::Kernel(key)
         } else {
             Self::FrondControl(key)
@@ -137,7 +211,9 @@ pub struct FrondView {
     lang: Lang,
 
     snapshot: Option<Arc<FrondSnapshot>>,
-    failure: Option<FrondError>,
+    faults: Faults,
+    /// Until when the caption says so.
+    reloaded: Option<Instant>,
     lists: Lists,
     slots: HostSlots,
     tasks: TasksPane,
@@ -196,7 +272,8 @@ impl FrondView {
             trashed: Vec::new(),
             lang: crate::format::lang(),
             snapshot: None,
-            failure: None,
+            faults: Faults::default(),
+            reloaded: None,
             lists: Lists::default(),
             slots: HostSlots::new(),
             tasks,
@@ -248,6 +325,7 @@ impl FrondView {
                 Err(error) => {
                     self.failed(
                         0,
+                        Stage::Load,
                         FrondError::new(
                             koru_frond_runtime::Code::EngineUnavailable,
                             error.to_string(),
@@ -287,7 +365,13 @@ impl FrondView {
                     self.slots.follow(&snapshot.tree);
                     self.tasks.follow(&snapshot.tree);
                     self.inputs.follow(&mut self.engine, &snapshot.tree);
-                    self.failure = None;
+                    let changed_over = self
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|before| before.generation != snapshot.generation);
+                    if changed_over && self.faults.shown().is_none() {
+                        self.reloaded = Some(Instant::now() + SAY_RELOADED);
+                    }
                     if self.debug {
                         let timings = snapshot.timings;
                         tracing::info!(
@@ -304,7 +388,12 @@ impl FrondView {
                     self.snapshot = Some(snapshot);
                 }
                 FromWorker::Commands(asked) => commands.extend(asked),
-                FromWorker::Failed { generation, error } => self.failed(generation, error),
+                FromWorker::Failed {
+                    generation,
+                    stage,
+                    error,
+                } => self.failed(generation, stage, error),
+                FromWorker::Recovered(stage) => *self.faults.at(stage) = None,
             }
         }
         // After the tree that came with them, which may be the first to have
@@ -344,7 +433,7 @@ impl FrondView {
         }
     }
 
-    fn failed(&mut self, generation: u64, error: FrondError) {
+    fn failed(&mut self, generation: u64, stage: Stage, error: FrondError) {
         // The code and the place, never what the script said: that can hold a
         // document's title.
         tracing::warn!(
@@ -356,7 +445,8 @@ impl FrondView {
             column = error.at.as_ref().map(|at| at.column),
             "frond failed"
         );
-        self.failure = Some(error);
+        *self.faults.at(stage) = Some(error);
+        self.reloaded = None;
     }
 
     fn emit(&self, event: FrondEvent) {
@@ -443,17 +533,25 @@ impl FrondView {
             self.targets = lowered.targets;
             self.stops = lowered.stops;
             lowered.el
-        } else if let Some(error) = &self.failure {
+        } else if let Some((_, error)) = self.faults.shown() {
             self.stops = vec![RETRY, COPY];
-            chrome::failed(&mut self.engine, self.lang, width, &error.to_string())
+            chrome::failed(&mut self.engine, self.lang, width, error)
         } else if self.scope.is_none() {
             chrome::no_workspace(&mut self.engine, self.lang, width)
         } else {
             el::col("Frond starting").fill()
         };
         let offline = self.trouble.is_some();
-        let header = chrome::header(&mut self.engine, self.lang, &name, own, offline);
-        el::col("Frond window").child(header).child(body)
+        let reloaded = self.reloaded.is_some();
+        let header = chrome::header(&mut self.engine, self.lang, &name, own, reloaded, offline);
+        let mut window = el::col("Frond window").child(header).child(body);
+        if self.snapshot.is_some()
+            && let Some((title, error)) = self.faults.shown()
+        {
+            self.stops.extend([RETRY, COPY, LEAVE]);
+            window = window.child(chrome::trouble(&mut self.engine, self.lang, title, error));
+        }
+        window
     }
 
     fn layout(&mut self) {
@@ -663,7 +761,7 @@ impl FrondView {
     /// Do what a control is for, however it was pressed.
     fn activate(&mut self, at: el::Key) -> bool {
         match at {
-            CLASSIC => self.leave(),
+            CLASSIC | LEAVE => self.leave(),
             RETRY => {
                 if let Some(worker) = &self.worker {
                     worker.reload();
@@ -672,8 +770,8 @@ impl FrondView {
                 }
             }
             COPY => {
-                if let Some(error) = &self.failure {
-                    koru_ui::clipboard::put_plain(&error.to_string());
+                if let Some((_, error)) = self.faults.shown() {
+                    put_on_clipboard(&error.to_string());
                 }
             }
             OFFLINE => self.trouble_open = !self.trouble_open,
@@ -1156,7 +1254,8 @@ impl View for FrondView {
         self.scope = scope;
         self.worker = None;
         self.snapshot = None;
-        self.failure = None;
+        self.faults = Faults::default();
+        self.reloaded = None;
         self.lists = Lists::default();
         self.slots.reset(scope.map(|(_, workspace)| workspace));
         self.tasks.reset(scope.map(|(_, workspace)| workspace));
@@ -1391,6 +1490,11 @@ impl View for FrondView {
         }
         // All of them, always: none may wait for another to have nothing.
         let mut changed = self.drain();
+        if self.reloaded.is_some_and(|until| now >= until) {
+            self.reloaded = None;
+            self.layout();
+            changed = true;
+        }
         changed |= self.tooltip.maintain(now);
         changed |= self.slots.maintain(ws, now);
         changed |= self.tasks.maintain(ws, now);
@@ -1408,6 +1512,7 @@ impl View for FrondView {
             .into_iter()
             .chain(self.slots.clock())
             .chain(self.tasks.deadline().map(|at| (at, "frond:tasks")))
+            .chain(self.reloaded.map(|at| (at, "frond:reloaded")))
             .min_by_key(|(at, _)| *at)
     }
 

@@ -24185,6 +24185,13 @@ where
             cli::Rejected::frond_unsupported().report(&program);
             std::process::exit(2);
         }
+        // Answered by the host's own `main`, before any of this, where it is.
+        Ok(cli::Command::FrondCheck(_)) => {
+            cli::Rejected::frond_unsupported()
+                .for_check()
+                .report(&program);
+            std::process::exit(2);
+        }
         Ok(cli::Command::OpenPath(path)) => {
             if !host.supports_directory_paths() {
                 startup::fatal(

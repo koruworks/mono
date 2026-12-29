@@ -172,6 +172,18 @@ impl FrondEngine {
         data: Arc<FrondWorkspaceSnapshot>,
         cancel: Arc<AtomicBool>,
     ) -> Result<Self, FrondError> {
+        Self::start_from(bundle, data, cancel, None)
+    }
+
+    /// The same, going on from `carried`, the state another load of this Frond
+    /// was in ([`Self::carry`]). It is handed to `onReload`; a Frond without
+    /// one, or whose `onReload` throws, starts from `init`.
+    pub fn start_from(
+        bundle: Arc<Bundle>,
+        data: Arc<FrondWorkspaceSnapshot>,
+        cancel: Arc<AtomicBool>,
+        carried: Option<String>,
+    ) -> Result<Self, FrondError> {
         let unavailable =
             |error: rquickjs::Error| FrondError::new(Code::EngineUnavailable, error.to_string());
         let runtime = Runtime::new().map_err(unavailable)?;
@@ -198,7 +210,7 @@ impl FrondEngine {
             watchdog,
         };
         let host = engine.host.clone();
-        let script = engine.call(START_BUDGET, |ctx| load(ctx, &host))?;
+        let script = engine.call(START_BUDGET, |ctx| load(ctx, &host, carried))?;
         engine.script = Some(script);
         Ok(engine)
     }
@@ -208,6 +220,20 @@ impl FrondEngine {
         let mut host = self.host.borrow_mut();
         host.data = data;
         host.stamp = host.stamp.wrapping_add(1);
+    }
+
+    /// The state as JSON, for the next load of this Frond. `None` when it is
+    /// not something JSON can say.
+    pub fn carry(&self) -> Option<String> {
+        let script = self.script.as_ref()?;
+        let (state, stringify) = (script.state.clone(), script.stringify.clone());
+        self.call(CALL_BUDGET, move |ctx| {
+            stringify
+                .restore(ctx)?
+                .call::<_, Option<String>>((state.restore(ctx)?,))
+        })
+        .ok()
+        .flatten()
     }
 
     /// What `init`, or the events since the last call, asked Koru to do.
@@ -376,8 +402,13 @@ fn place_in(stack: &str, scripts: &BTreeMap<String, String>) -> Option<Place> {
     })
 }
 
-/// Evaluate the Frond's entry, hand it `koru`, and run `init`.
-fn load<'js>(ctx: &Ctx<'js>, host: &Rc<RefCell<HostState>>) -> rquickjs::Result<Script> {
+/// Evaluate the Frond's entry, hand it `koru`, and run `init`, or `onReload`
+/// where there is a state to go on from.
+fn load<'js>(
+    ctx: &Ctx<'js>,
+    host: &Rc<RefCell<HostState>>,
+    carried: Option<String>,
+) -> rquickjs::Result<Script> {
     // Taken before the Frond's own code runs, as the SDK takes its own.
     let json: Object = ctx.globals().get("JSON")?;
     let parse: Function = json.get("parse")?;
@@ -404,7 +435,18 @@ fn load<'js>(ctx: &Ctx<'js>, host: &Rc<RefCell<HostState>>) -> rquickjs::Result<
     let init = export("init")?;
     let on_event = export("onEvent")?;
     let render = export("render")?;
-    let state: Value = init.call((koru.clone(),))?;
+    let on_reload = module
+        .get::<_, Value>("onReload")
+        .ok()
+        .and_then(Value::into_function);
+    let gone_on = match (on_reload, carried) {
+        (Some(on_reload), Some(carried)) => go_on(ctx, host, &on_reload, &parse, &koru, carried),
+        _ => None,
+    };
+    let state: Value = match gone_on {
+        Some(state) => state,
+        None => init.call((koru.clone(),))?,
+    };
     Ok(Script {
         koru: Persistent::save(ctx, koru),
         on_event: Persistent::save(ctx, on_event),
@@ -413,6 +455,30 @@ fn load<'js>(ctx: &Ctx<'js>, host: &Rc<RefCell<HostState>>) -> rquickjs::Result<
         parse: Persistent::save(ctx, parse),
         state: Persistent::save(ctx, state),
     })
+}
+
+/// The state `onReload` makes of the one before, or `None` if it throws. What
+/// it had asked for by then is dropped with it. One that ran out of time has
+/// used up `init`'s as well, which is how that is reported.
+fn go_on<'js>(
+    ctx: &Ctx<'js>,
+    host: &Rc<RefCell<HostState>>,
+    on_reload: &Function<'js>,
+    parse: &Function<'js>,
+    koru: &Object<'js>,
+    carried: String,
+) -> Option<Value<'js>> {
+    let answer = parse.call((carried,)).and_then(|before: Value| {
+        let next: Value = on_reload.call((before.clone(), koru.clone()))?;
+        // As for `onEvent`: nothing returned is the same state, changed or not.
+        Ok(if next.is_undefined() { before } else { next })
+    });
+    answer
+        .inspect_err(|_| {
+            let _ = ctx.catch();
+            host.borrow_mut().commands.clear();
+        })
+        .ok()
 }
 
 /// The native calls behind `koru`. Each checks its own capability, so there is

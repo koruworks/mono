@@ -98,6 +98,11 @@ fn digest(files: &BTreeMap<String, Vec<u8>>) -> blake3::Hash {
 }
 
 impl Bundle {
+    /// What the folder holds now, without judging any of it.
+    pub fn digest_of(source: &dyn FrondSource) -> Result<blake3::Hash, FrondError> {
+        Ok(digest(&read_all(source)?))
+    }
+
     pub fn load(source: &dyn FrondSource) -> Result<Self, FrondError> {
         let files = read_all(source)?;
         let digest = digest(&files);

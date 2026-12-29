@@ -253,7 +253,7 @@ fn a_link_still_opens_when_the_script_has_failed() {
     let (a, b) = (desk.a.clone(), desk.b.clone());
     desk.pick(&a);
     desk.f.press(lower::key("button", &["break"]));
-    desk.f.until(|f| f.view.failure.is_some());
+    desk.f.until(|f| f.view.faults.shown().is_some());
     desk.follow(b.id, OpenWhere::SameTab);
     desk.load();
     assert_eq!(desk.shown(), Some(b.id));

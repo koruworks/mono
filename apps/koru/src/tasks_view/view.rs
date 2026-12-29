@@ -2786,6 +2786,11 @@ impl TasksView {
         self.stale = false;
     }
 
+    #[cfg(test)]
+    pub(crate) fn scroll_for_test(&self) -> f32 {
+        self.scroll
+    }
+
     fn clamp_scroll(&mut self) {
         let max = self.table().max_scroll(&self.bands());
         self.scroll = self.scroll.clamp(0.0, max);

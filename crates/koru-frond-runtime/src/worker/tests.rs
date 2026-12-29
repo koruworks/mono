@@ -68,13 +68,20 @@ impl Rig {
                 other => panic!("{other:?}"),
             },
             FromWorker::Failed { error, .. } => panic!("{error}"),
-            FromWorker::Commands(asked) => panic!("{asked:?}"),
+            other => panic!("{other:?}"),
         }
     }
 
     fn failure(&self) -> Code {
         match self.next() {
             FromWorker::Failed { error, .. } => error.code,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn recovered(&self) -> Stage {
+        match self.next() {
+            FromWorker::Recovered(stage) => stage,
             other => panic!("{other:?}"),
         }
     }
@@ -110,6 +117,12 @@ fn an_error_in_an_event_keeps_the_state_and_says_so() {
     rig.click(1, "throw");
     assert_eq!(rig.failure(), Code::ScriptThrew);
     assert_eq!(rig.tree(), (1, "1/3".into()));
+    // Drawing again does not mean the event went well: the next one does.
+    rig.open(FrondMockHost::empty());
+    assert_eq!(rig.tree(), (1, "1/0".into()));
+    rig.click(1, "b");
+    assert_eq!(rig.recovered(), Stage::Run);
+    assert_eq!(rig.tree(), (1, "2/0".into()));
 }
 
 /// A script that was cut off mid-call may be half changed, so what follows
@@ -121,8 +134,14 @@ fn a_script_that_never_ends_is_replaced_by_a_clean_one() {
     rig.tree();
     rig.click(1, "loop");
     assert_eq!(rig.failure(), Code::TimedOut);
-    rig.open(FrondMockHost::small());
-    assert_eq!(rig.tree(), (2, "0/3".into()));
+    assert_eq!(
+        rig.tree(),
+        (2, "0/3".into()),
+        "at once, not when next asked"
+    );
+    rig.click(2, "b");
+    assert_eq!(rig.recovered(), Stage::Run);
+    assert_eq!(rig.tree(), (2, "1/3".into()));
 }
 
 #[test]
@@ -147,7 +166,111 @@ fn a_frond_that_cannot_start_says_why_and_can_be_retried() {
     assert_eq!(rig.failure(), Code::ScriptInvalid);
     rig.source.write("frond.js", COUNTING);
     rig.worker.reload();
+    assert_eq!(rig.recovered(), Stage::Load);
     assert_eq!(rig.tree().1, "0/3");
+}
+
+const CARRYING: &str = "export const onReload = (before) => ({ clicks: before.clicks + 10 });";
+
+/// Nobody presses anything: the folder is watched.
+#[test]
+fn a_saved_file_is_picked_up_and_goes_on_from_the_state_before() {
+    let rig = Rig::new(COUNTING);
+    rig.open(FrondMockHost::small());
+    rig.tree();
+    rig.click(1, "b");
+    rig.tree();
+    rig.source
+        .write("frond.js", &format!("{COUNTING}{CARRYING}"));
+    assert_eq!(rig.tree(), (2, "11/3".into()));
+    // Made on the tree before, and dropped with it.
+    rig.click(1, "b");
+    assert_eq!(rig.tree(), (2, "11/3".into()));
+    // Taken away again, there is nothing to go on with.
+    rig.source.write("frond.js", COUNTING);
+    assert_eq!(rig.tree(), (3, "0/3".into()));
+}
+
+/// A bad save changes nothing but what is said about it, for as long as it
+/// is bad, and the Frond that was running goes on answering.
+#[test]
+fn a_file_that_cannot_run_leaves_the_one_before_running() {
+    let reads = "export const init = () => ({ clicks: 0 });
+                 export const onEvent = () => {};
+                 export const render = (s) => ({ root: { type: 'Text', text: s.name.first } });";
+    for (bad, why) in [
+        ("export const = 1", Code::ScriptInvalid),
+        (reads, Code::ScriptThrew),
+        (&COUNTING.replace("'Text'", "'Txt'"), Code::TreeInvalid),
+        (
+            &COUNTING.replace("({ clicks: 0 })", "{ while (true) {} }"),
+            Code::TimedOut,
+        ),
+    ] {
+        let rig = Rig::new(COUNTING);
+        rig.open(FrondMockHost::small());
+        rig.tree();
+        rig.source.write("frond.js", bad);
+        assert_eq!(rig.failure(), why);
+        rig.click(1, "b");
+        assert_eq!(rig.tree(), (1, "1/3".into()), "{why:?}");
+        // Put back as it was, it is the one that is running.
+        rig.source.write("frond.js", COUNTING);
+        assert_eq!(rig.recovered(), Stage::Load);
+        rig.click(1, "b");
+        assert_eq!(rig.tree(), (1, "2/3".into()), "{why:?}");
+    }
+}
+
+#[test]
+fn a_folder_that_goes_away_is_said_and_is_over_when_it_is_back() {
+    let rig = Rig::new(COUNTING);
+    rig.open(FrondMockHost::small());
+    rig.tree();
+    rig.source.set_gone(true);
+    assert_eq!(rig.failure(), Code::SourceUnreadable);
+    rig.click(1, "b");
+    assert_eq!(rig.tree(), (1, "1/3".into()));
+    rig.source.set_gone(false);
+    assert_eq!(rig.recovered(), Stage::Load);
+}
+
+/// Each failure ends on its own terms: a good click does not mend a file.
+#[test]
+fn a_bad_file_and_a_bad_event_are_told_apart() {
+    let rig = Rig::new(COUNTING);
+    rig.open(FrondMockHost::small());
+    rig.tree();
+    rig.source.write("frond.js", "export const = 1");
+    assert_eq!(rig.failure(), Code::ScriptInvalid);
+    rig.click(1, "throw");
+    assert!(matches!(
+        rig.next(),
+        FromWorker::Failed {
+            stage: Stage::Run,
+            ..
+        }
+    ));
+    rig.tree();
+    rig.click(1, "b");
+    assert_eq!(rig.recovered(), Stage::Run);
+    rig.tree();
+}
+
+#[test]
+fn a_change_is_acted_on_once_it_has_settled() {
+    let files = |byte: u8| Seen::Files(blake3::hash(&[byte]));
+    let mut watch = Watch {
+        judged: Some(files(0)),
+        pending: None,
+    };
+    assert!(!watch.settles(files(0)));
+    assert!(!watch.settles(files(1)), "still being written, perhaps");
+    assert!(!watch.settles(files(2)), "it was");
+    assert!(watch.settles(files(2)));
+    assert!(!watch.settles(files(2)), "once");
+    assert!(!watch.settles(Seen::Refused(Code::SourceUnreadable)));
+    assert!(!watch.settles(files(2)), "there again before it was missed");
 }
 
 /// Closing the window ends its thread in the middle of a script, and another

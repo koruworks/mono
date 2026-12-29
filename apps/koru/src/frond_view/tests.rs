@@ -28,6 +28,7 @@ const STARTER: [(&str, &str); 3] = [
     ),
 ];
 
+mod reload;
 mod slots;
 mod tasks;
 
@@ -228,7 +229,7 @@ fn a_frond_that_cannot_start_says_why_and_starts_once_mended() {
                   export function render() { return {} }";
     let mut f = fixture(&files);
     f.open(WorkspaceId::new());
-    f.until(|f| f.view.failure.is_some());
+    f.until(|f| f.view.faults.shown().is_some());
     let said = format!("{:?}", f.view.frame.semantics());
     assert!(
         said.contains("script_threw") && said.contains("mislaid"),
@@ -236,13 +237,13 @@ fn a_frond_that_cannot_start_says_why_and_starts_once_mended() {
     );
 
     f.press(COPY);
-    let copied = koru_ui::clipboard::plain().expect("copied");
+    let copied = COPIED.take().expect("copied");
     assert!(copied.contains("frond.js:1"), "{copied}");
 
     f.source.write("frond.js", STARTER[1].1);
     f.press(RETRY);
     f.until(|f| f.shows(&f.folder));
-    assert!(f.view.failure.is_none());
+    assert!(f.view.faults.shown().is_none());
 }
 
 /// Nothing of the workspace that was left stays on screen, and the window

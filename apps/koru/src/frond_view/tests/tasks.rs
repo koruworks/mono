@@ -13,7 +13,7 @@ use crate::tasks_view::Request;
 
 /// Tabs in the caption, a field, and the task list beside the editor. Says
 /// back everything it is told.
-const BENCH: [(&str, &str); 2] = [
+pub(super) const BENCH: [(&str, &str); 2] = [
     (
         "manifest.json",
         r#"{"manifest_version":1,"id":"koru.test","name":"T","version":"1","entry":"frond.js",
@@ -51,13 +51,13 @@ export function render(state, koru) {
 ];
 
 /// [`BENCH`] with Alpha open, and a task at the end of Beta in the task list.
-struct Bench {
-    desk: Desk,
+pub(super) struct Bench {
+    pub desk: Desk,
     task: NodeId,
 }
 
 impl Bench {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let mut desk = Desk::over(&BENCH);
         let beta = &mut desk.shelf[1];
         let root = koru_workspace::document_root(beta).unwrap();
@@ -76,8 +76,24 @@ impl Bench {
         bench
     }
 
-    /// The row the store would have answered with.
+    /// More tasks than fit, and the wheel over them. How far they went.
+    pub fn scroll_many_tasks(&mut self) -> f32 {
+        self.seed_many(60);
+        let r = self.view().tasks.rect();
+        self.view().mouse_move(r.x + r.w * 0.5, r.y + r.h * 0.5);
+        self.view().scroll_by(MouseScrollDelta::PixelDelta(
+            winit::dpi::PhysicalPosition::new(0.0, -200.0),
+        ));
+        self.view().tasks.page().unwrap().scroll_for_test()
+    }
+
     fn seed(&mut self) {
+        self.seed_many(1);
+    }
+
+    /// The rows the store would have answered with: this one, and others of
+    /// the same page after it.
+    fn seed_many(&mut self, count: usize) {
         let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 13).unwrap();
         let (workspace, document) = (self.desk.workspace, self.desk.b.id);
         let row = koru_store_wire::tasks::TaskRow {
@@ -100,11 +116,18 @@ impl Bench {
             bucket: None,
         };
         let row = crate::tasks_view::query::TaskEntry::of(&row, today, 0).unwrap();
+        let mut rows = vec![row];
+        for at in 1..count {
+            let mut other = rows[0].clone();
+            other.node = NodeId::new();
+            other.title = format!("Task {at}");
+            rows.push(other);
+        }
         let page = self.view().tasks.page_mut().expect("the task list");
-        page.seed_for_test(vec![row], today);
+        page.seed_for_test(rows, today);
     }
 
-    fn view(&mut self) -> &mut FrondView {
+    pub fn view(&mut self) -> &mut FrondView {
         &mut self.desk.f.view
     }
 
@@ -168,24 +191,24 @@ impl Bench {
         f.view.mouse_up(&mut f.ws);
     }
 
-    fn click_field(&mut self) {
+    pub fn click_field(&mut self) {
         let r = self.view().input_rect("find").expect("the field");
         assert!(r.w > 200.0, "as wide as its column: {r:?}");
         self.click(r);
     }
 
-    fn field(&mut self) -> String {
+    pub fn field(&mut self) -> String {
         self.view().inputs.text("find").to_owned()
     }
 
-    fn type_(&mut self, words: &str) {
+    pub fn type_(&mut self, words: &str) {
         for letter in words.chars() {
             self.desk
                 .typed(&letter.to_string(), ModifiersState::empty());
         }
     }
 
-    fn hears(&mut self, line: &str) {
+    pub fn hears(&mut self, line: &str) {
         let line = format!("{line};");
         self.desk
             .f

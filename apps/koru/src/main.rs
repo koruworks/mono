@@ -857,6 +857,11 @@ fn main() {
             ui_lab::run(ui);
             return;
         }
+        // No window, no log and no Store either: it reads one folder, prints
+        // and is done.
+        Ok(koru_workspace_host::cli::Command::FrondCheck(dir)) => {
+            std::process::exit(frond_view::check(&dir));
+        }
         Ok(command) => command,
         Err(bad) => {
             bad.report(&koru_workspace_host::cli::program_name());

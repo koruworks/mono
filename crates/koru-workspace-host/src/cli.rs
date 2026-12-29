@@ -63,6 +63,9 @@ pub enum Command {
     /// applies and is read from the same line; a flag that asks for a
     /// different launch is refused beside it.
     Frond(PathBuf),
+    /// `--frond-check <dir>`: run the Frond in this folder with no window and
+    /// no workspace, print what is wrong with it, and exit.
+    FrondCheck(PathBuf),
 }
 
 /// What a `--ui` launch was given: everything the Lab reads from the command
@@ -346,6 +349,18 @@ const FLAGS: &[Flag] = &[
         ],
     },
     Flag {
+        name: FROND_CHECK_FLAG,
+        short: None,
+        value: Value::Required,
+        args: "--frond-check <dir>",
+        help: &[
+            "Try the Frond in this folder without opening a window, print",
+            "what is wrong with it as JSON, and exit: 0 when it can open, 1",
+            "when it cannot. Needs KORU_ENABLE_FROND=1. Stands alone; no",
+            "other option may be given with it.",
+        ],
+    },
+    Flag {
         name: "--backup",
         short: None,
         value: Value::Optional,
@@ -427,6 +442,8 @@ pub enum Why {
     /// Something `--frond` cannot be combined with: another kind of launch, a
     /// one-shot command, or a file to open.
     NotWithFrond,
+    /// Anything at all beside `--frond-check`.
+    NotWithFrondCheck,
     /// `--frond` given twice. A window is described by one Frond.
     RepeatedFrond,
     /// `--frond`, while Fronds are switched off in this build.
@@ -477,16 +494,20 @@ impl Rejected {
                  workspace, and takes only the options that say which",
                 self.arg
             ),
+            Why::NotWithFrondCheck => format!(
+                "`{}` cannot be combined with `{FROND_CHECK_FLAG}`, which stands alone",
+                self.arg
+            ),
             Why::RepeatedFrond => {
-                format!("`{FROND_FLAG}` was given more than once - give it once")
+                format!("`{}` was given more than once - give it once", self.arg)
             }
             Why::FrondDisabled => format!(
                 "`{}` is switched off in this build - set KORU_ENABLE_FROND=1 to turn it on",
                 self.arg
             ),
             Why::FrondUnsupported => format!(
-                "`{}` is not supported by this program - a Frond opens with `koru {FROND_FLAG} <dir>`",
-                self.arg
+                "`{}` is not supported by this program - use `koru {} <dir>`",
+                self.arg, self.arg
             ),
             Why::FrondInvalid(what) => format!("`{}` cannot open that folder: {what}", self.arg),
         }
@@ -516,6 +537,12 @@ impl Rejected {
         Self::frond(Why::FrondDisabled)
     }
 
+    /// The same refusal, of `--frond-check`.
+    pub fn for_check(mut self) -> Self {
+        self.arg = FROND_CHECK_FLAG.to_string();
+        self
+    }
+
     /// `--frond`, refused by a program that opens no Frond window.
     pub fn frond_unsupported() -> Self {
         Self::frond(Why::FrondUnsupported)
@@ -534,10 +561,16 @@ impl Rejected {
     /// Explorer — has no console, so the stderr lines are written into nothing
     /// and a rejected command line would otherwise exit 2 in silence. The
     /// dialog is the one surface a person can actually see.
+    ///
+    /// `--frond-check` is the exception: it is run by scripts and agents, and
+    /// a dialog would leave one waiting for a press that never comes.
     pub fn report(&self, program: &str) {
         eprintln!("error: {}", self.message());
         eprintln!();
         eprintln!("{}", help(program));
+        if self.arg.starts_with(FROND_CHECK_FLAG) || self.why == Why::NotWithFrondCheck {
+            return;
+        }
         rfd::MessageDialog::new()
             .set_title("Koru")
             .set_level(rfd::MessageLevel::Error)
@@ -583,6 +616,7 @@ where
     let mut seen: Vec<&'static str> = Vec::new();
     let mut window_size = None;
     let mut frond = None;
+    let mut frond_check = None;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -683,12 +717,17 @@ where
                 }
                 window_size = size;
             }
-            FROND_FLAG => {
+            FROND_FLAG | FROND_CHECK_FLAG => {
                 // The separated spelling keeps the path's own code units.
-                frond = match step {
+                let dir = match step {
                     2 => Some(PathBuf::from(&raw[i + 1])),
                     _ => value.map(PathBuf::from),
                 };
+                if flag.name == FROND_FLAG {
+                    frond = dir;
+                } else {
+                    frond_check = dir;
+                }
             }
             _ => {}
         }
@@ -704,6 +743,22 @@ where
             });
         }
         return Ok(Command::Ui(ui));
+    }
+    if let Some(dir) = frond_check {
+        let beside = seen.iter().find(|name| **name != FROND_CHECK_FLAG);
+        if beside.is_none() && seen.len() > 1 {
+            return Err(Rejected::frond(Why::RepeatedFrond).for_check());
+        }
+        let beside = beside
+            .map(|name| (*name).to_owned())
+            .or_else(|| path.map(|path| path.to_string_lossy().into_owned()));
+        return match beside {
+            Some(arg) => Err(Rejected {
+                arg,
+                why: Why::NotWithFrondCheck,
+            }),
+            None => Ok(Command::FrondCheck(dir)),
+        };
     }
     if let Some(frond) = frond {
         frond_allows(&seen)?;
@@ -789,6 +844,8 @@ fn ui_command(
 
 /// The Frond window's flag.
 const FROND_FLAG: &str = "--frond";
+/// The flag that tries one without a window.
+const FROND_CHECK_FLAG: &str = "--frond-check";
 
 /// What may stand beside `--frond`: the options that say which workspace to
 /// open and how large. Everything else asks for a different launch.
@@ -1134,8 +1191,10 @@ mod tests {
     #[test]
     fn a_frond_launch_refuses_every_other_kind_of_launch_in_either_order() {
         for flag in FLAGS {
+            // The last two answer for themselves, before `--frond` is asked.
             if flag.name == FROND_FLAG
                 || flag.name == UI_FLAG
+                || flag.name == FROND_CHECK_FLAG
                 || matches!(flag.name, "--help" | "--version")
             {
                 continue;
@@ -1182,6 +1241,40 @@ mod tests {
         assert_eq!(
             parse(argv(&["--frond", "a", "--ui"])).unwrap_err().why,
             Why::NotWithUi
+        );
+    }
+
+    #[test]
+    fn a_frond_check_stands_alone() {
+        let folder = || Command::FrondCheck(PathBuf::from("lab"));
+        assert_eq!(parse(argv(&["--frond-check", "lab"])), Ok(folder()));
+        assert_eq!(parse(argv(&["--frond-check=lab"])), Ok(folder()));
+        let refused = |line: &[&str]| {
+            let bad = parse(argv(line)).unwrap_err();
+            (bad.arg, bad.why)
+        };
+        for other in ["--no-search", "notes.md"] {
+            for line in [
+                ["--frond-check", "lab", other],
+                [other, "--frond-check", "lab"],
+            ] {
+                assert_eq!(refused(&line), (other.into(), Why::NotWithFrondCheck));
+            }
+        }
+        assert_eq!(
+            refused(&["--frond-check", "lab", "--frond", "lab"]),
+            ("--frond".into(), Why::NotWithFrondCheck)
+        );
+        assert_eq!(
+            refused(&["--frond-check", "a", "--frond-check", "b"]),
+            ("--frond-check".into(), Why::RepeatedFrond)
+        );
+        assert_eq!(refused(&["--frond-check"]).1, Why::MissingValue);
+        assert!(
+            Rejected::frond_disabled()
+                .for_check()
+                .message()
+                .starts_with("`--frond-check` is switched off")
         );
     }
 

@@ -101,10 +101,19 @@ pub struct FrondError {
 }
 
 impl FrondError {
+    /// What a script threw can be any size, and it is drawn in a window: the
+    /// first of it says as much.
+    pub const MAX_DETAIL: usize = 2000;
+
     pub fn new(code: Code, detail: impl Into<String>) -> Self {
+        let mut detail = detail.into();
+        if detail.len() > Self::MAX_DETAIL {
+            detail.truncate(detail.floor_char_boundary(Self::MAX_DETAIL));
+            detail.push('…');
+        }
         Self {
             code,
-            detail: detail.into(),
+            detail,
             at: None,
         }
     }
@@ -143,6 +152,13 @@ impl std::error::Error for FrondError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_message_is_cut_between_characters() {
+        let said = FrondError::new(Code::ScriptThrew, "é".repeat(5000)).detail;
+        assert!(said.len() <= FrondError::MAX_DETAIL + '…'.len_utf8());
+        assert!(said.ends_with('…'));
+    }
 
     #[test]
     fn debug_never_carries_what_the_script_said() {
