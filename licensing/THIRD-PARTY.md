@@ -114,6 +114,7 @@ revision we build.
 | KISS FFT | BSD-3-Clause | `koru-voice-worker` |
 | piper-phonemize | MIT | **Not linked on any platform** (2026-10-14; the Linux x86_64 archive verified free of it 2026-11-17) |
 | eSpeak NG + ucd-tools | GPL-3.0-or-later | **Not linked on any platform**: gone from Windows 2026-10-11, from macOS 2026-10-14 (a Mac link test is owed, ⚑1); the Linux x86_64 archive verified free of both 2026-11-17 |
+| QuickJS-NG 0.18.0 (built from C by `rquickjs-sys` 0.15.0, under `koru-frond-runtime`) | MIT, © Fabrice Bellard, Charlie Gordon, Ben Noordhuis and Saúl Ibarra Corretgé | Nothing shipped yet (2026-12-29): compiled and tested, and linked by no app until the Frond window lands |
 | SQLite (`rusqlite` `bundled`) | Public domain | nothing owed |
 
 The speech runtimes are linked into the voice worker only. `koru-agent` and

@@ -238,6 +238,12 @@ jobs:
         env:
           ORT_LIB_PATH: ${{ github.workspace }}/third-party/sherpa-onnx/1.13.6/sherpa-onnx-v1.13.6-osx-arm64-static-no-tts-lib/lib
         run: cargo check -p koru-read-worker -p koru-read-paddle -p koru-read-bench --features koru-read-worker/recognition,koru-read-paddle/runtime,koru-read-bench/recognition --all-targets --locked
+      # The Frond engine for an iPhone: QuickJS from C, bindings from bindgen.
+      # Compiled, not linked; the same command a person runs on their own Mac.
+      - name: Rust iOS target
+        run: rustup target add aarch64-apple-ios
+      - name: Frond engine (iOS, compile only)
+        run: ./apps/ios/koru.sh check-frond
 
   # **The release APK builds, checked on main only**, as linux-check is: the
   # Rust library for both ABIs, the notices, R8 and lintVital, unsigned —
@@ -287,6 +293,10 @@ jobs:
       - name: assembleRelease (unsigned)
         working-directory: apps/android
         run: ./gradlew --no-daemon --console=plain :app:assembleRelease -PkoruNightly=true
+      # The Frond engine, which the APK does not link yet (compiled, not linked).
+      - name: Frond engine (arm64, compile only)
+        working-directory: apps/android
+        run: ./gradlew --no-daemon --console=plain :app:checkKoruFrondRuntimeArm64
 
   clippy:
     name: clippy

@@ -301,6 +301,63 @@ val koruNativeTasks = koruNativeProfiles.associate { profile ->
     }
 }
 
+// **Does the Frond engine compile for a phone?** `koru-frond-runtime` builds
+// QuickJS from C and generates its bindings with bindgen, because upstream
+// ships none for Android. Nothing in the app links it yet, so no other task
+// would notice it breaking. `koru.bat check-frond` runs this.
+//
+// It is a `cargo check`: the C is compiled and the bindings are generated, and
+// nothing is linked.
+tasks.register<Exec>("checkKoruFrondRuntimeArm64") {
+    group = "verification"
+    description = "Compiles the Frond engine (koru-frond-runtime) for Android arm64, without linking it."
+    workingDir(koruRepoRoot)
+
+    val target = koruNativeTargets.first { it.taskSuffix == "Arm64" }
+    val sdk = koruAndroidSdk.orNull.orEmpty()
+    val prebuilt = file("$sdk/ndk/$koruNdkVersion/toolchains/llvm/prebuilt/$koruHostTag")
+    val toolchain = prebuilt.resolve("bin")
+    val clang = toolchain.resolve("${target.clangPrefix}-clang$koruCommandSuffix")
+    val targetEnv = target.rustTarget.replace('-', '_')
+    val sysroot = prebuilt.resolve("sysroot").invariantSeparatorsPath
+
+    // bindgen loads libclang itself. An explicit LIBCLANG_PATH wins; then the
+    // NDK's own copy, whose folder differs per host (`bin` on Windows); then the
+    // LLVM installer's on Windows.
+    val libclangFolders = listOf(
+        prebuilt.resolve("lib"),
+        prebuilt.resolve("lib64"),
+        prebuilt.resolve("bin"),
+        prebuilt.resolve("musl/lib"),
+        file("C:/Program Files/LLVM/bin"),
+    )
+    val libclang = System.getenv("LIBCLANG_PATH")?.takeIf { it.isNotBlank() }
+        ?: libclangFolders.firstOrNull { folder ->
+            folder.listFiles().orEmpty().any { it.name.matches(Regex("(lib)?clang(-\\d+)?\\.(dll|dylib|so(\\.\\d+)*)")) }
+        }?.absolutePath
+
+    // The compiler's own headers (`stdbool.h`, `stddef.h`). libclang looks for
+    // them beside the program that loaded it, which here is a build script.
+    val builtins = prebuilt.resolve("lib/clang").listFiles().orEmpty()
+        .filter { it.resolve("include/stdbool.h").isFile }
+        .maxByOrNull { it.name.substringBefore('.').toIntOrNull() ?: 0 }
+
+    doFirst {
+        require(sdk.isNotBlank()) { "ANDROID_HOME or ANDROID_SDK_ROOT must name an Android SDK" }
+        require(clang.isFile) { "Android NDK compiler not found: $clang" }
+        require(builtins != null) { "the NDK's compiler headers were not found under $prebuilt/lib/clang" }
+        require(libclang != null) { "libclang was not found. Install LLVM, or set LIBCLANG_PATH to the folder holding it." }
+    }
+    environment("CC_$targetEnv", clang.absolutePath)
+    environment("AR_$targetEnv", toolchain.resolve("llvm-ar$koruExeSuffix").absolutePath)
+    environment(
+        "BINDGEN_EXTRA_CLANG_ARGS_$targetEnv",
+        "--target=${target.clangPrefix} \"--sysroot=$sysroot\" \"-resource-dir=${builtins?.invariantSeparatorsPath}\"",
+    )
+    libclang?.let { environment("LIBCLANG_PATH", it) }
+    commandLine("cargo", "check", "-p", "koru-frond-runtime", "--target", target.rustTarget, "--locked")
+}
+
 // The folder merge reads what the native tasks wrote, and the native-library
 // merge packages it, so both wait for them: an APK without its Rust library
 // starts and dies on the first call into it.

@@ -78,6 +78,29 @@ native_build() {
     (cd "$REPO_ROOT" && cargo build -p koru-mobile-ios --target "$TRIPLE" $FLAG) || exit $?
 }
 
+# **Does the Frond engine compile for an iPhone?** koru-frond-runtime builds
+# QuickJS from C and generates its bindings with bindgen, because upstream ships
+# none for iOS. The app does not link it yet, so no other command would notice it
+# breaking. A `cargo check`: nothing is linked. Xcode's own libclang is used
+# unless LIBCLANG_PATH names another.
+check_frond() {
+    rustup target list --installed 2>/dev/null | grep -qx "$RUST_TRIPLE_DEVICE" \
+        || fail "the Rust target $RUST_TRIPLE_DEVICE is missing. Run: rustup target add $RUST_TRIPLE_DEVICE"
+    SYSROOT=$(xcrun --sdk iphoneos --show-sdk-path) || fail "the iphoneos SDK was not found. Install Xcode's iOS platform."
+    if [ -z "${LIBCLANG_PATH:-}" ]; then
+        LIBCLANG_PATH="$(dirname "$(dirname "$(xcrun --find clang)")")/lib"
+        export LIBCLANG_PATH
+    fi
+    [ -f "$LIBCLANG_PATH/libclang.dylib" ] || fail "libclang.dylib is not in $LIBCLANG_PATH. Set LIBCLANG_PATH to the folder holding it."
+    # The compiler's own headers (stdbool.h). libclang looks for them beside the
+    # program that loaded it, which here is a build script.
+    BUILTINS=$(xcrun clang -print-resource-dir) || fail "clang could not name its resource directory."
+    echo "[koru] cargo check -p koru-frond-runtime --target $RUST_TRIPLE_DEVICE..."
+    (cd "$REPO_ROOT" \
+        && BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="--target=arm64-apple-ios \"--sysroot=$SYSROOT\" \"-resource-dir=$BUILTINS\"" \
+        cargo check -p koru-frond-runtime --target "$RUST_TRIPLE_DEVICE" --locked) || exit $?
+}
+
 # **The notices the app owes, and where its source is (MPL-2.0 §3.2)** — the
 # iOS half of Android's koruNotices task. The bundle's licenses/ gets Koru's
 # LICENSE and NOTICE, SOURCE.txt with https://github.com/koruworks/mono/tree/
@@ -718,6 +741,8 @@ usage: ./koru.sh <command> [arguments]
   native [--platform <name>]         build the Rust staticlib (both triples, or
                                      the one PLATFORM_NAME names; the Xcode
                                      build phase calls this)
+  check-frond                        compile the Frond engine for a device,
+                                     without linking it into the app
   notices [--dir <directory>]        write the open-source notices into the app
                                      bundle being built (the Xcode build phase
                                      calls this), or into <directory>
@@ -918,6 +943,10 @@ case "$COMMAND" in
             "") native_build "$RUST_TRIPLE_SIM"; native_build "$RUST_TRIPLE_DEVICE" ;;
             *) fail "unknown platform '$PLATFORM' (iphoneos or iphonesimulator)." ;;
         esac
+        ;;
+    check-frond)
+        ensure_rust
+        check_frond
         ;;
     build)
         if maybe_generate_contracts "${1:-}"; then shift; fi

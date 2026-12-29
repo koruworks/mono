@@ -93,6 +93,7 @@ if /i "%SUB%"=="run" goto do_run
 if /i "%SUB%"=="build" goto do_build
 if /i "%SUB%"=="test" goto do_test
 if /i "%SUB%"=="check" goto do_check
+if /i "%SUB%"=="check-frond" goto do_check_frond
 if /i "%SUB%"=="install" goto do_install
 if /i "%SUB%"=="launch" goto do_launch
 if /i "%SUB%"=="clean" goto do_clean
@@ -166,6 +167,10 @@ exit /b %ERRORLEVEL%
 if defined GENERATE_CONTRACTS call :generate_contracts
 if errorlevel 1 exit /b 1
 call gradlew.bat :app:compileDebugKotlin%ARGS%
+exit /b %ERRORLEVEL%
+
+:do_check_frond
+call gradlew.bat :app:checkKoruFrondRuntimeArm64%ARGS%
 exit /b %ERRORLEVEL%
 
 :do_clean
@@ -806,6 +811,7 @@ echo   run-prod            load .env.production HTTPS account settings, then run
 echo   build               build app\build\outputs\apk\debug\app-debug.apk
 echo   test                run Android unit tests
 echo   check               compile Kotlin without building the APK
+echo   check-frond         compile the Frond engine for arm64; links nothing
 echo   install             build and install without launching
 echo   clean-install       build, then erase and reinstall on an explicit exact --device
 echo   launch              launch the already-installed app

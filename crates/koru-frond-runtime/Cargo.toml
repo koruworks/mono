@@ -1,0 +1,22 @@
+[package]
+rust-version.workspace = true
+name = "koru-frond-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The sandboxed JavaScript engine behind a Frond, with no window, no Store and no drawing."
+
+# **Platform-neutral on purpose.** No winit, vello, koru-draw, Store or
+# koru-ai-core here: the phones are to run the same Fronds (TECHNICAL D3).
+#
+# `loader` only. `rust-alloc` and `allocator` stay off: with either, QuickJS
+# allocates through Rust and `set_memory_limit` no longer bounds it, which is
+# the 128 MiB promise. See guide/contributing/deps/RQUICKJS.md.
+[dependencies]
+rquickjs = { version = "=0.15.0", features = ["loader"] }
+
+# rquickjs-sys carries generated bindings for the desktop targets and none for
+# the phones, so these two run bindgen (libclang, plus the target's sysroot).
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+rquickjs = { version = "=0.15.0", features = ["bindgen"] }
