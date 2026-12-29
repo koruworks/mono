@@ -494,15 +494,15 @@ impl Frame {
             Kind::Text(t) => {
                 if let Some(layout) = &node.text {
                     let colour = node.look.ink.unwrap_or(t.ink).of(palette);
+                    let x = if t.at_end {
+                        inner.x + (inner.w - words_end(layout)).max(0.0)
+                    } else {
+                        inner.x
+                    };
                     match t.mode {
-                        TextMode::Wrap => scene::draw_layout(
-                            scene,
-                            transform,
-                            layout,
-                            inner.x,
-                            inner.y,
-                            Some(colour),
-                        ),
+                        TextMode::Wrap => {
+                            scene::draw_layout(scene, transform, layout, x, inner.y, Some(colour))
+                        }
                         // One line, centred on its line box in the height it
                         // was given.
                         TextMode::Single
@@ -518,7 +518,7 @@ impl Frame {
                                 scene,
                                 transform,
                                 layout,
-                                inner.x,
+                                x,
                                 y,
                                 Some(colour),
                             );
@@ -603,6 +603,18 @@ fn corners(el: &El, profile: crate::theme::Profile, r: Rect) -> vello::kurbo::Ro
         bottom_end,
         bottom_start,
     ))
+}
+
+/// How far right the words of `layout` reach. Not its width: lines read from
+/// the right may already stand away from its left side.
+pub(super) fn words_end(layout: &Layout<Brush>) -> f32 {
+    layout
+        .lines()
+        .map(|line| {
+            let line = line.metrics();
+            line.offset + line.advance - line.trailing_whitespace
+        })
+        .fold(0.0, f32::max)
 }
 
 fn line_height(t: &TextEl) -> f32 {

@@ -134,6 +134,11 @@ impl Manager {
     /// This process's window, when it is a Frond's.
     fn frond_window(&self) -> Option<ManagerView> {
         let frond = self.frond.clone()?;
+        // Classic Koru's window does this for the process it is in, and this
+        // process has none.
+        format::set_lang(koru_i18n::Lang::for_system(
+            koru_window::system_locale::system_locale().as_deref(),
+        ));
         let proxy = self.wake.clone();
         let wake = std::sync::Arc::new(move || {
             if let Some(proxy) = &proxy {

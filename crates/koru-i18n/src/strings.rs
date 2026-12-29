@@ -7058,13 +7058,14 @@ pub enum Key {
     FrondHasError,
     FrondChangeNotLoaded,
     FrondFolderUnreadable,
+    FrondStopped,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 5228] = [
+    pub const ALL: [Key; 5229] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -12293,6 +12294,7 @@ impl Key {
         Key::FrondHasError,
         Key::FrondChangeNotLoaded,
         Key::FrondFolderUnreadable,
+        Key::FrondStopped,
     ];
 }
 
@@ -31575,4 +31577,5 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::FrondHasError, en: "This Frond has an error", es: "Este Frond tiene un error", pt_br: "Este Frond tem um erro", de: "Dieser Frond hat einen Fehler", fr: "Ce Frond contient une erreur", ar: "في هذا Frond خطأ", zh_hans: "此 Frond 出现错误", ja: "この Frond でエラーが発生しました" },
     Row { key: Key::FrondChangeNotLoaded, en: "The last change couldn’t be loaded", es: "No se pudo cargar el último cambio", pt_br: "Não foi possível carregar a última alteração", de: "Die letzte Änderung konnte nicht geladen werden", fr: "La dernière modification n’a pas pu être chargée", ar: "تعذّر تحميل آخر تغيير", zh_hans: "无法加载最近的更改", ja: "最後の変更を読み込めませんでした" },
     Row { key: Key::FrondFolderUnreadable, en: "This Frond’s folder can’t be read", es: "No se puede leer la carpeta de este Frond", pt_br: "Não é possível ler a pasta deste Frond", de: "Der Ordner dieses Fronds kann nicht gelesen werden", fr: "Le dossier de ce Frond est illisible", ar: "تتعذّر قراءة مجلد هذا Frond", zh_hans: "无法读取此 Frond 的文件夹", ja: "この Frond のフォルダーを読み取れません" },
+    Row { key: Key::FrondStopped, en: "This Frond kept getting stuck, so Koru stopped it", es: "Este Frond se bloqueaba una y otra vez, así que Koru lo detuvo", pt_br: "Este Frond travava repetidamente, então o Koru o interrompeu", de: "Dieser Frond blieb immer wieder hängen, daher hat Koru ihn angehalten", fr: "Ce Frond se bloquait sans cesse, Koru l’a donc arrêté", ar: "استمر هذا Frond في التوقف عن الاستجابة، لذا أوقفه Koru", zh_hans: "此 Frond 反复卡住，因此 Koru 已将其停止", ja: "この Frond が繰り返し固まったため、Koru が停止しました" },
 ];

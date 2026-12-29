@@ -434,6 +434,8 @@ pub(crate) struct TextEl {
     pub mode: TextMode,
     /// A single line centred on its glyphs' ink rather than its line box.
     pub ink_centred: bool,
+    /// The words end where the box does. See [`El::words_at_end`].
+    pub at_end: bool,
 }
 
 pub(crate) struct IconEl {
@@ -596,6 +598,7 @@ pub fn text(content: impl Into<String>) -> El {
             weight: None,
             mode: TextMode::Single,
             ink_centred: false,
+            at_end: false,
         }),
     )
 }
@@ -1041,6 +1044,15 @@ impl El {
     pub fn ink_centred(mut self) -> Self {
         if let Kind::Text(t) = &mut self.kind {
             t.ink_centred = true;
+        }
+        self
+    }
+
+    /// Hold the words against the end of the box they are given, not its
+    /// start: a label in a window read from the right.
+    pub fn words_at_end(mut self) -> Self {
+        if let Kind::Text(t) = &mut self.kind {
+            t.at_end = true;
         }
         self
     }

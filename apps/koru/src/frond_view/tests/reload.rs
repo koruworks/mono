@@ -127,6 +127,34 @@ fn an_event_that_failed_stays_said_until_one_does_not() {
     desk.f.until(|f| code(f).is_none());
 }
 
+/// The window goes on without the Frond: its page can be written in, and it
+/// says why nothing else answers.
+#[test]
+fn a_frond_that_keeps_getting_stuck_leaves_the_page_usable() {
+    let script = BENCH[1].1.replace(
+        "return { ...state, token:",
+        "return (() => { while (true) {} })() ?? { ...state, token:",
+    );
+    let mut desk = Desk::over(&[BENCH[0], ("frond.js", script.as_str())]);
+    let a = desk.a.clone();
+    desk.pick(&a);
+    for _ in 0..3 {
+        let before = desk.f.view.snapshot.as_ref().unwrap().generation;
+        desk.f.press(lower::key("button", &["clear"]));
+        desk.f.until(|f| {
+            f.view.faults.halted || f.view.snapshot.as_ref().unwrap().generation > before
+        });
+        assert_eq!(code(&desk.f), Some("timed_out"));
+    }
+    assert!(desk.f.view.faults.halted);
+    assert!(said(&desk.f).contains("Koru stopped it"));
+    desk.click_editor();
+    assert!(desk.typed("Q", ModifiersState::empty()));
+    assert!(desk.words().contains('Q'));
+    desk.f.source.write("frond.js", BENCH[1].1);
+    desk.f.until(|f| f.view.faults.shown().is_none());
+}
+
 #[test]
 fn a_folder_that_goes_away_is_a_warning_and_no_more() {
     let mut desk = Desk::over(&BENCH);

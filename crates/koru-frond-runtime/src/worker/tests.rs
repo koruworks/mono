@@ -257,6 +257,55 @@ fn a_bad_file_and_a_bad_event_are_told_apart() {
     rig.tree();
 }
 
+/// The first two are started again at once; the third is one too many, and
+/// then nothing runs until there is something else to run.
+#[test]
+fn a_frond_that_keeps_getting_stuck_is_stopped_until_it_is_mended() {
+    let rig = Rig::new(COUNTING);
+    rig.open(FrondMockHost::small());
+    rig.tree();
+    for generation in 1..=2 {
+        rig.click(generation, "loop");
+        assert_eq!(rig.failure(), Code::TimedOut);
+        assert_eq!(rig.tree().0, generation + 1);
+    }
+    rig.click(3, "loop");
+    assert_eq!(rig.failure(), Code::TimedOut);
+    assert!(matches!(rig.next(), FromWorker::Halted));
+    rig.click(3, "b");
+    rig.open(FrondMockHost::empty());
+    rig.source
+        .write("frond.js", &COUNTING.replace("clicks: 0", "clicks: 7"));
+    assert_eq!(rig.recovered(), Stage::Run, "nothing before the new file");
+    assert_eq!(rig.tree(), (4, "7/0".into()));
+}
+
+/// One that cannot even start is not tried for ever, and *Retry* tries again.
+#[test]
+fn a_frond_that_never_starts_is_stopped_too() {
+    let stuck = COUNTING.replace("({ clicks: 0 })", "{ while (true) {} }");
+    let rig = Rig::new(&stuck);
+    for _ in 0..3 {
+        rig.open(FrondMockHost::small());
+        assert_eq!(rig.failure(), Code::TimedOut);
+    }
+    assert!(matches!(rig.next(), FromWorker::Halted));
+    rig.open(FrondMockHost::empty());
+    rig.worker.reload();
+    assert_eq!(rig.failure(), Code::TimedOut);
+}
+
+#[test]
+fn only_faults_close_together_stop_a_frond() {
+    let began = Instant::now();
+    let after = |seconds| began + Duration::from_secs(seconds);
+    let mut breaker = Breaker::default();
+    assert!(!breaker.trips(after(0)));
+    assert!(!breaker.trips(after(30)));
+    assert!(!breaker.trips(after(60)), "the first is a minute ago");
+    assert!(breaker.trips(after(89)));
+}
+
 #[test]
 fn a_change_is_acted_on_once_it_has_settled() {
     let files = |byte: u8| Seen::Files(blake3::hash(&[byte]));

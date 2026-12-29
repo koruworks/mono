@@ -12,6 +12,7 @@
 //! owner names that pair in [`Scope`] and the worker only carries it, so a
 //! message can be checked against the window it reaches.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -65,6 +66,9 @@ pub enum FromWorker {
     },
     /// What last failed at this stage is behind us.
     Recovered(Stage),
+    /// It was cut off too often, and runs no more until its folder changes or
+    /// [`FrondWorker::reload`]. Follows the failure that was one too many.
+    Halted,
 }
 
 /// Where a Frond failed. The two are kept apart because each has its own end:
@@ -133,6 +137,8 @@ impl FrondWorker {
                     watch: Watch::default(),
                     load_failed: false,
                     run_failed: None,
+                    breaker: Breaker::default(),
+                    halted: false,
                 }
                 .run(&inbox);
             })?;
@@ -224,6 +230,29 @@ fn look(source: &dyn FrondSource) -> (Seen, Option<FrondError>) {
     }
 }
 
+/// A script cut off this often in [`BREAKER_WINDOW`] is not started again by
+/// itself. One that throws is not counted: that costs nobody anything.
+const BREAKER_FAULTS: usize = 3;
+const BREAKER_WINDOW: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct Breaker(VecDeque<Instant>);
+
+impl Breaker {
+    /// A script was cut off at `now`. Whether that is one too many.
+    fn trips(&mut self, now: Instant) -> bool {
+        self.0.push_back(now);
+        while self
+            .0
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= BREAKER_WINDOW)
+        {
+            self.0.pop_front();
+        }
+        self.0.len() >= BREAKER_FAULTS
+    }
+}
+
 /// The load that is answering.
 struct Running {
     name: String,
@@ -250,6 +279,8 @@ struct Turn {
     /// What the window was told of and not yet told is over.
     load_failed: bool,
     run_failed: Option<Call>,
+    breaker: Breaker,
+    halted: bool,
 }
 
 impl Turn {
@@ -339,17 +370,34 @@ impl Turn {
 
     fn load_failed(&mut self, error: FrondError) {
         self.load_failed = true;
+        let code = error.code;
         self.fail(Stage::Load, error);
+        self.count(code);
+    }
+
+    /// Stop for good if this was cut off once too often.
+    fn count(&mut self, code: Code) {
+        if self.cancel.load(Ordering::Relaxed)
+            || !code.poisons_the_engine()
+            || !self.breaker.trips(Instant::now())
+        {
+            return;
+        }
+        self.halted = true;
+        self.running = None;
+        self.say(FromWorker::Halted);
     }
 
     /// A call of the running Frond failed. One that was cut off in the middle
     /// may have left anything half done, so that engine is not used again.
     fn call_failed(&mut self, call: Call, error: FrondError) {
-        if error.code.poisons_the_engine() {
+        let code = error.code;
+        if code.poisons_the_engine() {
             self.running = None;
         }
         self.run_failed = Some(call);
         self.fail(Stage::Run, error);
+        self.count(code);
     }
 
     fn load_recovered(&mut self) {
@@ -448,6 +496,12 @@ impl Turn {
     /// over once it has drawn. Whether it did. `asked` when that is because of
     /// the folder or the person, and not to replace an engine that was cut off.
     fn load(&mut self, asked: bool) -> bool {
+        if asked {
+            // Something else to run, or a person who wants to see it again.
+            self.breaker = Breaker::default();
+        } else if self.halted {
+            return false;
+        }
         let Some(data) = self.data.clone() else {
             return false;
         };
@@ -484,6 +538,7 @@ impl Turn {
         match loaded {
             Ok((running, commands, drawn)) => {
                 self.running = Some(running);
+                self.halted = false;
                 self.generation += 1;
                 self.load_recovered();
                 // A Frond that was mended has not failed at anything yet. One

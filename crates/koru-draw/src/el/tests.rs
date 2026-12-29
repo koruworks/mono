@@ -751,3 +751,35 @@ fn the_text_cache_lets_go_of_widths_no_longer_shown() {
         "the width on screen is still cached"
     );
 }
+
+/// Words held at the end of their box reach its end, in either script, and a
+/// line too long for it is cut as it always was.
+#[test]
+fn words_at_the_end_of_a_box_reach_it() {
+    use super::frame::words_end;
+    let mut engine = TextEngine::new();
+    for (words, fits) in [
+        ("Notes", true),
+        ("ملاحظات", true),
+        (&*"long ".repeat(80), false),
+    ] {
+        let tree = col("Column").child(text(words).truncate().words_at_end().fill());
+        let frame = tree.layout(
+            &mut engine,
+            &mut TextCache::default(),
+            Rect::new(0.0, 0.0, 200.0, 40.0),
+            FrameCx::root(),
+        );
+        let node = frame.nodes.iter().find(|node| node.text.is_some()).unwrap();
+        let reach = words_end(node.text.as_ref().unwrap());
+        assert!(
+            reach > 0.0 && reach <= node.rect.w + 0.5,
+            "{words}: {reach}"
+        );
+        assert_eq!(
+            reach < node.rect.w * 0.8,
+            fits && reach < 160.0,
+            "{words}: {reach}"
+        );
+    }
+}

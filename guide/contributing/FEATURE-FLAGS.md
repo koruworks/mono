@@ -338,8 +338,9 @@ agents hidden a canvas is **cards and images**
 
 ### `ENABLE_FROND` off
 
-- `koru --frond <folder>` is refused with exit code 2 before a Store, an Agent
-  or a window starts, and says which variable turns it on.
+- `koru --frond <folder>` and `koru --frond-check <folder>` are refused with exit
+  code 2 before a Store, an Agent or a window starts, and say which variable
+  turns them on.
 - No hint teaches `Ctrl+Shift+B`. An ordinary Koru window never answers to it,
   with the flag on or off.
 

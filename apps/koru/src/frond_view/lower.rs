@@ -254,6 +254,9 @@ pub(super) struct Lowered {
     pub targets: HashMap<el::Key, Target>,
     /// Where Tab stops, in reading order. A list is one stop.
     pub stops: Vec<el::Key>,
+    /// Each part's place when it is read out. The elements are in the order
+    /// they stand in from the left, which is not that in Arabic.
+    pub reading: HashMap<el::Key, usize>,
 }
 
 /// What Koru's own parts say when they have nothing to show.
@@ -271,6 +274,7 @@ pub(super) fn lower(
     engine: &mut TextEngine,
     width: f32,
     vacant: Vacant<'_>,
+    rtl: bool,
 ) -> Lowered {
     let mut lowering = Lowering {
         lists,
@@ -281,6 +285,8 @@ pub(super) fn lower(
         stops: Vec::new(),
         words: 0,
         in_row: false,
+        rtl,
+        reading: HashMap::new(),
     };
     let caption = tree.caption.as_ref().map(|node| lowering.node(node).fill());
     let el = lowering.node(&tree.root).fill();
@@ -289,6 +295,7 @@ pub(super) fn lower(
         el,
         targets: lowering.targets,
         stops: lowering.stops,
+        reading: lowering.reading,
     }
 }
 
@@ -301,6 +308,8 @@ struct Lowering<'a> {
     stops: Vec<el::Key>,
     /// The node being made is one of a row's, side by side with others.
     in_row: bool,
+    rtl: bool,
+    reading: HashMap<el::Key, usize>,
     /// Texts so far: they carry no id, so each is known by its place.
     words: usize,
 }
@@ -345,7 +354,78 @@ fn glyph(icon: IconName) -> char {
     }
 }
 
+/// **The one place a Frond is mirrored.** Koru's elements are laid out left to
+/// right, and the corners of a box are the only thing in them that says "start"
+/// (`koru-draw/src/el/frame.rs`, `corners`, and `el.rs`, `pad_x`). So for a
+/// language read from the right, what stands side by side is put in the other
+/// way round here, and what a column holds against its start is held against
+/// its end. When `el` learns to do this itself, this goes: both would turn a
+/// Frond back to front.
+///
+/// The parts of Koru in a Frond, its editor, tasks, tabs and window caption, are as
+/// they are in Classic Koru, which does not mirror them.
 impl Lowering<'_> {
+    /// `parts` side by side in reading order, each with whether it takes the
+    /// room that is left.
+    fn across(&self, el: el::El, mut parts: Vec<(el::El, bool)>) -> el::El {
+        if self.rtl {
+            // With nothing to fill it, a row starts at the far side.
+            if !parts.iter().any(|(_, fills)| *fills) {
+                parts.push((el::spacer(), true));
+            }
+            parts.reverse();
+        }
+        el.children(parts.into_iter().map(|(part, _)| part))
+    }
+
+    /// Words, held against the side they are read from however wide their box
+    /// is.
+    fn words(&self, words: el::El) -> el::El {
+        if self.rtl {
+            words.words_at_end()
+        } else {
+            words
+        }
+    }
+
+    /// Hold what a column has, against the side reading starts from.
+    fn held(&self, el: el::El, align: AlignTo, row: bool) -> el::El {
+        match align {
+            AlignTo::Center => el.items_center(),
+            AlignTo::Stretch => el.items_stretch(),
+            AlignTo::Start if self.rtl && !row => el.items_end(),
+            AlignTo::End if self.rtl && !row => el.items_start(),
+            AlignTo::Start => el.items_start(),
+            AlignTo::End => el.items_end(),
+        }
+    }
+}
+
+/// Whether a node in a row takes the room that is left in it.
+fn fills(node: &Node) -> bool {
+    match node {
+        Node::Column(stack) | Node::Row(stack) | Node::Box(stack) => stack.grow,
+        Node::Text(text) => text.grow,
+        Node::Spacer(_)
+        | Node::Input(_)
+        | Node::VirtualList(_)
+        | Node::Scroll(_)
+        | Node::TabStrip(_)
+        | Node::HostSlot(_) => true,
+        Node::Divider(_) | Node::Icon(_) | Node::Badge(_) | Node::Button(_) | Node::Split(_) => {
+            false
+        }
+    }
+}
+
+impl Lowering<'_> {
+    /// `at` comes next when the window is read out.
+    fn read(&mut self, at: el::Key) -> el::Key {
+        let next = self.reading.len();
+        self.reading.entry(at).or_insert(next);
+        at
+    }
+
     fn node(&mut self, node: &Node) -> el::El {
         match node {
             Node::Column(stack) => self.stack(el::col("Frond column"), stack, false),
@@ -381,13 +461,9 @@ impl Lowering<'_> {
     fn stack(&mut self, mut el: el::El, stack: &Stack, row: bool) -> el::El {
         el = el.gap(space(stack.gap.unwrap_or(Gap::None)));
         el = el.pad(space(stack.pad.unwrap_or(Gap::None)));
-        el = match stack.align {
-            None => el,
-            Some(AlignTo::Start) => el.items_start(),
-            Some(AlignTo::Center) => el.items_center(),
-            Some(AlignTo::End) => el.items_end(),
-            Some(AlignTo::Stretch) => el.items_stretch(),
-        };
+        if let Some(align) = stack.align {
+            el = self.held(el, align, row);
+        }
         el = match stack.fill {
             None => el,
             Some(Fill::Ground) => el.bg(Surface::Ground),
@@ -403,36 +479,41 @@ impl Lowering<'_> {
         if stack.grow {
             el = el.fill();
         }
+        let mut children = Vec::with_capacity(stack.children.len() + 1);
         for child in &stack.children {
             self.in_row = row;
-            let child = self.node(child);
-            el = el.child(child);
+            children.push((self.node(child), fills(child)));
         }
-        el
+        if row {
+            self.across(el, children)
+        } else {
+            el.children(children.into_iter().map(|(child, _)| child))
+        }
     }
 
     fn split(&mut self, split: &Split) -> el::El {
-        let mut el = el::row("Frond split").items_stretch();
+        let mut sides = Vec::with_capacity(3);
         for (index, child) in split.children.iter().enumerate() {
             self.in_row = false;
             let side = el::col("Frond split side")
                 .items_stretch()
                 .child(self.node(child).fill());
-            el = el.child(match (index, split.width, split.ratio) {
+            let side = match (index, split.width, split.ratio) {
                 (0, Some(width), _) => side.w(el::Length::Runtime(width, "frond width")),
                 (_, Some(_), _) | (_, _, None) => side.fill(),
                 (0, None, Some(ratio)) => side.fill_weight(ratio),
                 (_, None, Some(ratio)) => side.fill_weight(1.0 - ratio),
-            });
+            };
+            sides.push((side, true));
             if index == 0 && split.divider {
-                el = el.child(el::divider(Line::Divider));
+                sides.push((el::divider(Line::Divider), false));
             }
         }
-        el
+        self.across(el::row("Frond split").items_stretch(), sides)
     }
 
     fn scroll(&mut self, scroll: &Scroll) -> el::El {
-        let at = key("scroll", &[&scroll.id]);
+        let at = self.read(key("scroll", &[&scroll.id]));
         let state = self.lists.panel(&scroll.id);
         self.targets.insert(at, Target::Scroll(scroll.id.clone()));
         let mut el = el::scroll_y("Frond scroll")
@@ -461,7 +542,7 @@ impl Lowering<'_> {
     }
 
     fn tabs(&mut self, strip: &TabStrip) -> el::El {
-        let at = key("tabs", &[&strip.id]);
+        let at = self.read(key("tabs", &[&strip.id]));
         self.targets.insert(at, Target::Tabs);
         let el = el::row(TABS)
             .h(TABS_H)
@@ -472,7 +553,7 @@ impl Lowering<'_> {
     }
 
     fn editor(&mut self, slot: &HostSlot) -> el::El {
-        let at = key("editor", &[&slot.id]);
+        let at = self.read(key("editor", &[&slot.id]));
         self.targets.insert(at, Target::Editor);
         let el = el::col(EDITOR)
             .fill()
@@ -489,7 +570,7 @@ impl Lowering<'_> {
     }
 
     fn tasks(&mut self, slot: &HostSlot) -> el::El {
-        let at = key("tasks", &[&slot.id]);
+        let at = self.read(key("tasks", &[&slot.id]));
         self.targets.insert(at, Target::Tasks);
         let el = el::col(TASKS)
             .fill()
@@ -520,7 +601,7 @@ impl Lowering<'_> {
 
     /// The window draws the field and its words here.
     fn input(&mut self, input: &Input) -> el::El {
-        let at = key("input", &[&input.id]);
+        let at = self.read(key("input", &[&input.id]));
         self.targets.insert(at, Target::Input(input.id.clone()));
         self.stops.push(at);
         let el = el::row(INPUT)
@@ -548,33 +629,35 @@ impl Lowering<'_> {
             })
             .ink(ink(text.ink.unwrap_or(TextInk::Primary)));
         el = if text.wrap { el.wrap() } else { el.truncate() };
-        if text.grow {
-            el = el.fill();
-        }
         self.words += 1;
-        el.id(key("text", &[&self.words.to_string()]))
+        let at = self.read(key("text", &[&self.words.to_string()]));
+        el = el
+            .id(at)
             .semantics(match role {
                 TextRole::Title | TextRole::Heading => el::Role::Heading,
                 TextRole::Body | TextRole::Label | TextRole::Meta => el::Role::Group,
             })
-            .name_text(text.text.clone())
+            .name_text(text.text.clone());
+        let el = self.words(el);
+        if text.grow { el.fill() } else { el }
     }
 
     fn badge(&mut self, badge: &Badge) -> el::El {
         self.words += 1;
+        let at = self.read(key("text", &[&self.words.to_string()]));
         chip(
             self.engine,
             &badge.label,
             badge.tone.unwrap_or(Tone::Neutral),
         )
         .semantic()
-        .id(key("text", &[&self.words.to_string()]))
+        .id(at)
         .semantics(el::Role::Group)
         .name_text(badge.label.clone())
     }
 
     fn button(&mut self, button: &Button) -> el::El {
-        let at = key("button", &[&button.id]);
+        let at = self.read(key("button", &[&button.id]));
         self.targets.insert(at, Target::Button(button.id.clone()));
         if !button.disabled {
             self.stops.push(at);
@@ -599,7 +682,7 @@ impl Lowering<'_> {
     }
 
     fn list(&mut self, list: &VirtualList) -> el::El {
-        let at = key("list", &[&list.id]);
+        let at = self.read(key("list", &[&list.id]));
         if list.items.is_empty() {
             return self.empty(list, at);
         }
@@ -638,7 +721,7 @@ impl Lowering<'_> {
 
     fn row(&mut self, list: &VirtualList, index: usize) -> el::El {
         let row: &VirtualRow = &list.items[index];
-        let at = row_key(&list.id, &row.id);
+        let at = self.read(row_key(&list.id, &row.id));
         self.targets.insert(
             at,
             Target::Row {
@@ -647,7 +730,7 @@ impl Lowering<'_> {
             },
         );
         let depth = f32::from(row.depth.min(DEEPEST_INDENT));
-        let mut el = el::row(if row.selected {
+        let el = el::row(if row.selected {
             CHOSEN
         } else {
             "Frond list row"
@@ -669,13 +752,14 @@ impl Lowering<'_> {
             Some(more) => format!("{}, {more}", row.label),
             None => row.label.clone(),
         });
+        let mut parts = Vec::with_capacity(6);
         if row.depth > 0 {
-            el =
-                el.child(el::row("Row indent").w(el::Length::Runtime(depth * INDENT, "row depth")));
+            let indent = el::Length::Runtime(depth * INDENT, "row depth");
+            parts.push((el::row("Row indent").w(indent), false));
         }
         let mut lane = el::row("Row arrow").w(ARROW_LANE).items_center();
         if row.has_children {
-            let arrow = key("arrow", &[&list.id, &row.id]);
+            let arrow = self.read(key("arrow", &[&list.id, &row.id]));
             self.targets.insert(
                 arrow,
                 Target::Arrow {
@@ -698,6 +782,8 @@ impl Lowering<'_> {
                     el::icon(
                         if row.expanded {
                             icons::CARET_DOWN
+                        } else if self.rtl {
+                            icons::CARET_LEFT
                         } else {
                             icons::CARET_RIGHT
                         },
@@ -707,37 +793,42 @@ impl Lowering<'_> {
                     .ink(Ink::Secondary),
                 );
         }
-        el = el.child(lane);
+        parts.push((lane, false));
         if let Some(icon) = row.icon {
-            el = el.child(
-                el::icon(glyph(icon), theme::IconSize::S)
-                    .decorative()
-                    .ink(Ink::Secondary),
-            );
+            let icon = el::icon(glyph(icon), theme::IconSize::S)
+                .decorative()
+                .ink(Ink::Secondary);
+            parts.push((icon, false));
         }
         let label = el::text(row.label.clone())
             .role(roles::ROW)
             .ink(Ink::Primary)
             .truncate();
-        el = match (&row.secondary, list.density.unwrap_or(Density::Compact)) {
-            (None, _) => el.child(label.fill()),
+        let label = self.words(label);
+        match (&row.secondary, list.density.unwrap_or(Density::Compact)) {
+            (None, _) => parts.push((label.fill(), true)),
             (Some(more), density) => {
                 let more = el::text(more.clone())
                     .role(roles::META)
                     .ink(Ink::Hint)
                     .truncate();
                 match density {
-                    Density::Compact => el.child(label.fill()).child(more),
+                    Density::Compact => {
+                        parts.push((label.fill(), true));
+                        parts.push((more, false));
+                    }
                     Density::Comfortable => {
-                        el.child(el::col("Row words").fill().child(label).child(more))
+                        let both = el::col("Row words").fill().child(label);
+                        parts.push((both.child(self.words(more)), true));
                     }
                 }
             }
-        };
-        if let Some(badge) = &row.badge {
-            el = el.child(chip(self.engine, badge, Tone::Neutral).decorative());
         }
-        el
+        if let Some(badge) = &row.badge {
+            let badge = chip(self.engine, badge, Tone::Neutral).decorative();
+            parts.push((badge, false));
+        }
+        self.across(el, parts)
     }
 }
 

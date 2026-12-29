@@ -177,6 +177,9 @@ pub(super) fn describe(frame: &Frame, index: usize, el: &El, record: &mut Record
             if t.ink_centred {
                 record.property("centred", "on its ink", "El::ink_centred");
             }
+            if t.at_end {
+                record.property("words", "at the end", "El::words_at_end");
+            }
             if let Some(lines) = node.lines() {
                 record.property("lines", lines, "measured layout");
             }

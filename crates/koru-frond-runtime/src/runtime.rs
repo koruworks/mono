@@ -88,6 +88,13 @@ impl Watchdog {
     }
 }
 
+// How often the engine has asked whether to go on: once in so many calls and
+// turns of a loop, so it counts what a script did on any machine.
+#[cfg(test)]
+thread_local! {
+    static WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The Frond's own functions and state, held between calls.
 struct Script {
     koru: Persistent<Object<'static>>,
@@ -195,7 +202,11 @@ impl FrondEngine {
             cancel,
         };
         let watching = watchdog.clone();
-        runtime.set_interrupt_handler(Some(Box::new(move || watching.expired())));
+        runtime.set_interrupt_handler(Some(Box::new(move || {
+            #[cfg(test)]
+            WORK.set(WORK.get() + 1);
+            watching.expired()
+        })));
         let context = Context::full(&runtime).map_err(unavailable)?;
         let mut engine = Self {
             script: None,

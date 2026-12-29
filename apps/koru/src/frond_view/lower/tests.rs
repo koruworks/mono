@@ -48,10 +48,14 @@ struct Drawn {
 }
 
 fn draw(tree: &FrondTree, lists: &mut Lists) -> Drawn {
+    draw_in(tree, lists, false)
+}
+
+fn draw_in(tree: &FrondTree, lists: &mut Lists, rtl: bool) -> Drawn {
     let mut engine = TextEngine::new();
     let mut cache = el::TextCache::default();
     lists.follow(tree, VIEW.h);
-    let lowered = lower(tree, lists, &mut engine, VIEW.w, Vacant::default());
+    let lowered = lower(tree, lists, &mut engine, VIEW.w, Vacant::default(), rtl);
     let frame = lowered
         .el
         .layout(&mut engine, &mut cache, VIEW, el::FrameCx::root());
@@ -145,4 +149,86 @@ fn an_empty_list_says_so_and_takes_no_keyboard() {
 fn ids_that_only_look_alike_joined_are_different_keys() {
     assert_ne!(row_key("ab", "c"), row_key("a", "bc"));
     assert_ne!(key("row", &["a"]), key("arrow", &["a"]));
+}
+
+fn node(json: &str) -> FrondTree {
+    FrondTree::parse(&format!("{{\"root\":{json}}}")).unwrap().0
+}
+
+/// Everything a Frond lays out itself, both ways round. The same widths, from
+/// the other side.
+#[test]
+fn a_language_read_from_the_right_turns_the_frond_round() {
+    let tree = node(
+        r#"{ "type": "Split", "width": 120, "divider": true, "children": [
+            { "type": "Column", "align": "stretch", "children": [
+                { "type": "Text", "text": "Short" },
+                { "type": "Row", "children": [
+                    { "type": "Button", "id": "one", "label": "One" },
+                    { "type": "Button", "id": "two", "label": "Two" } ] },
+                { "type": "Row", "children": [
+                    { "type": "Text", "text": "Grown", "grow": true },
+                    { "type": "Button", "id": "last", "label": "Last" } ] } ] },
+            { "type": "Column", "align": "stretch", "children": [
+                { "type": "Column", "align": "start", "children": [
+                    { "type": "Text", "text": "Held" } ] },
+                { "type": "VirtualList", "id": "docs", "items": [
+                    { "id": "a", "label": "A", "icon": "page", "hasChildren": true, "badge": "3" },
+                    { "id": "b", "label": "B", "depth": 2, "hasChildren": true } ] } ] } ] }"#,
+    );
+    let ltr = draw_in(&tree, &mut Lists::default(), false);
+    let rtl = draw_in(&tree, &mut Lists::default(), true);
+    assert_eq!(rtl.frame.diagnostics, ltr.frame.diagnostics);
+    assert_eq!(rtl.frame.diagnostics, []);
+    let button = |id| key("button", &[id]);
+    let text = |n: &str| key("text", &[n]);
+    let arrow = |id| key("arrow", &["docs", id]);
+    for at in [
+        button("one"),
+        button("two"),
+        button("last"),
+        text("1"),
+        text("2"),
+        text("3"),
+        arrow("a"),
+        arrow("b"),
+    ] {
+        let there = ltr.frame.node(at).unwrap().rect;
+        let here = rtl.frame.node(at).unwrap().rect;
+        assert!(here.w > 0.0 && here.h > 0.0, "{at:?}: {here:?}");
+        let mirrored = VIEW.w - there.x - there.w;
+        assert!((here.w - there.w).abs() < 0.5, "{at:?}: {here:?} {there:?}");
+        assert!(
+            (here.x - mirrored).abs() < 1.5,
+            "{at:?}: {here:?} {there:?}"
+        );
+        assert!((here.y - there.y).abs() < 0.5, "{at:?}");
+    }
+    assert_eq!(
+        ltr.lowered.stops, rtl.lowered.stops,
+        "Tab goes the same way"
+    );
+}
+
+/// A name too long for its row is cut, not pushed out of it.
+#[test]
+fn a_long_name_stays_in_its_row_either_way() {
+    let long = "A very long page name ".repeat(20);
+    let tree = node(&format!(
+        r#"{{ "type": "VirtualList", "id": "docs", "items": [
+            {{ "id": "a", "label": "{long}", "icon": "page", "badge": "3" }},
+            {{ "id": "b", "label": "{long}", "secondary": "Folder" }} ] }}"#
+    ));
+    for rtl in [false, true] {
+        let drawn = draw_in(&tree, &mut Lists::default(), rtl);
+        assert!(drawn.frame.diagnostics.is_empty());
+        for node in &drawn.frame.nodes {
+            let r = node.rect;
+            assert!(
+                r.x >= -0.5 && r.x + r.w <= VIEW.w + 0.5 && !node.overflow,
+                "{}: {r:?}, {rtl}",
+                node.name
+            );
+        }
+    }
 }

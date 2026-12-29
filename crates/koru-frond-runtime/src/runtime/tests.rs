@@ -357,6 +357,52 @@ fn a_reload_goes_on_from_the_state_or_starts_over() {
     engine.render().unwrap();
 }
 
+/// Ten times the pages is ten times the work for each letter typed in the
+/// starter's field, and not a hundred. Counted: the engine's own steps, the
+/// rows converted and the nodes checked.
+#[test]
+fn filtering_five_thousand_pages_is_ten_times_the_work_of_five_hundred() {
+    let typed = |pages: u32| {
+        let files = MemoryFrondSource::new([
+            (
+                "manifest.json",
+                include_str!("../../../../examples/fronds/research-lab/manifest.json"),
+            ),
+            (
+                "frond.js",
+                include_str!("../../../../examples/fronds/research-lab/frond.js"),
+            ),
+        ]);
+        let mut engine = FrondEngine::start(
+            Arc::new(Bundle::load(&files).unwrap()),
+            Arc::new(FrondMockHost::flat(pages).snapshot()),
+            Arc::default(),
+        )
+        .unwrap();
+        let before = WORK.get();
+        let (mut rows, mut nodes) = (0, 0);
+        for at in 0..40 {
+            let value = if at % 2 == 0 { "p" } else { "page" };
+            engine
+                .event(&FrondEvent::Input {
+                    id: "filter".into(),
+                    value: value.into(),
+                })
+                .unwrap();
+            let (_, counts) = engine.render().unwrap();
+            rows += counts.rows;
+            nodes += counts.nodes;
+        }
+        assert_eq!(rows, 40 * pages as usize, "every page has a P in it");
+        (WORK.get() - before, nodes)
+    };
+    let (few, few_nodes) = typed(500);
+    let (many, many_nodes) = typed(5000);
+    assert_eq!(few_nodes, many_nodes);
+    assert!(few >= 5, "enough was counted: {few}");
+    assert!(many <= few * 13, "{many} against {few}");
+}
+
 #[test]
 fn a_slot_needs_its_capability() {
     let script = "export const init = () => ({});

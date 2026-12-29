@@ -28,6 +28,7 @@ const STARTER: [(&str, &str); 3] = [
     ),
 ];
 
+mod access;
 mod reload;
 mod slots;
 mod tasks;

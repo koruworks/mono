@@ -119,6 +119,8 @@ pub(crate) fn check(dir: &std::path::Path) -> i32 {
 struct Faults {
     load: Option<FrondError>,
     run: Option<FrondError>,
+    /// The last of them was one too many, and nothing runs now.
+    halted: bool,
 }
 
 impl Faults {
@@ -141,7 +143,15 @@ impl Faults {
             };
             (title, error)
         });
-        load.or_else(|| Some((Key::FrondHasError, self.run.as_ref()?)))
+        let (title, error) = load.or_else(|| Some((Key::FrondHasError, self.run.as_ref()?)))?;
+        Some((
+            if self.halted {
+                Key::FrondStopped
+            } else {
+                title
+            },
+            error,
+        ))
     }
 }
 
@@ -229,6 +239,7 @@ pub struct FrondView {
     frame: el::Frame,
     targets: HashMap<el::Key, Target>,
     stops: Vec<el::Key>,
+    reading: HashMap<el::Key, usize>,
 
     viewport: (f32, f32),
     pointer: (f32, f32),
@@ -286,6 +297,7 @@ impl FrondView {
             frame,
             targets: HashMap::new(),
             stops: Vec::new(),
+            reading: HashMap::new(),
             viewport: SIZE.0,
             pointer: (-1.0, -1.0),
             maximized: false,
@@ -385,6 +397,7 @@ impl FrondView {
                             "frond drew"
                         );
                     }
+                    self.faults.halted = false;
                     self.snapshot = Some(snapshot);
                 }
                 FromWorker::Commands(asked) => commands.extend(asked),
@@ -394,6 +407,15 @@ impl FrondView {
                     error,
                 } => self.failed(generation, stage, error),
                 FromWorker::Recovered(stage) => *self.faults.at(stage) = None,
+                FromWorker::Halted => {
+                    self.faults.halted = true;
+                    tracing::warn!(
+                        target: "koru::frond",
+                        frond_id = %self.frond.id,
+                        reason_code = "halted",
+                        "frond stopped"
+                    );
+                }
             }
         }
         // After the tree that came with them, which may be the first to have
@@ -434,18 +456,23 @@ impl FrondView {
     }
 
     fn failed(&mut self, generation: u64, stage: Stage, error: FrondError) {
-        // The code and the place, never what the script said: that can hold a
-        // document's title.
-        tracing::warn!(
-            target: "koru::frond",
-            frond_id = %self.frond.id,
-            generation,
-            reason_code = error.code.as_str(),
-            line = error.at.as_ref().map(|at| at.line),
-            column = error.at.as_ref().map(|at| at.column),
-            "frond failed"
-        );
+        // The same again, at every letter typed say, is not news.
+        let known = self.faults.at(stage).as_ref();
+        if known.is_none_or(|known| (known.code, &known.at) != (error.code, &error.at)) {
+            // The code and the place, never what the script said: that can
+            // hold a document's title.
+            tracing::warn!(
+                target: "koru::frond",
+                frond_id = %self.frond.id,
+                generation,
+                reason_code = error.code.as_str(),
+                line = error.at.as_ref().map(|at| at.line),
+                column = error.at.as_ref().map(|at| at.column),
+                "frond failed"
+            );
+        }
         *self.faults.at(stage) = Some(error);
+        self.faults.halted = false;
         self.reloaded = None;
     }
 
@@ -528,10 +555,12 @@ impl FrondView {
                         .then(|| host_slots::nothing_open(self.lang)),
                     tasks: self.tasks.notice().map(|key| t(self.lang, key)),
                 },
+                self.lang.is_rtl(),
             );
             own = lowered.caption;
             self.targets = lowered.targets;
             self.stops = lowered.stops;
+            self.reading = lowered.reading;
             lowered.el
         } else if let Some((_, error)) = self.faults.shown() {
             self.stops = vec![RETRY, COPY];
@@ -929,7 +958,13 @@ impl FrondView {
                 return true;
             }
             NamedKey::ArrowRight | NamedKey::ArrowLeft => {
-                self.toggle(&id, at, Some(key == NamedKey::ArrowRight));
+                // The way the arrow of a shut folder points.
+                let onward = if self.lang.is_rtl() {
+                    NamedKey::ArrowLeft
+                } else {
+                    NamedKey::ArrowRight
+                };
+                self.toggle(&id, at, Some(key == onward));
                 return true;
             }
             _ => return false,
@@ -1098,12 +1133,31 @@ impl FrondView {
         };
         Some(
             out.with_children(
-                node.children
-                    .iter()
+                self.in_reading_order(&node.children)
                     .filter_map(|child| self.published(cx, child))
                     .collect(),
             ),
         )
+    }
+
+    /// The parts of a Frond as they are read, which in Arabic is not the order
+    /// they stand in. What Koru draws around them stays where it is.
+    fn in_reading_order<'a>(
+        &self,
+        nodes: &'a [el::SemNode],
+    ) -> impl Iterator<Item = &'a el::SemNode> {
+        let place = |node: &el::SemNode| self.reading.get(&node.key?).copied();
+        let mut own: Vec<_> = nodes.iter().filter(|node| place(node).is_some()).collect();
+        own.sort_by_key(|node| place(node));
+        let mut own = own.into_iter();
+        let mut out = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            out.push(match place(node) {
+                Some(_) => own.next().unwrap_or(node),
+                None => node,
+            });
+        }
+        out.into_iter()
     }
 
     fn tasks_context(&self, cx: &Shell) -> crate::tasks_view::accessibility::Context {
@@ -1962,9 +2016,7 @@ impl View for FrondView {
     fn semantics(&self, view: ViewSlot, _scope: accessibility::Scope) -> Vec<SemanticNode> {
         let cx = self.shell(view);
         let children = self
-            .frame
-            .semantics()
-            .iter()
+            .in_reading_order(&self.frame.semantics())
             .filter_map(|node| self.published(&cx, node))
             .collect();
         vec![
