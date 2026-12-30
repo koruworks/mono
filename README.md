@@ -1,12 +1,13 @@
 # <a href="https://www.koru.do/en#demo"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="https://static.koru.do/web/koru-readme-hero-0d4908ec.gif"><img src=".github/readme/hero.webp" width="100%" alt="Koru - One space for you and your AI. Follow the Atlas launch from a brief and tasks to trail photos, AI chat, and a draft email from Remy."></picture></a>
 
 <p align="center">
-  <strong>Koru is a free, open-source workspace for notes, tasks, files, and AI.</strong><br>
-  Write offline without an account. Bring the AI tools you already use.
+  <strong>Write notes, manage tasks and give AI bots the context they need.</strong><br>
+  Bring your own AI subscription. Koru is free forever on your computer.
 </p>
 
 <p align="center">
-  <a href="https://www.koru.do/en/download"><strong>Download</strong></a> ·
+  <a href="https://www.koru.do/en/download"><strong>Download Koru</strong></a> ·
+  <a href="https://www.koru.do/en#demo">Try the Atlas demo</a> ·
   <a href="guide/user/USERGUIDE.md">Guide</a> ·
   <a href="#build-and-run-from-a-fresh-clone">Build</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
@@ -17,24 +18,24 @@
     <td width="50%" valign="top">
       <img src=".github/readme/bots.webp" width="100%" alt="Remy drafts a launch email about using Atlas maps without a signal">
       <p><strong><a href="guide/user/USERGUIDE.md#bot-conversations">Bots</a></strong><br>
-      Ask a Bot to draft an email from your brief.</p>
+      Give Remy the launch brief and ask for an email draft.</p>
     </td>
     <td width="50%" valign="top">
       <img src=".github/readme/tasks.webp" width="100%" alt="Atlas launch checklist with two tasks complete and three still open">
       <p><strong><a href="guide/user/USERGUIDE.md#the-tasks-rail">Tasks</a></strong><br>
-      See what's due today across all your notes.</p>
+      Turn next steps in your notes into a launch checklist.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <img src=".github/readme/agents.webp" width="100%" alt="Claude Code reads the same Atlas checklist through Koru's MCP server">
       <p><strong><a href="guide/user/CLAUDE_MCP.md#claude-code-codex-and-gemini">MCP</a></strong><br>
-      Let Claude Code or Codex check your task list.</p>
+      Check your launch tasks from Claude Code or Codex.</p>
     </td>
     <td width="50%" valign="top">
       <img src=".github/readme/files.webp" width="100%" alt="Claude suggests the lake photo because the open sky leaves room for a headline">
-      <p><strong><a href="guide/user/USERGUIDE.md#chatting-with-a-local-agent">AI Chats</a></strong><br>
-      Ask which photo leaves room for a headline.</p>
+      <p><strong><a href="guide/user/USERGUIDE.md#chatting-with-a-local-agent">AI Chat</a></strong><br>
+      Ask Claude which trail photo has room for a headline.</p>
     </td>
   </tr>
 </table>
@@ -44,26 +45,57 @@
 
 ## Get started
 
+Koru is an open-source workspace for Windows, macOS and Linux. You can work
+offline without a Koru account.
 [Download the stable release](https://github.com/koruworks/mono/releases/latest)
-for Windows, macOS, or Linux. To try the latest changes, use the
-[nightly build](https://github.com/koruworks/mono/releases/tag/nightly).
+or try the [nightly build](https://github.com/koruworks/mono/releases/tag/nightly).
 
 - **Bring your notes.** [Import](guide/user/USERGUIDE.md#importing-content)
-  from Evernote, OneNote, Notion, Google Docs, Markdown, or TextBundle.
+  from Evernote, OneNote, Notion, Google Docs, Markdown or TextBundle.
   Export your documents as Markdown or TextBundle anytime.
-- **Write or dictate.** Add tables, images, checklists, and diagrams to a
-  [document](guide/user/USERGUIDE.md#documents). [Koru Voice](guide/user/USERGUIDE.md#dictating)
-  turns speech into text on your device.
-- **Choose how to sync.** Keep your work on one device, sync directly between
-  linked devices, or sign in to [Koru Cloud](guide/user/USERGUIDE.md#koru-cloud).
-  You can read and edit offline. Online AI services still need a connection.
-- **Connect your AI.** Koru's built-in Model Context Protocol (MCP) server
-  lets an agent read and edit your workspace. See the guides for
-  [Claude](guide/user/CLAUDE_MCP.md), [ChatGPT and Codex](guide/user/CHATGPT_MCP.md),
-  and [Ollama](guide/user/OLLAMA_LOCAL_MCP.md).
-- **Set up a weekly review.** Ask a Bot to check your open tasks every Friday
-  and flag anything overdue. Manage the schedule in
-  [Routines](guide/user/USERGUIDE.md#a-bots-routines).
+- **Write a brief.** Add tables and diagrams to a [document](guide/user/USERGUIDE.md#documents),
+  link to your research and [attach photos or PDFs](guide/user/USERGUIDE.md#attachments-and-files-in-a-page).
+  On Windows and Mac, [Koru Voice](guide/user/USERGUIDE.md#dictating) turns
+  speech into text on your device.
+- **Track next steps.** Add "Test maps in airplane mode" to the brief and
+  set it for today. Check it off in [Today](guide/user/USERGUIDE.md#the-tasks-rail)
+  and Koru marks it complete in the brief too.
+- **Keep projects separate.** Use [profiles](guide/user/USERGUIDE.md#profiles-and-workspaces)
+  for work and personal projects. Each can hold multiple workspaces.
+
+## Put your AI subscription to work
+
+Open Claude or Codex in a tab beside your notes. Give a Bot a role and add
+the launch brief to its [Library](guide/user/USERGUIDE.md#a-bots-library)
+so you don't have to paste it into each conversation. Use **Access** to
+choose which pages it can edit.
+
+- **Prepare a launch update.** Bring your research and marketing Bots into
+  [one Room](guide/user/USERGUIDE.md#working-with-several-bots) to review the
+  brief together. Ask one to flag missing details and the other to draft the email.
+- **Schedule a briefing.** Create a [Routine](guide/user/USERGUIDE.md#a-bots-routines)
+  by asking a Bot, "Every weekday at 9 AM, check the launch checklist.
+  Tell me what's overdue, what's due today and what needs my decision."
+- **Work from another app.** Connect an agent through Koru's
+  [Model Context Protocol (MCP) server](https://www.koru.do/en/developers/mcp)
+  to read the brief or add a task from your terminal. See the setup guides for
+  [Claude](guide/user/CLAUDE_MCP.md), [ChatGPT and Codex](guide/user/CHATGPT_MCP.md)
+  and [Ollama](guide/user/OLLAMA_LOCAL_MCP.md). Online AI services need an
+  internet connection.
+
+[Koru Teams](https://www.koru.do/en#teams) is in development. The demo
+previews how people and Bots will share a brief, checklist and chat.
+
+## Work locally or add Koru Cloud
+
+Keep your work on one device or sync directly between linked devices for free
+when both are online. [Koru Cloud](https://www.koru.do/en/pricing) lets you
+sync even when your devices are online at different times. The free plan
+includes unlimited note sync and 1 GB for files and attachments.
+
+In the [Windows preview](guide/user/USERGUIDE.md#moving-a-bot-to-the-cloud-on-windows),
+you can move a Bot to a paid [Cloud Compute](https://www.koru.do/en/pricing#compute)
+plan so its Routines can run while your computer is off.
 
 <details>
 <summary><strong>Platform support and experimental features</strong></summary>
