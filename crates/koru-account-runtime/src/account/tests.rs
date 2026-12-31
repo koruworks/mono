@@ -4,6 +4,7 @@ use super::*;
 mod cloud;
 mod cloud_document;
 mod cloud_sync;
+mod compute;
 
 #[test]
 fn move_key_survives_key_rotation_and_binds_account_mode_and_scope() {

@@ -174,3 +174,6 @@ pub(super) fn wire_provider_account(account: ProviderAccount) -> wire::PodProvid
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod tests;
