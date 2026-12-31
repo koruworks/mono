@@ -5,6 +5,7 @@ mod account;
 pub(super) mod billing;
 pub(super) mod bulk;
 pub(super) mod grok;
+mod homecoming;
 mod pod_names;
 mod signin;
 pub(super) use account::CloudEntry;
@@ -506,6 +507,16 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
             .is_some_and(|bot| Routes::read().is_ok_and(|routes| routes.can_view(bot)))
     {
         return Ok(Stage::ViewerFailed);
+    }
+    // A seat that keeps receipts hands them to the engine before the Bot
+    // leaves it. Any other answer takes the way home that was there before.
+    if returning && let Some(bot) = selected_bot(&selector) {
+        match homecoming::bring(bot, Instant::now() + std::time::Duration::from_secs(190)) {
+            homecoming::End::Home => return Ok(Stage::ChatStopped),
+            homecoming::End::Working => return Ok(Stage::ChatWorking),
+            homecoming::End::Stays => return Ok(Stage::Failed),
+            homecoming::End::Older => {}
+        }
     }
     let helper = env::current_exe()?.with_file_name("koru-bot-session.exe");
     let mut cmd = Command::new(helper);

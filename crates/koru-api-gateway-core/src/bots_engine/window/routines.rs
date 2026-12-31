@@ -466,6 +466,14 @@ impl Gateway {
                     replayed: result.replayed,
                 })
             }
+            wire::Command::BringHome { bot } => {
+                let answer =
+                    self.execute_owner(owner, Command::BringCloudBotHome { bot: bot.as_uuid() })?;
+                Ok(wire::Response::Homecoming {
+                    state: answer["outcome"].as_str().unwrap_or("failed").to_owned(),
+                    reason: answer["reason"].as_str().map(str::to_owned),
+                })
+            }
             wire::Command::History {
                 bot,
                 routine,

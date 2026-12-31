@@ -9464,6 +9464,26 @@
           },
           {
             "additionalProperties": false,
+            "description": "Move a Bot that runs in the cloud back to this device, taking the\nresults of its cloud turns with it. The first request starts the\nmove; repeat it to learn how far it is (`Response::Homecoming`).",
+            "properties": {
+              "bot": {
+                "$ref": "#/components/schemas/BotId"
+              },
+              "kind": {
+                "enum": [
+                  "bring_home"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "properties": {
               "before": {
                 "anyOf": [
@@ -10822,6 +10842,29 @@
               "request",
               "first_enabled",
               "replayed"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "How far a Bot's move home is. `state` is `running` while it goes\non; `released` when the cloud has let the Bot go; `busy` when a turn\nis in flight and nothing changed; `aborted` (with `reason`) when the\nmove was given up and the Bot stays in the cloud; `unsupported` when\nthis Bot's cloud session cannot move it this way; `failed` when the\nmove broke off.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "homecoming"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "nullable": true,
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "state"
             ],
             "type": "object"
           },
@@ -17514,6 +17557,27 @@
             "required": [
               "kind",
               "id",
+              "bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Move a Bot home from a cloud seat that keeps receipts: take the\nseat's results, store them, and only then let the seat be released\n(`cloud_return`). The first request starts the move and every one\nafter it says how far it is, so no request waits on the cloud. An\nengine without cloud Bots refuses it, and the caller takes the older\nway home.",
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "bring_cloud_bot_home"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
               "bot"
             ],
             "type": "object"

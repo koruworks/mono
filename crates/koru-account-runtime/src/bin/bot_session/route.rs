@@ -2807,7 +2807,8 @@ pub fn run_prepare(
             bot,
         } => {
             let ticket_path = state_dir.join(format!("vm-{bot}.json"));
-            if ticket_path.exists() {
+            let placed = ticket_path.exists();
+            if placed {
                 let deadline = Instant::now() + Duration::from_secs(120);
                 let mut accepted = false;
                 while ticket_path.exists() {
@@ -2843,6 +2844,12 @@ pub fn run_prepare(
             // `phase == "closed"` after confirmed Pod drain, finish restoring
             // local routines and remove the ticket under both locks.
             if ticket_path.exists() && finish_offline_closed_handoff(root, state_dir, &bot) {
+                emit("local");
+                return 0;
+            }
+            // The Bot went home while this waited: its receipts were moved
+            // by another consumer, which the host served instead.
+            if placed && !ticket_path.exists() {
                 emit("local");
                 return 0;
             }

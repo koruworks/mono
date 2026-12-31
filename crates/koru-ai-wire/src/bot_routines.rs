@@ -116,6 +116,12 @@ pub enum Command {
         id: Uuid,
         bot: BotId,
     },
+    /// Move a Bot that runs in the cloud back to this device, taking the
+    /// results of its cloud turns with it. The first request starts the
+    /// move; repeat it to learn how far it is (`Response::Homecoming`).
+    BringHome {
+        bot: BotId,
+    },
     History {
         bot: BotId,
         routine: Uuid,
@@ -275,6 +281,17 @@ pub enum Response {
         request: Uuid,
         first_enabled: bool,
         replayed: bool,
+    },
+    /// How far a Bot's move home is. `state` is `running` while it goes
+    /// on; `released` when the cloud has let the Bot go; `busy` when a turn
+    /// is in flight and nothing changed; `aborted` (with `reason`) when the
+    /// move was given up and the Bot stays in the cloud; `unsupported` when
+    /// this Bot's cloud session cannot move it this way; `failed` when the
+    /// move broke off.
+    Homecoming {
+        state: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     History {
         snapshot: Snapshot,
