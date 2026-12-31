@@ -244,3 +244,127 @@ fn vm_chat_progress_requires_ready_and_clean_return() {
     assert_eq!(run("starting\nready\n", true), Stage::Failed);
     assert_eq!(run("ready\nlocal\n", false), Stage::Failed);
 }
+
+#[test]
+fn only_a_helper_that_answers_this_builds_protocol_is_started() {
+    let ours = koru_agent_wire::PROTOCOL_VERSION;
+    assert!(helper_speaks(true, format!("{ours}\n").as_bytes()));
+    assert!(helper_speaks(true, format!("{ours}\r\n").as_bytes()));
+    // A helper from before the question takes it for a subcommand it does
+    // not have: non-zero, and nothing printed.
+    assert!(!helper_speaks(false, b""));
+    for (succeeded, answer) in [
+        (true, String::new()),
+        (false, format!("{ours}\n")),
+        (true, format!("{}\n", ours - 1)),
+        (true, format!("{}\n", ours + 1)),
+        (true, ours.to_string()),
+        (true, format!(" {ours}\n")),
+        (true, format!("{ours}\n\n")),
+        (true, format!("{ours}0\n")),
+        (true, format!("v{ours}\n")),
+        (true, format!("{ours}\nready\n")),
+    ] {
+        assert!(!helper_speaks(succeeded, answer.as_bytes()), "{answer:?}");
+    }
+}
+
+#[test]
+fn only_a_move_to_the_cloud_waits_on_the_helpers_protocol() {
+    for moving in ["m1.x", "a1.x", "s1.x"] {
+        assert!(asks_agent(moving), "{moving}");
+    }
+    // Bringing a Bot back, opening its computer and changing its mode go to
+    // the resident helper that is already running: an update must never be
+    // what keeps a Bot in the cloud.
+    for other in ["r1.x", "c1.x", "l1.x", "d1.x", "v1.x", "s1", "", "x.s1.y"] {
+        assert!(!asks_agent(other), "{other}");
+    }
+}
+
+#[test]
+fn a_helper_the_agent_turned_away_is_a_restart_and_not_a_failed_move() {
+    let line = r#"{"error":"incompatible_helper","expected":57,"actual":58}"#;
+    let read = |raw: &str| {
+        let mut shown = Vec::new();
+        let end = chat_progress(raw.as_bytes(), false, &mut |stage| shown.push(stage)).unwrap();
+        (end, shown)
+    };
+    assert_eq!(
+        read(&format!("starting\n{line}\n")),
+        (Stage::RestartNeeded, vec![Stage::ChatStarting])
+    );
+    assert_eq!(read(&format!("{line}\n")).0, Stage::RestartNeeded);
+    // Whatever follows cannot make it anything else.
+    assert_eq!(
+        read(&format!("starting\n{line}\nready\n")).0,
+        Stage::RestartNeeded
+    );
+    // A Bot that is already running in the cloud was not turned away, and
+    // another line that happens to be JSON is the unknown event it always was.
+    assert_eq!(read(&format!("starting\nready\n{line}\n")).0, Stage::Failed);
+    for other in [
+        r#"{"error":"other","expected":57,"actual":58}"#,
+        r#"{"error":"incompatible_helper"}"#,
+        r#"{"error":"incompatible_helper","expected":57,"actual":58"#,
+        r#" {"error":"incompatible_helper","expected":57,"actual":58}"#,
+    ] {
+        assert!(!turned_away(other), "{other}");
+        assert_eq!(read(&format!("starting\n{other}\n")).0, Stage::Failed);
+    }
+    // It is an end, never progress, and none of the helper's line is shown.
+    assert!(!Stage::RestartNeeded.running());
+    assert!(!Stage::RestartNeeded.text().contains("incompatible"));
+}
+
+#[test]
+fn a_move_stopped_for_a_restart_leaves_the_bot_where_it_was() {
+    let mut view = MainView::new();
+    let bot = uuid::Uuid::new_v4();
+    let (send, receiver) = std::sync::mpsc::channel();
+    view.cloud_watch
+        .timeline
+        .bots
+        .entry(bot)
+        .or_default()
+        .begin(false, Some(uuid::Uuid::new_v4()), 0, "Bot");
+    view.cloud_check = Some(Check::Startup {
+        receiver,
+        signin: None,
+        resume: None,
+        bot: Some(bot),
+    });
+    send.send(Progress::Stage(Stage::RestartNeeded)).unwrap();
+    assert!(view.maintain_cloud_check());
+    assert!(view.cloud_check.is_none());
+    assert!(!view.chat_connected(bot));
+    let history = &view.cloud_watch.timeline.bots[&bot];
+    assert!(history.ui.progress.is_none());
+    let card = history.ui.events.last().unwrap();
+    assert_eq!(card.body, Stage::RestartNeeded.text());
+    // Trying again in this window would meet the same programs.
+    assert!(card.primary.is_none());
+}
+
+#[test]
+fn the_watcher_asks_for_a_restart_once() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut view = MainView::new();
+    assert!(!view.maintain_cloud_placement());
+    assert!(view.toast.is_none());
+    // What the placement watcher records when a Bot is due to reconnect and
+    // the helper beside Koru speaks another protocol.
+    view.cloud_watch.helper.store(HELPER_OUT_OF_STEP, Relaxed);
+    assert!(view.maintain_cloud_placement());
+    let said = view.toast.take().unwrap().0;
+    assert_eq!(
+        said.message(),
+        koru_i18n::t(
+            crate::format::lang(),
+            koru_i18n::Key::CloudBotsRestartNeeded
+        )
+    );
+    assert!(!view.maintain_cloud_placement());
+    assert!(view.toast.is_none());
+    assert_eq!(view.cloud_watch.helper.load(Relaxed), HELPER_SAID);
+}

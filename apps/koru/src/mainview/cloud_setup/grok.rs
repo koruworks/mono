@@ -714,6 +714,10 @@ impl MainView {
                 None
             };
             let failed = word(&words::PODS_FAILED);
+            let restart = koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::CloudBotsRestartNeeded,
+            );
             let wake = self.agent.wake_proxy();
             if std::thread::Builder::new()
                 .name("grok-prepare".into())
@@ -721,7 +725,16 @@ impl MainView {
                     let _ = send.send(read(&selected, profile).and_then(|selector| {
                         let pods = match account {
                             Some(owner) if !selector.starts_with("r1.") => {
-                                load_pods(owner).ok_or(failed)?
+                                // A helper of another protocol lists nothing:
+                                // asked only after it failed, so a list that
+                                // loads costs nothing more.
+                                load_pods(owner).ok_or_else(|| {
+                                    if super::helper_out_of_step() {
+                                        restart
+                                    } else {
+                                        failed
+                                    }
+                                })?
                             }
                             _ => Vec::new(),
                         };

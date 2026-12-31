@@ -142,6 +142,10 @@ pub(super) enum Stage {
     Allocate,
     Busy,
     Failed,
+    /// Koru and the helper beside it, or the helper and the Agent, speak
+    /// different protocols: one was replaced while Koru was open. Nothing was
+    /// started, so the Bot and whatever was being written are where they were.
+    RestartNeeded,
 }
 
 impl Stage {
@@ -204,6 +208,10 @@ impl Stage {
             Self::Allocate => "Reserving your bot’s computer…",
             Self::Busy => "That computer is in use. Move its bot local before trying again.",
             Self::Failed => "Cloud test did not finish. Your Bot stays here.",
+            Self::RestartNeeded => koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::CloudBotsRestartNeeded,
+            ),
         }
     }
 
@@ -218,6 +226,87 @@ impl Stage {
                 | Self::SwitchingMode
         )
     }
+}
+
+/// The question Koru asks the helper beside it before it starts it for
+/// anything that reaches the Agent.
+const HELPER_PROTOCOL_QUERY: &str = "--protocol-version";
+
+/// Whether the helper's answer to [`HELPER_PROTOCOL_QUERY`] is this build's
+/// Agent protocol: a clean exit having printed that number on one line.
+///
+/// Koru, its Agent and the helper are installed together and speak one
+/// protocol. A helper from before protocol 58 does not know the question and
+/// exits non-zero having printed nothing; a newer one prints another number.
+/// Either is a set of programs that an update changed while Koru was open,
+/// and the Agent would turn that helper away whatever it was started for.
+fn helper_speaks(succeeded: bool, answer: &[u8]) -> bool {
+    let ours = koru_agent_wire::PROTOCOL_VERSION.to_string();
+    succeeded
+        && answer
+            .strip_suffix(b"\n")
+            .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+            == Some(ours.as_bytes())
+}
+
+/// Whether a request starts something that asks the Agent: a move to the
+/// cloud does. Returning a Bot, opening its computer and changing its mode
+/// reach the resident helper that is already running, and stay possible.
+fn asks_agent(selector: &str) -> bool {
+    matches!(selector.split_once('.'), Some(("m1" | "a1" | "s1", _)))
+}
+
+/// What a helper prints when the Agent turned it away for its protocol. Only
+/// the fixed opening is matched; none of the line reaches the screen.
+fn turned_away(line: &str) -> bool {
+    line.starts_with(r#"{"error":"incompatible_helper","expected":"#) && line.ends_with('}')
+}
+
+/// Asks the helper which protocol it speaks. `Ok(false)` is a helper that
+/// answered and is not this build's. An error is a helper that could not be
+/// asked at all, which the start that follows reports the way it always has.
+fn helper_is_current(helper: &std::path::Path) -> std::io::Result<bool> {
+    use std::{
+        io::Read,
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+    };
+    let mut child = Command::new(helper)
+        .arg(HELPER_PROTOCOL_QUERY)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .spawn()?;
+    // The helper answers before it opens anything. This bounds a broken one.
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let mut answer = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        out.take(16).read_to_end(&mut answer)?;
+    }
+    Ok(helper_speaks(status.success(), &answer))
+}
+
+/// Whether the helper beside Koru answered and is not this build's.
+#[cfg(not(test))]
+pub(super) fn helper_out_of_step() -> bool {
+    std::env::current_exe().is_ok_and(|exe| {
+        matches!(
+            helper_is_current(&exe.with_file_name("koru-bot-session.exe")),
+            Ok(false)
+        )
+    })
 }
 
 // Only fixed progress events may reach the UI.
@@ -367,6 +456,10 @@ fn chat_progress(
             (Stage::ChatStarting, "integration") => Stage::IntegrationUnavailable,
             (Stage::ChatStarting, "busy") => Stage::Busy,
             (Stage::Allocate | Stage::ChatStarting | Stage::ChatReady, "held") => Stage::ChatHeld,
+            (Stage::Allocate | Stage::ChatStarting, line) if turned_away(line) => {
+                Stage::RestartNeeded
+            }
+            (Stage::RestartNeeded, _) => Stage::RestartNeeded,
             _ => Stage::Failed,
         };
         if stage.running() {
@@ -503,6 +596,7 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
         Stage::IntegrationUnavailable if status.code() == Some(6) => Stage::IntegrationUnavailable,
         Stage::ChatHeld => Stage::ChatHeld,
         Stage::Busy if status.code() == Some(75) => Stage::Busy,
+        Stage::RestartNeeded if !status.success() => Stage::RestartNeeded,
         _ => Stage::Failed,
     })
 }
@@ -533,8 +627,17 @@ pub(super) struct Watch {
     changes: std::sync::mpsc::Receiver<Routes>,
     pub(super) routes: Routes,
     ready: bool,
+    // What the watcher found when a Bot was due to reconnect: see `HELPER_*`.
+    helper: std::sync::Arc<std::sync::atomic::AtomicU8>,
     _live: std::sync::Arc<()>,
 }
+
+/// The helper has not been found out of step.
+const HELPER_UNKNOWN: u8 = 0;
+/// The watcher found the helper out of step and has not started it.
+const HELPER_OUT_OF_STEP: u8 = 1;
+/// The person has been told to restart. Said once in a window's life.
+const HELPER_SAID: u8 = 2;
 
 // Each shared move owns its response channel. Only the question currently
 // on screen can consume a browser click or a pasted sign-in code.
@@ -617,9 +720,11 @@ impl Watch {
     pub(super) fn start(agent: Option<&crate::agent::AgentLink>) -> Self {
         let (send, changes) = std::sync::mpsc::channel();
         let live = std::sync::Arc::new(());
+        let found = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(HELPER_UNKNOWN));
         let enabled = crate::bots::cloud_enabled();
         if enabled && let Some(agent) = agent.filter(|_| !cfg!(test)) {
             let open = std::sync::Arc::downgrade(&live);
+            let found = found.clone();
             let agent = agent.clone();
             let _ = std::thread::Builder::new()
                 .name("bot-placement".into())
@@ -676,10 +781,33 @@ impl Watch {
                             retries.0.retain(|id, _| routes.needs_rejoin(*id));
                             let account = agent.account_state();
                             if account.stage == koru_agent_wire::AccountStage::SignedIn {
+                                // Asked at most once a pass, and only when a
+                                // Bot is due.
+                                let mut current = None;
                                 for bot in routes.ids().filter(|id| routes.needs_rejoin(*id)) {
                                     if helpers.contains_key(&bot)
                                         || !retries.due(bot, Instant::now())
                                     {
+                                        continue;
+                                    }
+                                    // The Agent turns a helper of another
+                                    // protocol away on every attempt. Say so
+                                    // once instead of starting it.
+                                    if !*current.get_or_insert_with(|| {
+                                        !matches!(helper_is_current(&helper), Ok(false))
+                                    }) {
+                                        use std::sync::atomic::Ordering::Relaxed;
+                                        if found
+                                            .compare_exchange(
+                                                HELPER_UNKNOWN,
+                                                HELPER_OUT_OF_STEP,
+                                                Relaxed,
+                                                Relaxed,
+                                            )
+                                            .is_ok()
+                                        {
+                                            agent.wake_loop();
+                                        }
                                         continue;
                                     }
                                     // The companion holds the exclusive Bot lock. It can
@@ -751,8 +879,18 @@ impl Watch {
             timeline: Default::default(),
             routes: Routes::default(),
             ready: !enabled || cfg!(test) || agent.is_none(),
+            helper: found,
             _live: live,
         }
+    }
+
+    /// Whether the watcher has found the helper out of step and the person
+    /// has not been told yet. True once.
+    fn restart_due(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.helper
+            .compare_exchange(HELPER_OUT_OF_STEP, HELPER_SAID, Relaxed, Relaxed)
+            .is_ok()
     }
 
     #[cfg(test)]
@@ -763,8 +901,12 @@ impl Watch {
 
 impl MainView {
     pub(super) fn maintain_cloud_placement(&mut self) -> bool {
+        let restart = self.cloud_watch.restart_due();
+        if restart {
+            self.cloud_stage(Stage::RestartNeeded);
+        }
         let Some(next) = self.cloud_watch.changes.try_iter().last() else {
-            return false;
+            return restart;
         };
         self.cloud_watch.ready = true;
         let changed = self.cloud_watch.routes.changed(&next);
@@ -1160,6 +1302,12 @@ impl MainView {
                     let pool = selector.starts_with("s1.") && tab.is_some();
                     if !resumed && pool != destination.is_some() {
                         send(Progress::Stage(Stage::Failed));
+                        return;
+                    }
+                    // Before the helper is started for a move or a sign-in:
+                    // one the Agent would turn away is not started at all.
+                    if asks_agent(&selector) && helper_out_of_step() {
+                        send(Progress::Stage(Stage::RestartNeeded));
                         return;
                     }
                     let selector = if pool {

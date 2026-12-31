@@ -350,7 +350,11 @@ impl History {
                     } else {
                         stage.text().into()
                     };
-                    if !matches!(stage, Stage::ChatHeld | Stage::Cancelled) {
+                    // Trying again in this window meets the same programs.
+                    if !matches!(
+                        stage,
+                        Stage::ChatHeld | Stage::Cancelled | Stage::RestartNeeded
+                    ) {
                         e.primary = Some(Action::Retry);
                     }
                 }

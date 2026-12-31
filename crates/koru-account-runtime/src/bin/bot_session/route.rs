@@ -2368,6 +2368,10 @@ pub fn map_host_status_event(event: &str) -> Option<u8> {
     }
 }
 
+/// The most `prepare` reads of what the host it started says first: one
+/// status word, or the one line of a host the Agent turned away.
+pub(super) const HOST_FIRST_LINE_BYTES: u64 = 96;
+
 /// Entry point for `koru-bot-session prepare <selector>`.
 pub fn run_prepare(
     root: &Path,
@@ -2481,7 +2485,7 @@ pub fn run_prepare(
                 return 2;
             };
             let mut line = String::new();
-            let mut reader = BufReader::new(stdout.take(32));
+            let mut reader = BufReader::new(stdout.take(HOST_FIRST_LINE_BYTES));
             let _ = reader.read_line(&mut line);
             drop(reader);
             let event = line.trim();
@@ -2489,6 +2493,11 @@ pub fn run_prepare(
                 emit(event);
                 code
             } else {
+                // A host the Agent turned away for its protocol says so
+                // before anything else, and that is passed on as it is.
+                if super::is_incompatible_helper_line(event) {
+                    emit(event);
+                }
                 2
             }
         }

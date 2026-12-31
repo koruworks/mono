@@ -68,7 +68,9 @@ fn reply_must_match_the_request_and_the_account_must_still_be_active() {
         };
         let session = reply(AccountOperationResult::BotSession {
             request: "request".into(),
-            peer: "peer".into(),
+            outcome: BotSessionOutcome::Admitted {
+                peer: "peer".into(),
+            },
         });
         let result = exchange(
             &session[..],
@@ -128,6 +130,346 @@ fn root_and_agent_endpoint_resolve_for_both_explicit_and_default_installs() {
     assert_eq!(rooted_ep, expected_rooted);
     assert_ne!(default_ep.name(), rooted_ep.name());
     assert!(agent_endpoint_from(Some("not-absolute".into()), seg).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// 1b. A helper and an Agent of different protocols
+// ---------------------------------------------------------------------------
+
+fn rejoin() -> Operation {
+    Operation::Connect {
+        intent: BotSessionIntent::Rejoin,
+        desktop: false,
+        selector: "m1.fixture".into(),
+        client: "a".repeat(64),
+        pod_id: None,
+    }
+}
+
+/// What an Agent that speaks `agent` answers this helper's hello with.
+fn turned_away_by(agent: u32) -> Vec<u8> {
+    frame::encode(
+        FRAME_VERSION,
+        &AgentGreeting::Refused {
+            what: "protocol".into(),
+            ours: agent,
+            theirs: PROTOCOL_VERSION,
+            message: "one of them has to be updated".into(),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_helper_an_agent_on_57_turns_away_says_so_in_one_fixed_line() {
+    // 58 is where the helper learned to say this; the Agent it was written
+    // against is the one before.
+    assert!(PROTOCOL_VERSION >= 58);
+    let mut sent = Vec::new();
+    let error = exchange(&turned_away_by(57)[..], &mut sent, rejoin()).unwrap_err();
+    // Key for key and in this order: `expected` is the Agent's protocol and
+    // `actual` this helper's.
+    assert_eq!(
+        incompatible_helper_line(&error).unwrap(),
+        format!(r#"{{"error":"incompatible_helper","expected":57,"actual":{PROTOCOL_VERSION}}}"#)
+    );
+    // The hello is all that Agent was sent: nothing was asked of it.
+    assert_eq!(
+        sent,
+        frame::encode(
+            FRAME_VERSION,
+            &ShellHello {
+                product: "koru-bot-session".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                protocol_version: PROTOCOL_VERSION,
+            },
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn any_agent_of_another_protocol_is_named_and_no_other_failure_is() {
+    for agent in [0, PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1] {
+        for operation in [
+            rejoin(),
+            Operation::List {
+                expected: (3, "account".into()),
+                after: None,
+            },
+        ] {
+            let error = exchange(&turned_away_by(agent)[..], Vec::new(), operation).unwrap_err();
+            let line = incompatible_helper_line(&error).unwrap();
+            let read: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(
+                read,
+                json!({ "error": "incompatible_helper", "expected": agent, "actual": PROTOCOL_VERSION })
+            );
+            assert!(!line.contains('\n'));
+        }
+    }
+
+    // An Agent that welcomes the helper while speaking another protocol is
+    // the same mismatch.
+    let welcome = |protocol_version| {
+        frame::encode(
+            FRAME_VERSION,
+            &AgentGreeting::Welcome(Box::new(AgentWelcome {
+                agent_version: "fixture".into(),
+                protocol_version,
+                device_id: "device".into(),
+                instance_id: "boot".into(),
+                sync: Default::default(),
+            })),
+        )
+        .unwrap()
+    };
+    let error = exchange(&welcome(PROTOCOL_VERSION - 1)[..], Vec::new(), rejoin()).unwrap_err();
+    assert!(incompatible_helper_line(&error).is_some());
+
+    // Everything else stays the bare refusal it was: a greeting refused for
+    // another reason, an Agent that hangs up, an account that is not signed
+    // in, and a refusal that names this helper's own protocol.
+    let other_reason = frame::encode(
+        FRAME_VERSION,
+        &AgentGreeting::Refused {
+            what: "product".into(),
+            ours: PROTOCOL_VERSION - 1,
+            theirs: PROTOCOL_VERSION,
+            message: String::new(),
+        },
+    )
+    .unwrap();
+    let mut signed_out = welcome(PROTOCOL_VERSION);
+    signed_out.extend(
+        frame::encode(
+            FRAME_VERSION,
+            &FromAgent::Response {
+                id: 1,
+                body: Response::Account {
+                    state: AccountState::default(),
+                },
+            },
+        )
+        .unwrap(),
+    );
+    for stream in [
+        other_reason,
+        Vec::new(),
+        signed_out,
+        turned_away_by(PROTOCOL_VERSION),
+    ] {
+        let error = exchange(&stream[..], Vec::new(), rejoin()).unwrap_err();
+        assert_eq!(incompatible_helper_line(&error), None);
+    }
+    assert_eq!(incompatible_helper_line(&denied()), None);
+}
+
+#[test]
+fn prepare_passes_on_the_turned_away_line_and_only_that_line() {
+    for (agent, helper) in [(57, 58), (0, 0), (u32::MAX, u32::MAX)] {
+        let line =
+            format!(r#"{{"error":"incompatible_helper","expected":{agent},"actual":{helper}}}"#);
+        assert!(is_incompatible_helper_line(&line), "{line}");
+        // The whole line and its end fit in what `prepare` reads of a host.
+        assert!(line.len() as u64 + 1 <= route::HOST_FIRST_LINE_BYTES);
+    }
+    // What this helper says is that line.
+    let said = incompatible_helper_line(&incompatible(57)).unwrap();
+    assert!(is_incompatible_helper_line(&said));
+    for other in [
+        "",
+        "ready",
+        r#"{"error":"incompatible_helper"}"#,
+        r#"{"error":"incompatible_helper","expected":57,"actual":58"#,
+        r#"{"error":"incompatible_helper","expected":57,"actual":58} "#,
+        r#"{"error":"incompatible_helper","expected":057,"actual":58}"#,
+        r#"{"error":"incompatible_helper","expected":-1,"actual":58}"#,
+        r#"{"error":"incompatible_helper","expected":57,"actual":4294967296}"#,
+        r#"{"error":"incompatible_helper","expected":57,"actual":58,"more":1}"#,
+        r#"{"error":"incompatible_helper","actual":58,"expected":57}"#,
+        r#"{"error":"other","expected":57,"actual":58}"#,
+    ] {
+        assert!(!is_incompatible_helper_line(other), "{other}");
+    }
+    // None of it is a status the host reports, so its exit stays a failure.
+    assert_eq!(route::map_host_status_event(&said), None);
+}
+
+#[test]
+fn the_helper_answers_which_protocol_it_speaks_and_nothing_else_is_that_question() {
+    let args = |words: &[&str]| {
+        words
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        protocol_version_answer(&args(&["--protocol-version"])),
+        Some(PROTOCOL_VERSION.to_string())
+    );
+    for other in [
+        &[][..],
+        &["--protocol-version", "58"],
+        &["--Protocol-Version"],
+        &["protocol-version"],
+        &["pods", "--protocol-version"],
+    ] {
+        assert_eq!(protocol_version_answer(&args(other)), None);
+    }
+}
+
+/// A helper from before the question takes it for a subcommand it does not
+/// have: it fails before it opens anything, and its caller sees a non-zero
+/// exit and no output. That is still what this helper does with a word it
+/// does not know.
+#[tokio::test]
+async fn a_word_the_helper_does_not_know_fails_having_done_nothing() {
+    for words in [&["--version"][..], &["--protocol"], &["wake"]] {
+        let args = words
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(protocol_version_answer(&args), None);
+        let error = run_carrier_subcommand(&args).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+}
+
+#[test]
+fn a_listed_pod_is_printed_with_every_value_the_agent_reported() {
+    use koru_agent_wire::{
+        BotPod, PodPlan, PodPowerState, PodProviderCapability, PodResizeBlocker,
+        PodResizeBlockerCode, PodResizeState,
+    };
+    let pod = BotPod {
+        id: "00000000-0000-4000-8000-000000000001".into(),
+        bots: vec!["00000000-0000-4000-8000-0000000000b1".into()],
+        status: "sleeping".into(),
+        name: "Studio".into(),
+        region: "eu".into(),
+        desktop: true,
+        hosted_count: Some(30),
+        hosted_limit: Some(30),
+        active_limit: Some(3),
+        active_now: Some(0),
+        queued_now: Some(0),
+        desktop_count: Some(1),
+        desktop_limit: Some(2),
+        disk_gb: Some(20),
+        disk_free_mb: Some(1_024),
+        protocol_version: Some(4),
+        power_state: Some(PodPowerState::Sleeping),
+        can_admit_bot: Some(false),
+        can_admit_desktop: Some(true),
+        disk_used_mb: Some(19_456),
+        verified_provider_capabilities: [(
+            "claude".to_owned(),
+            vec![
+                PodProviderCapability::DirectChat,
+                PodProviderCapability::Room,
+                PodProviderCapability::Routine,
+            ],
+        )]
+        .into(),
+        effective_plan: Some(PodPlan::Starter),
+        requested_plan: Some(PodPlan::Pro),
+        resize_state: Some(PodResizeState::BlockedOverQuota),
+        resize_blockers: vec![PodResizeBlocker {
+            code: PodResizeBlockerCode::OverBots,
+            current: Some(30),
+            target: Some(12),
+        }],
+    };
+    let line = pod_line(&pod).unwrap();
+    assert!(!line.contains('\n'));
+    assert_eq!(
+        serde_json::from_str::<Value>(&line).unwrap(),
+        json!({
+            "id": "00000000-0000-4000-8000-000000000001",
+            "bots": ["00000000-0000-4000-8000-0000000000b1"],
+            "status": "sleeping",
+            "name": "Studio",
+            "region": "eu",
+            "desktop": true,
+            "hosted_count": 30,
+            "hosted_limit": 30,
+            "active_limit": 3,
+            "active_now": 0,
+            "queued_now": 0,
+            "desktop_count": 1,
+            "desktop_limit": 2,
+            "disk_gb": 20,
+            "disk_free_mb": 1_024,
+            "protocol_version": 4,
+            "power_state": "sleeping",
+            "can_admit_bot": false,
+            "can_admit_desktop": true,
+            "disk_used_mb": 19_456,
+            "verified_provider_capabilities": { "claude": ["direct_chat", "room", "routine"] },
+            "effective_plan": "starter",
+            "requested_plan": "pro",
+            "resize_state": "blocked_over_quota",
+            "resize_blockers": [{ "code": "over_bots", "current": 30, "target": 12 }],
+        })
+    );
+    // The reader beside Koru reads the line back as the same Pod.
+    assert!(serde_json::from_str::<BotPod>(&line).unwrap() == pod);
+
+    // A Pod whose service reports none of it prints as it did at protocol 57.
+    let before = BotPod {
+        id: "00000000-0000-4000-8000-000000000001".into(),
+        status: "online".into(),
+        name: "Studio".into(),
+        region: "eu".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&pod_line(&before).unwrap()).unwrap(),
+        json!({
+            "id": "00000000-0000-4000-8000-000000000001",
+            "bots": [],
+            "status": "online",
+            "name": "Studio",
+            "region": "eu",
+            "desktop": false,
+        })
+    );
+}
+
+#[test]
+fn only_an_admitted_session_is_a_peer_to_dial() {
+    // Every other answer to a session open is a reason, and the helper has
+    // nothing to connect to.
+    use koru_agent_wire::BotSessionOutcome as Outcome;
+    for outcome in [
+        Outcome::Waking,
+        Outcome::Sleeping,
+        Outcome::InUse,
+        Outcome::Held,
+        Outcome::Capacity,
+        Outcome::Conflict,
+        Outcome::WakeFailed,
+        Outcome::CapabilityUnverified,
+        Outcome::ExecutableUnverified,
+        Outcome::BindingChanged,
+        Outcome::Unavailable,
+    ] {
+        let result = AccountOperationResult::BotSession {
+            request: "request".into(),
+            outcome,
+        };
+        assert!(admitted(result).is_err());
+    }
+    let (request, peer) = admitted(AccountOperationResult::BotSession {
+        request: "request".into(),
+        outcome: Outcome::Admitted {
+            peer: "peer".into(),
+        },
+    })
+    .unwrap();
+    assert_eq!((request.as_str(), peer.as_str()), ("request", "peer"));
+    assert!(admitted(AccountOperationResult::Cancelled).is_err());
 }
 
 // ---------------------------------------------------------------------------

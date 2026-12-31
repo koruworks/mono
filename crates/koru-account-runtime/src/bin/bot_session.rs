@@ -32,6 +32,81 @@ fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
 }
 
+/// The question Koru asks before it starts this helper for anything else.
+/// The answer is the Agent protocol the helper speaks, as one decimal line.
+/// Koru, its Agent and this helper are installed together and speak one
+/// protocol; a helper from before protocol 58 does not know the question and
+/// exits non-zero having printed nothing, which is how Koru tells that one
+/// of them was replaced while it ran.
+const PROTOCOL_VERSION_QUERY: &str = "--protocol-version";
+
+fn protocol_version_answer(args: &[String]) -> Option<String> {
+    matches!(args, [query] if query == PROTOCOL_VERSION_QUERY).then(|| PROTOCOL_VERSION.to_string())
+}
+
+/// The Agent of this installation speaks another protocol than this helper.
+#[derive(Debug)]
+struct IncompatibleAgent {
+    /// The protocol the Agent speaks.
+    agent: u32,
+}
+
+impl std::fmt::Display for IncompatibleAgent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the Agent speaks protocol {} and this helper speaks {PROTOCOL_VERSION}",
+            self.agent
+        )
+    }
+}
+
+impl std::error::Error for IncompatibleAgent {}
+
+fn incompatible(agent: u32) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, IncompatibleAgent { agent })
+}
+
+/// The one line this helper prints when the Agent turned it away for its
+/// protocol: `{"error":"incompatible_helper","expected":57,"actual":58}`,
+/// where `expected` is what the Agent speaks and `actual` what this helper
+/// does. The shape is fixed, key order included: whoever started the helper
+/// reads it, and a program that does not know it treats it as a failed start.
+fn incompatible_helper_line(error: &io::Error) -> Option<String> {
+    let agent = error.get_ref()?.downcast_ref::<IncompatibleAgent>()?.agent;
+    Some(format!(
+        "{{\"error\":\"incompatible_helper\",\"expected\":{agent},\"actual\":{PROTOCOL_VERSION}}}"
+    ))
+}
+
+/// Whether `line` is [`incompatible_helper_line`]'s, to the byte. `prepare`
+/// passes on that one line of what the host it started said, and no other.
+fn is_incompatible_helper_line(line: &str) -> bool {
+    let number = |digits: &str| digits.parse::<u32>().is_ok_and(|n| n.to_string() == digits);
+    line.strip_prefix(r#"{"error":"incompatible_helper","expected":"#)
+        .and_then(|rest| rest.strip_suffix('}'))
+        .and_then(|rest| rest.split_once(r#","actual":"#))
+        .is_some_and(|(expected, actual)| number(expected) && number(actual))
+}
+
+/// The request and the peer of an admitted session. Every other answer to a
+/// session open is a reason, and leaves this helper nothing to dial.
+fn admitted(result: AccountOperationResult) -> io::Result<(String, String)> {
+    match result {
+        AccountOperationResult::BotSession {
+            request,
+            outcome: BotSessionOutcome::Admitted { peer },
+        } => Ok((request, peer)),
+        _ => Err(denied()),
+    }
+}
+
+/// A Pod as `pods` prints it: every value the Agent reported, one JSON object
+/// to a line, under the names of the Agent's wire.
+fn pod_line(pod: &koru_agent_wire::BotPod) -> io::Result<String> {
+    Ok(serde_json::to_string(pod)?)
+}
+
 fn receive<T: serde::de::DeserializeOwned>(r: &mut impl Read) -> io::Result<T> {
     let (version, value) = frame::read_frame(r)?;
     if version != FRAME_VERSION {
@@ -83,11 +158,19 @@ fn exchange(
         },
     )?;
     w.flush()?;
-    let AgentGreeting::Welcome(welcome) = receive(&mut r)? else {
-        return Err(denied());
+    let welcome = match receive(&mut r)? {
+        AgentGreeting::Welcome(welcome) => welcome,
+        // An Agent that speaks another protocol says which. Nothing else
+        // has been asked of it yet, so nothing is half done.
+        AgentGreeting::Refused { what, ours, .. }
+            if what == "protocol" && ours != PROTOCOL_VERSION =>
+        {
+            return Err(incompatible(ours));
+        }
+        AgentGreeting::Refused { .. } => return Err(denied()),
     };
     if welcome.protocol_version != PROTOCOL_VERSION {
-        return Err(denied());
+        return Err(incompatible(welcome.protocol_version));
     }
     send(&mut w, AccountCommand::Status, None, 1)?;
     let mut current = None;
@@ -244,7 +327,13 @@ pub(crate) fn authorize(operation: Operation) -> io::Result<AccountOperationResu
     let ep = agent_endpoint()?;
     let stream = koru_ipc::connect(&ep).map_err(|_| denied())?;
     koru_ipc::set_timeouts(&stream, Some(Duration::from_secs(15)));
-    exchange(&stream, &stream, operation)
+    exchange(&stream, &stream, operation).inspect_err(|error| {
+        // Said once: a resident host asks the Agent again on every reconnect.
+        static SAID: std::sync::Once = std::sync::Once::new();
+        if let Some(line) = incompatible_helper_line(error) {
+            SAID.call_once(|| emit_status_line(&line));
+        }
+    })
 }
 
 fn emit_status_line(event: &str) {
@@ -255,6 +344,11 @@ fn emit_status_line(event: &str) {
 
 async fn run() -> u8 {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+
+    if let Some(answer) = protocol_version_answer(&args) {
+        emit_status_line(&answer);
+        return 0;
+    }
 
     if let [action, provider] = args.as_slice()
         && action == "move-tools"
@@ -342,8 +436,7 @@ async fn run_carrier_subcommand(args: &[String]) -> io::Result<()> {
                     return Err(denied());
                 }
                 after = Some(pod.id.clone());
-                serde_json::to_writer(io::stdout(), pod)?;
-                println!();
+                println!("{}", pod_line(pod)?);
             }
             if pods.len() < 64 {
                 return Ok(());
@@ -375,27 +468,23 @@ async fn run_carrier_subcommand(args: &[String]) -> io::Result<()> {
     let d = Dialer::new(koru_network_iroh::PRODUCTION_RELAY_URL).await?;
     let key = d.public_key();
     let input = selector.clone();
-    let AccountOperationResult::BotSession {
-        request,
-        outcome: BotSessionOutcome::Admitted { peer },
-    } = tokio::time::timeout(
-        Duration::from_secs(30),
-        tokio::task::spawn_blocking(move || {
-            authorize(Operation::Connect {
-                intent,
-                desktop,
-                selector: input,
-                client: key,
-                pod_id,
-            })
-        }),
-    )
-    .await
-    .map_err(|_| denied())?
-    .map_err(|_| denied())??
-    else {
-        return Err(denied());
-    };
+    let (request, peer) = admitted(
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            tokio::task::spawn_blocking(move || {
+                authorize(Operation::Connect {
+                    intent,
+                    desktop,
+                    selector: input,
+                    client: key,
+                    pod_id,
+                })
+            }),
+        )
+        .await
+        .map_err(|_| denied())?
+        .map_err(|_| denied())??,
+    )?;
     let link = d.connect(&peer, &request, desktop, selector).await?;
     if intent == BotSessionIntent::Login {
         let (pipe, out) = tokio::io::duplex(16384);

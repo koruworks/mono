@@ -67,6 +67,36 @@ fn an_older_shell_is_refused_as_readily_as_a_newer_one() {
 }
 
 #[test]
+fn a_cloud_helper_on_57_is_refused_because_it_could_not_read_a_session_answer() {
+    // 58 answers a session open with an outcome where 57 had a bare peer, and
+    // a 57 helper asks for nothing else. It is turned away at the greeting,
+    // before anything is opened for it, and exits having printed nothing;
+    // Koru asks the helper which protocol it speaks and offers a restart.
+    assert!(PROTOCOL_VERSION >= 58);
+    let helper = ShellHello {
+        product: "koru-bot-session".into(),
+        version: "0.0.3".into(),
+        protocol_version: 57,
+    };
+    match accept(&helper, "d", "i") {
+        AgentGreeting::Refused {
+            what,
+            ours,
+            theirs,
+            message,
+        } => {
+            // What the helper of this build reads when it is the one behind
+            // or ahead: the word, and the protocol this Agent speaks.
+            assert_eq!(what, "protocol");
+            assert_eq!(ours, PROTOCOL_VERSION);
+            assert_eq!(theirs, 57);
+            assert!(message.contains("koru-bot-session"), "{message}");
+        }
+        other => panic!("expected Refused, got {other:?}"),
+    }
+}
+
+#[test]
 fn a_shell_on_49_is_refused_because_it_would_read_a_task_as_a_document() {
     // 50 gave a target its kind. A 49 shell reads a target without one as a
     // document or a workspace, so a task or a task list sent to it would open
