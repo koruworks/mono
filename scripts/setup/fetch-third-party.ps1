@@ -191,13 +191,19 @@ function Install-Crate([string]$Line, [string[]]$Fields) {
     }
 
     # From the root, so the paths git sees are the same inside a checkout and
-    # in a source tree that is not one.
+    # in a source tree that is not one. The ceiling stops git at the root: a
+    # source tree unpacked inside some other repository's working tree would
+    # otherwise be taken for a subfolder of that repository, where `git apply`
+    # skips every path outside the current folder and still exits 0.
+    $ceiling = $env:GIT_CEILING_DIRECTORIES
+    $env:GIT_CEILING_DIRECTORIES = Split-Path -Parent $Root
     Push-Location $Root
     try {
         $r = Invoke-Native 'git' @('apply', '-p1', '--whitespace=nowarn',
             "--directory=third-party/crates/.staging/$name-$version", "third-party/patches/$name.patch")
     } finally {
         Pop-Location
+        $env:GIT_CEILING_DIRECTORIES = $ceiling
     }
     if ($r.Code -ne 0) {
         Write-Host "[third-party] third-party\patches\$name.patch does not apply to $name $version"

@@ -154,8 +154,11 @@ install_crate() { # line name version crate_sha patch_sha
   fi
 
   # From the root, so the paths git sees are the same inside a checkout and
-  # in a source tree that is not one.
-  if ! (cd "$root" && git apply -p1 --whitespace=nowarn \
+  # in a source tree that is not one. The ceiling stops git at the root: a
+  # source tree unpacked inside some other repository's working tree would
+  # otherwise be taken for a subfolder of that repository, where `git apply`
+  # skips every path outside the current folder and still exits 0.
+  if ! (cd "$root" && GIT_CEILING_DIRECTORIES="$(dirname "$root")" git apply -p1 --whitespace=nowarn \
         --directory="third-party/crates/.staging/$name-$version" "third-party/patches/$name.patch"); then
     echo "[third-party] third-party/patches/$name.patch does not apply to $name $version" >&2
     return 1
