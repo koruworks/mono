@@ -264,8 +264,8 @@ batch's counts.
 | app crates baselined | 5 |
 | app source files | 447 |
 | app files baselined | 31 |
-| app modules classified | 355 |
-| app modules excluded | 195 |
+| app modules classified | 356 |
+| app modules excluded | 196 |
 | records: app crates | 69 |
 | native files: Android | 30 |
 | native files: iOS | 10 |

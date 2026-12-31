@@ -1279,6 +1279,15 @@ impl MenuAction {
             | Self::AttributePriority => f::tasks(),
             // Socials authoring (the Agent's publisher runs regardless).
             Self::NewSocialPost => f::socials(),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Self::RouteGrokChat
+            | Self::TestPodCheckout
+            | Self::RouteLocalVm
+            | Self::MoveLocal
+            | Self::MoveAllBots { .. }
+            | Self::MoveSelectedBots { .. }
+            | Self::SwitchCloudMode { .. }
+            | Self::ControlCloud => crate::bots::cloud_enabled(),
             _ => true,
         }
     }
@@ -2140,6 +2149,7 @@ impl MenuAction {
         Some(match self {
             MenuAction::RailView { slot, .. } => return koru_keys::rail_slot(slot),
             MenuAction::ChatList(koru_i18n::Key::BotChatSearch) => ShortcutId::Search,
+            MenuAction::ChatList(koru_i18n::Key::FloatChatHideRail) => ShortcutId::ToggleExplore,
             MenuAction::Close => ShortcutId::CloseTab,
             MenuAction::CloseOthers => ShortcutId::CloseOtherTabs,
             MenuAction::RoomPanel(crate::bots::view::context_library::room::Command::Overview)
@@ -2261,9 +2271,9 @@ impl MenuAction {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::RouteLocalVm => Some(koru_draw::icons::DESKTOP),
 
-            MenuAction::ChatList(koru_i18n::Key::FloatChatDock) => {
-                Some(koru_draw::icons::PANEL_LEFT)
-            }
+            MenuAction::ChatList(
+                koru_i18n::Key::FloatChatDock | koru_i18n::Key::FloatChatHideRail,
+            ) => Some(koru_draw::icons::PANEL_LEFT),
             MenuAction::ShowBotBubble(_) | MenuAction::FloatChat(_) => {
                 Some(koru_draw::icons::PICTURE_IN_PICTURE)
             }
@@ -2880,6 +2890,8 @@ pub(super) fn code_heading_menu_items(hide_inactive: bool) -> Vec<MenuAction> {
         Divider,
         CodeCollapseAll,
         CodeExpandAll,
+        Divider,
+        OpenTrash,
     ]
 }
 
@@ -2892,28 +2904,29 @@ pub(super) fn bots_menu_items(archived: bool, team: Option<koru_i18n::Key>) -> V
         BotMetrics,
         BotRooms,
         ManageCloudSubscription,
-        Divider,
-        BotArchived(archived),
-        OpenTrash,
     ];
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
-    items.extend([
-        Divider,
-        MoveAllBots { local: true },
-        MoveAllBots { local: false },
-    ]);
+    if crate::bots::cloud_enabled() {
+        items.extend([
+            Divider,
+            MoveAllBots { local: true },
+            MoveAllBots { local: false },
+        ]);
+    }
     if let Some(words) = team {
         items.extend([Divider, BotTeamPause(words)]);
     }
+    items.extend([Divider, BotArchived(archived), OpenTrash]);
     items
 }
 
-pub(super) fn bot_action_items(archived: bool, paused: bool) -> Vec<MenuAction> {
+pub(super) fn bot_action_items(archived: bool, paused: bool, in_cloud: bool) -> Vec<MenuAction> {
     use MenuAction::*;
-    vec![
-        BotSettings,
-        BotMetrics,
-        BotDownloadDiagnostics,
+    let mut items = vec![BotSettings, BotMetrics];
+    if in_cloud {
+        items.push(BotDownloadDiagnostics);
+    }
+    items.extend([
         Divider,
         // An archived Bot cannot run. The host disables Pause until unarchive.
         if paused && !archived {
@@ -2924,7 +2937,8 @@ pub(super) fn bot_action_items(archived: bool, paused: bool) -> Vec<MenuAction> 
         if archived { UnarchiveBot } else { ArchiveBot },
         Divider,
         TrashBot,
-    ]
+    ]);
+    items
 }
 
 /// The tab menu.

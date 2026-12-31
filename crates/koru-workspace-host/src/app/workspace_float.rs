@@ -643,6 +643,11 @@ impl<H: Host> App<H> {
             return;
         }
         for (old, id, home, profile) in changes {
+            for pane in self.panes.values() {
+                if pane.view.floating_companion() && pane.view.companion_item() == Some(old) {
+                    pane.view.capture(&mut self.runtime.settings);
+                }
+            }
             let item = self.runtime.settings.pin_item(id, home, profile);
             for pane in self.panes.values_mut() {
                 if pane.floating_place == Some(old) {
@@ -915,6 +920,9 @@ impl<H: Host> App<H> {
         } else {
             None
         };
+        if released.is_some() {
+            self.enforce_bubble_topmost();
+        }
         self.sync_items(event_loop, pending, released);
         if self.panes.is_empty() || self.quitting {
             return;
