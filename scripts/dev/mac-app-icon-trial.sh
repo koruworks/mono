@@ -5,17 +5,20 @@
 #
 # The Dock shows one icon for each application, not for each window. The
 # proposal (docs/features/koru-apps/ROADMAP.md) is a small .app for each app,
-# which starts Koru's program. This tries three ways to do that. It uses a tiny
+# which starts Koru's program. This tries four ways to do that. It uses a tiny
 # stand-in for Koru, because the real one draws its own logo on the Dock icon
 # when it starts, which would hide the answer.
 #
 #   A red     the small app starts the program inside the stand-in's own .app
 #   B green   the small app holds its own copy of the program
 #   C purple  the small app holds a link to the program
+#   D orange  the small app is a tiny starter that loads the program, built as a
+#             library, from the stand-in's own .app
 #
 # Everything is in ~/Applications/KoruIconTrial. Koru is not started or changed.
 #
-#   ./scripts/dev/mac-app-icon-trial.sh          build the three, open them, report
+#   ./scripts/dev/mac-app-icon-trial.sh          build all four, open them, report
+#   ./scripts/dev/mac-app-icon-trial.sh only D   build, open and report one of them
 #   ./scripts/dev/mac-app-icon-trial.sh report   print the report again
 #   ./scripts/dev/mac-app-icon-trial.sh clean    close them and delete the folder
 
@@ -25,6 +28,8 @@ TRIAL="$HOME/Applications/KoruIconTrial"
 WORK="$TRIAL/work"
 HOST="$TRIAL/Stand-in Koru.app"
 HOST_PROGRAM="$HOST/Contents/MacOS/standin"
+HOST_LIBRARY="$HOST/Contents/Frameworks/libstandin.dylib"
+LETTERS="A B C D"
 
 fail() { echo "[trial] $*" >&2; exit 1; }
 
@@ -37,13 +42,14 @@ name_of() {
         A) echo "Trial A Red" ;;
         B) echo "Trial B Green" ;;
         C) echo "Trial C Purple" ;;
+        D) echo "Trial D Orange" ;;
     esac
 }
 
 report() {
     echo
     echo "macOS $(sw_vers -productVersion), $(uname -m)"
-    for letter in A B C; do
+    for letter in $LETTERS; do
         echo
         echo "== $(name_of "$letter")"
         cat "$WORK/$letter.build" 2>/dev/null
@@ -52,7 +58,7 @@ report() {
             continue
         fi
         cat "$WORK/$letter.report"
-        lower=$(echo "$letter" | tr 'ABC' 'abc')
+        lower=$(echo "$letter" | tr 'ABCD' 'abcd')
         if grep -qx "macOS says it is: do.koru.trial.$lower" "$WORK/$letter.report"; then
             echo "RESULT: macOS sees it as an app of its own"
         else
@@ -61,20 +67,26 @@ report() {
     done
     cat <<'TEXT'
 
-Now look at the Dock and try each of the three:
-  1. Is there a red A, a green B and a purple C? A blue K means that one failed.
+Now look at the Dock and try each of them:
+  1. Is there a red A, a green B, a purple C and an orange D? A blue K means that one failed.
   2. Right-click it: Options > Keep in Dock. Quit it, then click it in the Dock.
      Does it open again, as one icon and not two?
   3. Did macOS show any warning when it opened?
   4. Press "Ask for the microphone". Which name does macOS show?
 
-Send back everything printed above, and your answers for A, B and C.
+Send back everything printed above, and your answers for each letter.
 When done: ./scripts/dev/mac-app-icon-trial.sh clean
 TEXT
 }
 
 case "${1:-run}" in
     run) ;;
+    only)
+        case "${2:-}" in
+            A | B | C | D) LETTERS=$2 ;;
+            *) fail "'only' needs A, B, C or D." ;;
+        esac
+        ;;
     report) report; exit 0 ;;
     clean)
         quit_all
@@ -82,13 +94,19 @@ case "${1:-run}" in
         echo "[trial] closed and deleted. Remove any icon you kept in the Dock by dragging it out."
         exit 0
         ;;
-    *) fail "unknown command '$1' (run, report or clean)." ;;
+    *) fail "unknown command '$1' (run, only, report or clean)." ;;
 esac
 
 xcrun --find clang >/dev/null 2>&1 || fail "clang was not found. Run: xcode-select --install"
 
 quit_all
-rm -rf "$HOME/Applications/KoruIconTrial"
+if [ "$LETTERS" = "A B C D" ]; then
+    rm -rf "$HOME/Applications/KoruIconTrial"
+else
+    # The others stay as they are.
+    rm -rf "$TRIAL/$(name_of "$LETTERS").app"
+    rm -f "$WORK/$LETTERS.build" "$WORK/$LETTERS.report"
+fi
 mkdir -p "$WORK" || fail "could not make $WORK."
 
 # The stand-in for Koru: an ordinary program with a window. It says who macOS
@@ -122,7 +140,7 @@ cat > "$WORK/standin.m" <<'CODE'
     button.frame = NSMakeRect(20, 20, 220, 32);
     [self.window.contentView addSubview:button];
     [self.window center];
-    CGFloat step = [self.letter isEqualToString:@"A"] ? 240 : [self.letter isEqualToString:@"B"] ? 0 : -240;
+    CGFloat step = [self.letter isEqualToString:@"A"] ? 240 : [self.letter isEqualToString:@"B"] ? 0 : [self.letter isEqualToString:@"C"] ? -240 : -120;
     NSPoint origin = self.window.frame.origin;
     [self.window setFrameOrigin:NSMakePoint(origin.x, origin.y + step)];
     [self.window makeKeyAndOrderFront:nil];
@@ -201,6 +219,9 @@ CODE
 
 xcrun clang -fobjc-arc -Wno-deprecated-declarations -framework Cocoa -framework AVFoundation \
     -o "$WORK/standin" "$WORK/standin.m" || fail "the stand-in did not compile."
+xcrun clang -dynamiclib -Dmain=standin_main -fobjc-arc -Wno-deprecated-declarations \
+    -framework Cocoa -framework AVFoundation -install_name "@rpath/libstandin.dylib" \
+    -o "$WORK/libstandin.dylib" "$WORK/standin.m" || fail "the stand-in library did not compile."
 
 # plist <file> <id> <name> <program>
 plist() {
@@ -240,16 +261,19 @@ icon() {
 }
 
 # "Koru.app", with a blue K.
-mkdir -p "$HOST/Contents/MacOS" "$HOST/Contents/Resources"
+mkdir -p "$HOST/Contents/MacOS" "$HOST/Contents/Frameworks" "$HOST/Contents/Resources"
 cp "$WORK/standin" "$HOST_PROGRAM"
+cp "$WORK/libstandin.dylib" "$HOST_LIBRARY"
 plist "$HOST/Contents/Info.plist" do.koru.trial.host "Stand-in Koru" standin
 icon K 0.15 0.40 0.95 "$HOST/Contents/Resources/icon.icns"
+codesign --force --sign - "$HOST_LIBRARY" 2>"$WORK/host.sign" \
+    || fail "the stand-in library could not be signed: $(cat "$WORK/host.sign")"
 codesign --force --sign - "$HOST" 2>"$WORK/host.sign" || fail "the stand-in could not be signed: $(cat "$WORK/host.sign")"
 
 # small_app <letter> <red> <green> <blue>
 small_app() {
     letter=$1
-    lower=$(echo "$letter" | tr 'ABC' 'abc')
+    lower=$(echo "$letter" | tr 'ABCD' 'abcd')
     app="$TRIAL/$(name_of "$letter").app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     plist "$app/Contents/Info.plist" "do.koru.trial.$lower" "$(name_of "$letter")" launcher
@@ -262,10 +286,26 @@ small_app() {
            cp -c "$HOST_PROGRAM" "$program" 2>/dev/null || cp "$HOST_PROGRAM" "$program" ;;
         C) program="$app/Contents/MacOS/program"
            ln -s "$HOST_PROGRAM" "$program" ;;
+        D) program="$HOST_LIBRARY" ;;
     esac
 
-    # The launcher becomes the program: same process, so one Dock icon.
-    cat > "$WORK/$letter.c" <<CODE
+    if [ "$letter" = D ]; then
+        # The launcher stays, and runs the program inside itself.
+        cat > "$WORK/$letter.c" <<CODE
+#include <dlfcn.h>
+#include <stdio.h>
+int main(int argc, const char *argv[]) {
+    void *library = dlopen("$program", RTLD_NOW);
+    if (!library) { fprintf(stderr, "%s\n", dlerror()); return 1; }
+    int (*start)(int, const char **) = (int (*)(int, const char **))dlsym(library, "standin_main");
+    if (!start) { fprintf(stderr, "%s\n", dlerror()); return 1; }
+    const char *arguments[] = {argv[0], "$letter", "$WORK/$letter.report", NULL};
+    return start(3, arguments);
+}
+CODE
+    else
+        # The launcher becomes the program: same process, so one Dock icon.
+        cat > "$WORK/$letter.c" <<CODE
 #include <stdio.h>
 #include <unistd.h>
 int main(void) {
@@ -275,6 +315,7 @@ int main(void) {
     return 1;
 }
 CODE
+    fi
     xcrun clang -o "$app/Contents/MacOS/launcher" "$WORK/$letter.c" || fail "the launcher $letter did not compile."
 
     # Signed on this machine, as Koru would have to. A failure is a result too.
@@ -285,11 +326,16 @@ CODE
     } > "$WORK/$letter.build"
 }
 
-small_app A 0.85 0.15 0.15
-small_app B 0.10 0.60 0.25
-small_app C 0.50 0.20 0.75
+for one in $LETTERS; do
+    case "$one" in
+        A) small_app A 0.85 0.15 0.15 ;;
+        B) small_app B 0.10 0.60 0.25 ;;
+        C) small_app C 0.50 0.20 0.75 ;;
+        D) small_app D 0.95 0.50 0.05 ;;
+    esac
+done
 
-for letter in A B C; do
+for letter in $LETTERS; do
     echo "[trial] opening $(name_of "$letter")..."
     open "$TRIAL/$(name_of "$letter").app" 2>>"$WORK/$letter.build" \
         || echo "opening: FAILED" >> "$WORK/$letter.build"
@@ -298,7 +344,9 @@ done
 # Up to 20 seconds, in case macOS asks something first.
 waited=0
 while [ "$waited" -lt 20 ]; do
-    [ -f "$WORK/A.report" ] && [ -f "$WORK/B.report" ] && [ -f "$WORK/C.report" ] && break
+    missing=0
+    for letter in $LETTERS; do [ -f "$WORK/$letter.report" ] || missing=1; done
+    [ "$missing" = 0 ] && break
     sleep 1
     waited=$((waited + 1))
 done
