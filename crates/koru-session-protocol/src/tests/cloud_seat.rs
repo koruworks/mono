@@ -28,6 +28,28 @@ struct Fixtures {
     frames: Vec<FrameCase>,
     rejected: Vec<FrameCase>,
     receipt_export: ReceiptExport,
+    turn_request_digest: TurnRequestDigest,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurnRequestDigest {
+    label: String,
+    role_bytes: std::collections::BTreeMap<String, u8>,
+    covered: Vec<String>,
+    not_covered: Vec<String>,
+    cases: Vec<DigestCase>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DigestCase {
+    name: String,
+    request: serde_json::Map<String, Value>,
+    #[serde(default)]
+    same_as: Option<String>,
+    preimage_hex: String,
+    sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -630,6 +652,189 @@ fn every_export_holds_its_digest_and_replays_request_by_request() {
     );
     assert_eq!(exports[1].batches.len(), 2);
     assert!(exports[0].batches.is_empty());
+}
+
+/// The digest of a request as an end computes it: read the request's JSON,
+/// take the covered keys' values, hash the bytes.
+fn request_digest(request: &serde_json::Map<String, Value>) -> (String, String) {
+    let id = |key: &str| -> Option<SeatId> {
+        request
+            .get(key)
+            .map(|value| serde_json::from_value(value.clone()).unwrap())
+    };
+    let history: Vec<(SeatHistoryRole, String)> =
+        serde_json::from_value(request["history"].clone()).unwrap();
+    let history: Vec<(SeatHistoryRole, &str)> = history
+        .iter()
+        .map(|(role, body)| (*role, body.as_str()))
+        .collect();
+    let fields = SeatTurnRequestFields {
+        turn: id("turn").unwrap(),
+        peer: request.get("peer") == Some(&Value::Bool(true)),
+        text: request["text"].as_str().unwrap(),
+        history: &history,
+        supersedes: id("supersedes"),
+        chat_model: request
+            .get("chat_model")
+            .map(|model| model.as_str().unwrap()),
+        chat_thread: id("chat_thread"),
+    };
+    let preimage = turn_request_digest_preimage(&fields).unwrap();
+    (hex(&preimage), sha256(&preimage))
+}
+
+#[test]
+fn a_turn_request_has_the_digest_the_fixtures_publish() {
+    let fixtures = fixtures();
+    let digest = &fixtures.turn_request_digest;
+    assert_eq!(digest.label.as_bytes(), SEAT_TURN_REQUEST_DIGEST_LABEL);
+    assert_eq!(digest.role_bytes.len(), SeatHistoryRole::ALL.len());
+    for role in SeatHistoryRole::ALL {
+        assert_eq!(serde_json::to_value(role).unwrap(), role.as_str());
+        assert_eq!(SeatHistoryRole::parse(role.as_str()), Some(role));
+        assert_eq!(digest.role_bytes[role.as_str()], role.digest_byte());
+    }
+    assert_eq!(SeatHistoryRole::parse("system"), None);
+    assert_eq!(
+        digest.covered,
+        [
+            "turn",
+            "peer",
+            "text",
+            "history",
+            "supersedes",
+            "chat_model",
+            "chat_thread"
+        ]
+    );
+    assert_eq!(digest.not_covered, ["n", "treg"]);
+
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    let mut keys = BTreeSet::new();
+    for case in &digest.cases {
+        let name = case.name.as_str();
+        // A request holds no key the digest does not account for.
+        for key in case.request.keys() {
+            assert!(
+                digest.covered.contains(key) || digest.not_covered.contains(key),
+                "{name}: {key}"
+            );
+            keys.insert(key.as_str());
+        }
+        let (preimage, sum) = request_digest(&case.request);
+        assert_eq!(preimage, case.preimage_hex, "{name}");
+        assert_eq!(sum, case.sha256, "{name}");
+        assert!(preimage.starts_with(&hex(SEAT_TURN_REQUEST_DIGEST_LABEL)));
+        match &case.same_as {
+            // The same turn on another connection: another `n`, and `treg`
+            // there or not.
+            Some(other) => {
+                let twin = digest
+                    .cases
+                    .iter()
+                    .find(|earlier| &earlier.name == other)
+                    .unwrap_or_else(|| panic!("{name}: no case {other}"));
+                assert_eq!(twin.sha256, case.sha256, "{name}");
+                assert_ne!(twin.request, case.request, "{name}");
+                assert_ne!(twin.request.get("n"), case.request.get("n"), "{name}");
+                let covered = |request: &serde_json::Map<String, Value>| -> Vec<Option<Value>> {
+                    digest
+                        .covered
+                        .iter()
+                        .map(|key| request.get(key).cloned())
+                        .collect()
+                };
+                assert_eq!(covered(&twin.request), covered(&case.request), "{name}");
+            }
+            // A change to any covered key is another digest.
+            None => {
+                for (earlier, other) in &seen {
+                    assert_ne!(*other, case.sha256, "{name} and {earlier}");
+                }
+                seen.push((name, case.sha256.as_str()));
+            }
+        }
+    }
+    // Between them the cases use every key a request has.
+    assert_eq!(keys.len(), digest.covered.len() + digest.not_covered.len());
+    assert_eq!(
+        digest
+            .cases
+            .iter()
+            .filter(|case| case.same_as.is_some())
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn a_turn_request_digest_reads_values_and_never_the_line() {
+    let turn: SeatId = "00000000-0000-4000-8000-0000000000e1".parse().unwrap();
+    let base = SeatTurnRequestFields {
+        turn,
+        peer: false,
+        text: "a",
+        history: &[],
+        supersedes: None,
+        chat_model: None,
+        chat_thread: None,
+    };
+    let bytes = |fields: &SeatTurnRequestFields<'_>| turn_request_digest_preimage(fields).unwrap();
+
+    // The same request spelled with other escapes, spacing and key order is
+    // the same values, and so the same bytes.
+    let spelled: [&str; 2] = [
+        r#"{"turn":"00000000-0000-4000-8000-0000000000e1","text":"Grüße\n","history":[]}"#,
+        r#"{ "history": [], "n": 3, "text": "Gr\u00fc\u00dfe\u000a", "turn": "00000000-0000-4000-8000-0000000000e1" }"#,
+    ];
+    let digests: Vec<String> = spelled
+        .iter()
+        .map(|line| request_digest(&serde_json::from_str(line).unwrap()).1)
+        .collect();
+    assert_eq!(digests[0], digests[1]);
+
+    // Lengths are written out, so text cannot slide into the history or a
+    // model name into the text.
+    let moved = SeatTurnRequestFields {
+        text: "",
+        history: &[(SeatHistoryRole::User, "a")],
+        ..base
+    };
+    assert_ne!(bytes(&base), bytes(&moved));
+    let model = SeatTurnRequestFields {
+        chat_model: Some(""),
+        ..base
+    };
+    assert_ne!(bytes(&base), bytes(&model));
+    assert_eq!(bytes(&model).len(), bytes(&base).len() + 4);
+
+    // A field too long to travel in a request has no digest.
+    let long = "x".repeat(SEAT_MAX_LINE_BYTES + 1);
+    for (field, fields) in [
+        (
+            "text",
+            SeatTurnRequestFields {
+                text: &long,
+                ..base
+            },
+        ),
+        (
+            "history",
+            SeatTurnRequestFields {
+                history: &[(SeatHistoryRole::Assistant, &long)],
+                ..base
+            },
+        ),
+        (
+            "chat_model",
+            SeatTurnRequestFields {
+                chat_model: Some(&long),
+                ..base
+            },
+        ),
+    ] {
+        assert_eq!(turn_request_digest_preimage(&fields), Err(field));
+    }
 }
 
 #[test]

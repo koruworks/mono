@@ -78,6 +78,9 @@ fn every_public_model_declaration_is_registered() {
     declared.remove("QuestionAnswerError");
     // A request of the receipt export is a line of text, never JSON.
     declared.remove("SeatReceiptVerb");
+    // What a digest reads out of a turn request is borrowed from the request
+    // and never travels by itself.
+    declared.remove("SeatTurnRequestFields");
     let registered: std::collections::BTreeSet<_> = schema::TYPE_NAMES
         .iter()
         .map(|name| (*name).to_owned())

@@ -42,7 +42,8 @@
 //! A turn ends with exactly one of the two last frames. The request that
 //! starts a turn and the frames of a tool the Bot calls on the desktop
 //! (`treg`) carry open-ended JSON; they are unchanged by `seat/3` and are not
-//! typed here.
+//! typed here. Which of a request's keys make it the turn it is, is fixed all
+//! the same: see [the digest of a turn request](#the-digest-of-a-turn-request).
 //!
 //! # `seat/3`: capabilities
 //!
@@ -142,6 +143,23 @@
 //! count and every row in order, each field length-prefixed so that no two
 //! exports share bytes. This crate writes the bytes and leaves the hashing
 //! to the caller, because it links no hash.
+//!
+//! # The digest of a turn request
+//!
+//! A guest's receipt for a turn holds `request_digest`, 32 bytes that say
+//! which request the turn id stood for. They let the guest tell a turn sent
+//! again from another turn sent under the same id: an id it holds a receipt
+//! for, arriving with the same digest, is the turn it already has and is not
+//! run a second time; arriving with another digest it is a conflict. A
+//! client may send one turn again, on the same connection or on a later one,
+//! and it is the same turn as long as the digest is.
+//!
+//! The digest is the SHA-256 of [`turn_request_digest_preimage`]. Both ends
+//! compute it from the values the request's keys hold, the client from the
+//! request it sends and the guest from the one it reads, never from the
+//! bytes of the line. It covers the turn's id and everything that decides
+//! what the Bot is asked, and leaves out what belongs to one connection:
+//! the function says which key is which, and why.
 
 use std::{fmt, str::FromStr};
 
@@ -185,6 +203,8 @@ pub const SEAT_RECEIPT_DIGEST_LABEL: &[u8] = b"koru/compute/receipt-export/1\n";
 pub const SEAT_RECEIPT_REFUSED: &str = "refused";
 /// The answer to an accepted `receipt-done1`.
 pub const SEAT_RECEIPT_RELEASED: &str = "released";
+/// What the digest of a turn request starts with.
+pub const SEAT_TURN_REQUEST_DIGEST_LABEL: &[u8] = b"koru/compute/turn-request/1\n";
 
 /// The largest whole number every JSON reader holds exactly.
 const MAX_JSON_INTEGER: u64 = 9_007_199_254_740_991;
@@ -839,6 +859,173 @@ pub struct SeatTurnStatusFrame {
     pub turn_status: SeatTurnStatus,
 }
 
+/// Who wrote an earlier message that a turn request's `history` lists: the
+/// first of the two strings of each entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SeatHistoryRole {
+    /// The person the Bot answers.
+    User,
+    /// The Bot.
+    Assistant,
+}
+
+impl SeatHistoryRole {
+    pub const ALL: [Self; 2] = [Self::User, Self::Assistant];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+        }
+    }
+
+    pub fn parse(role: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|known| known.as_str() == role)
+    }
+
+    /// The byte that stands for this role in the digest of a turn request.
+    pub const fn digest_byte(self) -> u8 {
+        match self {
+            Self::User => 1,
+            Self::Assistant => 2,
+        }
+    }
+}
+
+/// What the digest of a turn request covers, as the values the request's
+/// keys hold. `None` and `false` stand for a key the request does not have.
+/// See [`turn_request_digest_preimage`] for what each is and why it counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeatTurnRequestFields<'a> {
+    /// `"turn"`.
+    pub turn: SeatId,
+    /// `"peer"`, which a request carries only as `true`.
+    pub peer: bool,
+    /// `"text"`.
+    pub text: &'a str,
+    /// `"history"`: each entry's two strings, in the request's order.
+    pub history: &'a [(SeatHistoryRole, &'a str)],
+    /// `"supersedes"`.
+    pub supersedes: Option<SeatId>,
+    /// `"chat_model"`.
+    pub chat_model: Option<&'a str>,
+    /// `"chat_thread"`.
+    pub chat_thread: Option<SeatId>,
+}
+
+/// The bytes `request_digest` is the SHA-256 of, for one turn request.
+///
+/// ```text
+/// preimage    = "koru/compute/turn-request/1\n"
+///               turn                      16 bytes
+///               peer                      1 byte: 0 the owner's turn,
+///                                         1 another Bot's
+///               str(text)
+///               history_count             u32, big-endian
+///               entry * history_count     in the request's order
+///               id(supersedes)
+///               text(chat_model)
+///               id(chat_thread)
+/// entry       = role                      1 byte: 1 user, 2 assistant
+///               str(body)
+/// str(s)      = byte length of s as u32 big-endian, s as UTF-8
+/// text(null)  = 0x00
+/// text(s)     = 0x01, str(s)
+/// id(null)    = 0x00
+/// id(u)       = 0x01, u as its 16 bytes
+/// ```
+///
+/// `null` is a key the request does not have. Every value is the one the
+/// request's JSON holds once it is read: a string is its characters,
+/// however the line escaped them, and an id is the 16 bytes of its UUID. So
+/// the digest does not move with the order of the keys, with spacing or with
+/// escaping, and the guest computes from the request it read what the client
+/// computes from the request it sent.
+///
+/// A turn request has nine keys. Seven are covered, because a change to any
+/// of them changes what the Bot is asked to do:
+///
+/// | Key | What it decides |
+/// |---|---|
+/// | `turn` | Which turn this is. The same words under another id are another turn, so no two turns share a digest. |
+/// | `peer` | Whose words `text` is: the owner's, or another Bot's, which the Bot answers without the owner's tools, files or accounts. |
+/// | `text` | What is asked. |
+/// | `history` | The earlier messages the Bot answers in the light of: every entry, in order, with who wrote it. Other history is another question. |
+/// | `supersedes` | The earlier turn this one replaces. With it the Bot stops that turn and starts again from `history`; without it the Bot carries on from where it was. |
+/// | `chat_model` | The model the owner chose to answer with. |
+/// | `chat_thread` | The conversation the turn belongs to. Absent, it is the Bot's main one. |
+///
+/// Two are left out, because they belong to one connection and the same turn
+/// sent again on another must keep its digest:
+///
+/// | Key | Why it is not covered |
+/// |---|---|
+/// | `n` | It numbers the turns of one connection, and starts again on the next. |
+/// | `treg` | It says the desktop at this end of the connection can serve the calls the Bot makes to the tools connected there. That is true of a connection and of the helper holding it: a desktop that reconnects without those tools sends the same turn without the key. A turn its guest already holds is never run again, so the key cannot buy a second run with more tools. |
+///
+/// Nothing outside the request is covered. The Bot and its owner are the
+/// seat's, and a guest finds a receipt under them and the turn id before it
+/// compares digests.
+///
+/// The `1` in the label is this list. A key a later contract adds to the
+/// request is covered only under a later label. A request without `turn`,
+/// which older guests take from a console, has no receipt and no digest.
+///
+/// The one failure is a string or a history too long to be a request at
+/// all: a request travels as one line of at most [`SEAT_MAX_LINE_BYTES`]
+/// bytes.
+pub fn turn_request_digest_preimage(
+    request: &SeatTurnRequestFields<'_>,
+) -> Result<Vec<u8>, &'static str> {
+    // Nothing that fits a line comes near four gigabytes, so each length
+    // below fits its four bytes.
+    let fits = |len: usize, field: &'static str| {
+        if len <= SEAT_MAX_LINE_BYTES {
+            Ok(())
+        } else {
+            Err(field)
+        }
+    };
+    fits(request.text.len(), "text")?;
+    fits(request.history.len(), "history")?;
+    for (_, body) in request.history {
+        fits(body.len(), "history")?;
+    }
+    fits(request.chat_model.map_or(0, str::len), "chat_model")?;
+
+    let string = |out: &mut Vec<u8>, value: &str| {
+        out.extend_from_slice(&(value.len() as u32).to_be_bytes());
+        out.extend_from_slice(value.as_bytes());
+    };
+    let id = |out: &mut Vec<u8>, value: Option<SeatId>| match value {
+        None => out.push(0),
+        Some(value) => {
+            out.push(1);
+            out.extend_from_slice(value.0.as_bytes());
+        }
+    };
+    let mut out = SEAT_TURN_REQUEST_DIGEST_LABEL.to_vec();
+    out.extend_from_slice(request.turn.0.as_bytes());
+    out.push(u8::from(request.peer));
+    string(&mut out, request.text);
+    out.extend_from_slice(&(request.history.len() as u32).to_be_bytes());
+    for (role, body) in request.history {
+        out.push(role.digest_byte());
+        string(&mut out, body);
+    }
+    id(&mut out, request.supersedes);
+    match request.chat_model {
+        None => out.push(0),
+        Some(model) => {
+            out.push(1);
+            string(&mut out, model);
+        }
+    }
+    id(&mut out, request.chat_thread);
+    Ok(out)
+}
+
 /// The state of an exported receipt. There is no `unknown`: a row exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -866,7 +1053,10 @@ impl SeatReceiptState {
 /// A sender writes all ten keys, with `null` for what a state does not
 /// have. `request_digest` is 64 lowercase hex characters: the 32 bytes by
 /// which the guest tells a repeated turn from a different one under the same
-/// id, opaque to the desktop. Times are milliseconds since the Unix epoch.
+/// id, which are the SHA-256 of [`turn_request_digest_preimage`] for the
+/// request the guest accepted. A desktop that kept the request it sent can
+/// compute the same bytes and so tell whose turn a row is. Times are
+/// milliseconds since the Unix epoch.
 ///
 /// | `state` | `reply_text` | `reply_file` | `error_code` | `terminal_at_ms` |
 /// |---|---|---|---|---|

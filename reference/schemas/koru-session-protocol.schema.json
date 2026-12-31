@@ -11799,6 +11799,23 @@
     "title": "SeatHello",
     "type": "object"
   },
+  "SeatHistoryRole": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Who wrote an earlier message that a turn request's `history` lists: the\nfirst of the two strings of each entry.",
+    "oneOf": [
+      {
+        "const": "user",
+        "description": "The person the Bot answers.",
+        "type": "string"
+      },
+      {
+        "const": "assistant",
+        "description": "The Bot.",
+        "type": "string"
+      }
+    ],
+    "title": "SeatHistoryRole"
+  },
   "SeatId": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "format": "uuid",
@@ -11910,7 +11927,7 @@
       },
       "SeatReceiptRow": {
         "additionalProperties": false,
-        "description": "One receipt the desktop has not acknowledged (`receipt-export-v1`).\n\nA sender writes all ten keys, with `null` for what a state does not\nhave. `request_digest` is 64 lowercase hex characters: the 32 bytes by\nwhich the guest tells a repeated turn from a different one under the same\nid, opaque to the desktop. Times are milliseconds since the Unix epoch.\n\n| `state` | `reply_text` | `reply_file` | `error_code` | `terminal_at_ms` |\n|---|---|---|---|---|\n| `accepted` | `null` | `null` | `null` | `null` |\n| `completed` | text | name or `null` | `null` | time |\n| `failed` | `null` | `null` | code | time |\n| `cancelled` | `null` | `null` | `null` | time |\n\n`error_code` is any code of [`SeatTurnError`], as stored, whether or not\nthe connection has `errors-v2`.",
+        "description": "One receipt the desktop has not acknowledged (`receipt-export-v1`).\n\nA sender writes all ten keys, with `null` for what a state does not\nhave. `request_digest` is 64 lowercase hex characters: the 32 bytes by\nwhich the guest tells a repeated turn from a different one under the same\nid, which are the SHA-256 of [`turn_request_digest_preimage`] for the\nrequest the guest accepted. A desktop that kept the request it sent can\ncompute the same bytes and so tell whose turn a row is. Times are\nmilliseconds since the Unix epoch.\n\n| `state` | `reply_text` | `reply_file` | `error_code` | `terminal_at_ms` |\n|---|---|---|---|---|\n| `accepted` | `null` | `null` | `null` | `null` |\n| `completed` | text | name or `null` | `null` | time |\n| `failed` | `null` | `null` | code | time |\n| `cancelled` | `null` | `null` | `null` | time |\n\n`error_code` is any code of [`SeatTurnError`], as stored, whether or not\nthe connection has `errors-v2`.",
         "properties": {
           "accepted_at_ms": {
             "format": "uint64",
@@ -12139,7 +12156,7 @@
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
-    "description": "One receipt the desktop has not acknowledged (`receipt-export-v1`).\n\nA sender writes all ten keys, with `null` for what a state does not\nhave. `request_digest` is 64 lowercase hex characters: the 32 bytes by\nwhich the guest tells a repeated turn from a different one under the same\nid, opaque to the desktop. Times are milliseconds since the Unix epoch.\n\n| `state` | `reply_text` | `reply_file` | `error_code` | `terminal_at_ms` |\n|---|---|---|---|---|\n| `accepted` | `null` | `null` | `null` | `null` |\n| `completed` | text | name or `null` | `null` | time |\n| `failed` | `null` | `null` | code | time |\n| `cancelled` | `null` | `null` | `null` | time |\n\n`error_code` is any code of [`SeatTurnError`], as stored, whether or not\nthe connection has `errors-v2`.",
+    "description": "One receipt the desktop has not acknowledged (`receipt-export-v1`).\n\nA sender writes all ten keys, with `null` for what a state does not\nhave. `request_digest` is 64 lowercase hex characters: the 32 bytes by\nwhich the guest tells a repeated turn from a different one under the same\nid, which are the SHA-256 of [`turn_request_digest_preimage`] for the\nrequest the guest accepted. A desktop that kept the request it sent can\ncompute the same bytes and so tell whose turn a row is. Times are\nmilliseconds since the Unix epoch.\n\n| `state` | `reply_text` | `reply_file` | `error_code` | `terminal_at_ms` |\n|---|---|---|---|---|\n| `accepted` | `null` | `null` | `null` | `null` |\n| `completed` | text | name or `null` | `null` | time |\n| `failed` | `null` | `null` | code | time |\n| `cancelled` | `null` | `null` | `null` | time |\n\n`error_code` is any code of [`SeatTurnError`], as stored, whether or not\nthe connection has `errors-v2`.",
     "properties": {
       "accepted_at_ms": {
         "format": "uint64",

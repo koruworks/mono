@@ -4,7 +4,8 @@
     "frames: one example of every typed frame. alpn is the ALPN name the frame is valid on (a seat/2 frame is valid on seat/3 too) and caps the capabilities that must be in force for it.",
     "rejected: frames a reader must refuse, in the same context, each with the reason.",
     "placement: the digest is the lowercase hex SHA-256 of preimage, which is the label, a space, the mode, a space and the selector.",
-    "receipt_export.exports: each is a whole export. preimage_hex is header_hex followed by every row_hex in order; total_sha256 in the manifest is the SHA-256 of those bytes. exchange is the requests in the order a client sends them, each with the guest's answer."
+    "receipt_export.exports: each is a whole export. preimage_hex is header_hex followed by every row_hex in order; total_sha256 in the manifest is the SHA-256 of those bytes. exchange is the requests in the order a client sends them, each with the guest's answer.",
+    "turn_request_digest.cases: request is a turn request as it travels. sha256 is the SHA-256 of preimage_hex, the bytes the specification gives for the request's covered keys; n and treg are not among them. same_as names an earlier case that has the same digest, and every other pair of cases differs."
   ],
   "alpn": {
     "seat_3": "koru/compute/seat/3",
@@ -1410,6 +1411,231 @@
       {
         "line": "export1",
         "why": "a request of the Routine transfer, which this export leaves alone"
+      }
+    ]
+  },
+  "turn_request_digest": {
+    "label": "koru/compute/turn-request/1\n",
+    "role_bytes": {
+      "user": 1,
+      "assistant": 2
+    },
+    "covered": [
+      "turn",
+      "peer",
+      "text",
+      "history",
+      "supersedes",
+      "chat_model",
+      "chat_thread"
+    ],
+    "not_covered": [
+      "n",
+      "treg"
+    ],
+    "cases": [
+      {
+        "name": "owner_turn",
+        "request": {
+          "n": 1,
+          "turn": "00000000-0000-4000-8000-0000000000e1",
+          "text": "What changed since Monday?",
+          "history": []
+        },
+        "preimage_hex": "6b6f72752f636f6d707574652f7475726e2d726571756573742f310a000000000000400080000000000000e1000000001a57686174206368616e6765642073696e6365204d6f6e6461793f00000000000000",
+        "sha256": "738e9000dc677d674fade54901b3c04da558f5cea5eb7fa021286fb3104855ed"
+      },
+      {
+        "name": "owner_turn_sent_again_on_another_connection",
+        "request": {
+          "n": 4,
+          "turn": "00000000-0000-4000-8000-0000000000e1",
+          "text": "What changed since Monday?",
+          "history": [],
+          "treg": true
+        },
+        "same_as": "owner_turn",
+        "preimage_hex": "6b6f72752f636f6d707574652f7475726e2d726571756573742f310a000000000000400080000000000000e1000000001a57686174206368616e6765642073696e6365204d6f6e6461793f00000000000000",
+        "sha256": "738e9000dc677d674fade54901b3c04da558f5cea5eb7fa021286fb3104855ed"
+      },
+      {
+        "name": "another_turn_id",
+        "request": {
+          "n": 1,
+          "turn": "00000000-0000-4000-8000-0000000000e2",
+          "text": "What changed since Monday?",
+          "history": []
+        },
+        "preimage_hex": "6b6f72752f636f6d707574652f7475726e2d726571756573742f310a000000000000400080000000000000e2000000001a57686174206368616e6765642073696e6365204d6f6e6461793f00000000000000",
+        "sha256": "90039af3fe068c5aec351fddde4397a46bec623499a98d0746f68078b6f7a5e7"
+      },
+      {
+        "name": "another_text",
+        "request": {
+          "n": 1,
+          "turn": "00000000-0000-4000-8000-0000000000e1",
+          "text": "What changed since Tuesday?",
+          "history": []
+        },
+        "preimage_hex": "6b6f72752f636f6d707574652f7475726e2d726571756573742f310a000000000000400080000000000000e1000000001b57686174206368616e6765642073696e636520547565736461793f00000000000000",
+        "sha256": "e1c9e5708535518b4f929aeebf5389992bee2b6a56787c7277f62baa4e47b5fd"
+      },
+      {
+        "name": "with_history",
+        "request": {
+          "n": 2,
+          "turn": "00000000-0000-4000-8000-0000000000e1",
+          "text": "What changed since Monday?",
+          "history": [
+            [
+              "user",
+              "Grüße 👋"
+            ],
+            [
+              "assistant",
+              "Hallo.\nWie kann ich helfen?"
+            ]
+          ]
+        },
+        "preimage_hex": "6b6f72752f636f6d707574652f7475726e2d726571756573742f310a000000000000400080000000000000e1000000001a57686174206368616e6765642073696e6365204d6f6e6461793f00000002010000000c4772c3bcc39f6520f09f918b020000001b48616c6c6f2e0a576965206b616e6e206963682068656c66656e3f000000",
+        "sha256": "d3f1c7db2962d568987253e20e2a62e4a190e1ca8860f3889c634749e9103599"
+      },
+      {
+        "name": "history_written_by_the_other_side",
+        "request": {
+          "n": 2,
+          "turn": "00000000-0000-4000-8000-0000000000e1",
+          "text": "What changed since Monday?",
+          "history": [
+            [
+              "assistant",
+              "Grüße 👋"
+            ],
+            [
+              "user",
+              "Hallo.\nWie kann ich helfen?"
+            ]
+          ]
+        },
+        "preimage_hex": "6b6f72752f636f6d707574652f7475726e2d726571756573742f310a000000000000400080000000000000e1000000001a57686174206368616e6765642073696e6365204d6f6e6461793f00000002020000000c4772c3bcc39f6520f09f918b010000001b48616c6c6f2e0a576965206b616e6e206963682068656c66656e3f000000",
+        "sha256": "5c2faee97415f4f9b9d9ca1b352096a4aab90a7766107ebb97237400a14de71d"
+      },
+      {
+        "name": "history_in_another_order",
+        "request": {
+          "n": 2,
+          "turn": "00000000-0000-4000-8000-0000000000e1",
+          "text": "What changed since Monday?",
+          "history": [
+            [
+              "assistant",
+              "Hallo.\nWie kann ich helfen?"
+            ],
+            [
+              "user",
+              "Grüße 👋"
+            ]
+          ]
+        },
+        "preimage_hex": "6b6f72752f636f6d707574652f7475726e2d726571756573742f310a000000000000400080000000000000e1000000001a57686174206368616e6765642073696e6365204d6f6e6461793f00000002020000001b48616c6c6f2e0a576965206b616e6e206963682068656c66656e3f010000000c4772c3bcc39f6520f09f918b000000",
+        "sha256": "e739522e201c21d7059c09b4a73fef7e50883236633eb853b91210378fb6e5ea"
+      },
+      {
+        "name": "supersedes_an_earlier_turn",
+        "request": {
+          "n": 1,
+          "turn": "00000000-0000-4000-8000-0000000000e1",
+          "text": "What changed since Monday?",
+          "history": [],
+          "supersedes": "00000000-0000-4000-8000-0000000000e0"
+        },
+        "preimage_hex": "6b6f72752f636f6d707574652f7475726e2d726571756573742f310a000000000000400080000000000000e1000000001a57686174206368616e6765642073696e6365204d6f6e6461793f0000000001000000000000400080000000000000e00000",
+        "sha256": "6a3dd463f32c3ba34144737168e0b02c68bf05a6a05f11cd653c28d06b39c10a"
+      },
+      {
+        "name": "with_a_chat_model",
+        "request": {
+          "n": 1,
+          "turn": "00000000-0000-4000-8000-0000000000e1",
+          "text": "What changed since Monday?",
+          "history": [],
+          "chat_model": "fixture-model"
+        },
+        "preimage_hex": "6b6f72752f636f6d707574652f7475726e2d726571756573742f310a000000000000400080000000000000e1000000001a57686174206368616e6765642073696e6365204d6f6e6461793f0000000000010000000d666978747572652d6d6f64656c00",
+        "sha256": "6af2a657c21631ba865a3200b24a93449a937ebdde2554dad0152a9bf13a1eda"
+      },
+      {
+        "name": "in_a_side_conversation",
+        "request": {
+          "n": 1,
+          "turn": "00000000-0000-4000-8000-0000000000e1",
+          "text": "What changed since Monday?",
+          "history": [],
+          "chat_model": "fixture-model",
+          "chat_thread": "00000000-0000-4000-8000-0000000000c2"
+        },
+        "preimage_hex": "6b6f72752f636f6d707574652f7475726e2d726571756573742f310a000000000000400080000000000000e1000000001a57686174206368616e6765642073696e6365204d6f6e6461793f0000000000010000000d666978747572652d6d6f64656c01000000000000400080000000000000c2",
+        "sha256": "6aa15576bc3258f2a7f7ac9cae83c33e517f68a13dff935604e6e571e3a01303"
+      },
+      {
+        "name": "from_another_bot",
+        "request": {
+          "n": 1,
+          "turn": "00000000-0000-4000-8000-0000000000e1",
+          "text": "What changed since Monday?",
+          "history": [],
+          "peer": true
+        },
+        "preimage_hex": "6b6f72752f636f6d707574652f7475726e2d726571756573742f310a000000000000400080000000000000e1010000001a57686174206368616e6765642073696e6365204d6f6e6461793f00000000000000",
+        "sha256": "1f58a30e6d1cdd54a813ea59dc60386122fba07ef7a3b972d2e3513cb746c0cf"
+      },
+      {
+        "name": "every_key",
+        "request": {
+          "n": 9,
+          "turn": "00000000-0000-4000-8000-0000000000e1",
+          "text": "What changed since Monday?",
+          "history": [
+            [
+              "user",
+              "Grüße 👋"
+            ],
+            [
+              "assistant",
+              "Hallo.\nWie kann ich helfen?"
+            ]
+          ],
+          "supersedes": "00000000-0000-4000-8000-0000000000e0",
+          "chat_model": "fixture-model",
+          "chat_thread": "00000000-0000-4000-8000-0000000000c2",
+          "treg": true
+        },
+        "preimage_hex": "6b6f72752f636f6d707574652f7475726e2d726571756573742f310a000000000000400080000000000000e1000000001a57686174206368616e6765642073696e6365204d6f6e6461793f00000002010000000c4772c3bcc39f6520f09f918b020000001b48616c6c6f2e0a576965206b616e6e206963682068656c66656e3f01000000000000400080000000000000e0010000000d666978747572652d6d6f64656c01000000000000400080000000000000c2",
+        "sha256": "ed654c8fef018f2ddfd2b5d2a13a53341a05d801b0f599fc6106d5298674d48d"
+      },
+      {
+        "name": "every_key_sent_again_without_the_tools",
+        "request": {
+          "n": 1,
+          "turn": "00000000-0000-4000-8000-0000000000e1",
+          "text": "What changed since Monday?",
+          "history": [
+            [
+              "user",
+              "Grüße 👋"
+            ],
+            [
+              "assistant",
+              "Hallo.\nWie kann ich helfen?"
+            ]
+          ],
+          "supersedes": "00000000-0000-4000-8000-0000000000e0",
+          "chat_model": "fixture-model",
+          "chat_thread": "00000000-0000-4000-8000-0000000000c2"
+        },
+        "same_as": "every_key",
+        "preimage_hex": "6b6f72752f636f6d707574652f7475726e2d726571756573742f310a000000000000400080000000000000e1000000001a57686174206368616e6765642073696e6365204d6f6e6461793f00000002010000000c4772c3bcc39f6520f09f918b020000001b48616c6c6f2e0a576965206b616e6e206963682068656c66656e3f01000000000000400080000000000000e0010000000d666978747572652d6d6f64656c01000000000000400080000000000000c2",
+        "sha256": "ed654c8fef018f2ddfd2b5d2a13a53341a05d801b0f599fc6106d5298674d48d"
       }
     ]
   }

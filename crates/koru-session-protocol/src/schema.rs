@@ -212,6 +212,7 @@ define_catalogue!(
     SeatTurnState,
     SeatTurnStatus,
     SeatTurnStatusFrame,
+    SeatHistoryRole,
     SeatReceiptState,
     SeatReceiptRow,
     SeatReceiptManifest,
