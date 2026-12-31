@@ -63,10 +63,21 @@ pub use cloud_inventory::{
     CloudInventoryFailure, CloudInventoryPayload, MAX_CLOUD_INVENTORY_BYTES,
 };
 pub use cloud_plan::{CloudPlanPayload, MAX_CLOUD_PLAN_BYTES};
+mod compute;
+pub use compute::{
+    BotSessionOutcome, BotWakeReason, COMPUTE_FAILURE_CODES, POD_PROVIDER_IDS, PodPlan,
+    PodPowerState, PodProviderAccount, PodProviderBot, PodProviderCapability, PodResizeBlocker,
+    PodResizeBlockerCode, PodResizeState, PodWakeStatus,
+};
 mod launcher;
 pub use launcher::{AckState, Attached, LauncherIntent, Place, SessionKind};
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 /// What these messages mean. Bump when a shape changes in a way an older peer
 /// cannot read.
@@ -270,7 +281,13 @@ use serde::{Deserialize, Serialize};
 /// 56 combines the Launcher pushes with the preview's Pod inventory. An
 /// existing 55 preview cannot handle the new Launcher pushes.
 /// 57 includes the signed-in account's active Bot IDs in Pod inventory.
-pub const PROTOCOL_VERSION: u32 = 57;
+/// 58 is the Cloud Bots v4 contract in one step: Pod power, admission, plan
+/// and resize fields in [`BotPod`]; provider account listing, single-Bot
+/// disconnect and shared revoke; Pod wake; chat-claim cancel; and
+/// `OpenBotSession` answered by a typed [`BotSessionOutcome`] in place of a
+/// peer pin. A 57 helper would read an outcome as a missing pin and a 57
+/// Agent cannot read the new commands; the handshake refuses both.
+pub const PROTOCOL_VERSION: u32 = 58;
 
 /// The frame version the agent's stream stamps, handed to `koru_ipc::frame`.
 ///
@@ -1311,6 +1328,11 @@ pub enum BotSessionIntent {
 }
 
 /// An account Pod. Only online destinations can be selected.
+///
+/// `status` is `online`, `held`, `full`, `offline` or `unavailable`, and from
+/// protocol 58 also `sleeping` or `waking`. Everything after `disk_free_mb`
+/// is protocol 58 and is absent for a Pod whose service does not report it:
+/// absent means not reported, never zero, false or unrestricted by decision.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotPod {
@@ -1338,6 +1360,37 @@ pub struct BotPod {
     pub disk_gb: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_free_mb: Option<u32>,
+    /// The Pod's own protocol: `3` for one that cannot sleep, `4` for one
+    /// that can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_state: Option<PodPowerState>,
+    /// Whether another Bot can be moved here now. A full Pod that is asleep
+    /// reports `Some(false)` and stays asleep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_admit_bot: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_admit_desktop: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_used_mb: Option<u32>,
+    /// Provider id to the kinds of work verified for it. Empty means the Pod
+    /// reported no restriction, which is what a protocol 3 Pod does. Once any
+    /// provider is listed the map is complete: a provider left out, or one
+    /// with an empty list, has nothing verified.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub verified_provider_capabilities: BTreeMap<String, Vec<PodProviderCapability>>,
+    /// The plan the Pod runs at now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_plan: Option<PodPlan>,
+    /// The plan last asked for; differs from `effective_plan` while a change
+    /// is pending, in progress, blocked or failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_plan: Option<PodPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resize_state: Option<PodResizeState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resize_blockers: Vec<PodResizeBlocker>,
 }
 
 /// Commands accepted by the account worker. String ids remain strings on this
@@ -1428,6 +1481,14 @@ pub enum AccountCommand {
         request_id: u64,
     },
     /// A fresh client public key for an exact, previously confirmed move.
+    /// Answered by [`AccountOperationResult::BotSession`].
+    ///
+    /// The last four fields are the compute contract's protocol 4 additions.
+    /// `protocol` is absent or `4`; the other three need `protocol: 4`.
+    /// `wake_reason` is present exactly when `wake` is set, and a
+    /// `chat_claim_id` never travels with a `Move` or `Viewer` reason. Left
+    /// at their defaults the request is byte for byte the one protocol 57
+    /// sent, and a sleeping Pod is left asleep.
     OpenBotSession {
         account: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1436,6 +1497,56 @@ pub enum AccountCommand {
         desktop: bool,
         client: String,
         selector: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protocol: Option<u32>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        wake: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wake_reason: Option<BotWakeReason>,
+        /// The chat control a deliberate Send reserves for this device.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_claim_id: Option<String>,
+    },
+    /// Give up a chat claim that an `OpenBotSession` for the same `desktop`
+    /// and `selector` reserved, so its ticket can no longer attach. Answered
+    /// by [`AccountOperationResult::BotSessionClaimCancelled`].
+    CancelBotSessionClaim {
+        account: String,
+        desktop: bool,
+        selector: String,
+        chat_claim_id: String,
+    },
+    /// Ask a sleeping Pod to wake without opening a session or taking chat
+    /// control. Answered by [`AccountOperationResult::ComputePodWake`].
+    WakeComputePod {
+        account: String,
+        pod_id: String,
+    },
+    /// The provider accounts signed in on a Pod and the Bots using each.
+    /// Never wakes the Pod. Answered by
+    /// [`AccountOperationResult::PodProviders`].
+    ListPodProviders {
+        account: String,
+        pod_id: String,
+    },
+    /// Disconnect one Bot from one provider; other Bots on the same account
+    /// keep it. Answered by
+    /// [`AccountOperationResult::BotProviderDisconnected`].
+    DisconnectBotProvider {
+        account: String,
+        pod_id: String,
+        bot_id: String,
+        provider: String,
+    },
+    /// Remove a provider account from the Pod for every Bot that shares it.
+    /// `expected_generation` is the `binding_generation` the list showed; a
+    /// change since then fails with `binding_changed` and removes nothing.
+    /// Answered by [`AccountOperationResult::SharedPodProviderRevoked`].
+    RevokeSharedPodProvider {
+        account: String,
+        pod_id: String,
+        provider_account_id: String,
+        expected_generation: u64,
     },
     /// Mint a signed desktop checkout handoff, open Koru's Stripe Embedded
     /// Checkout page in the browser, wait for its loopback return, and verify
@@ -1603,6 +1714,15 @@ impl std::fmt::Debug for AccountCommand {
             Self::ListBotPods { .. } => "AccountCommand::ListBotPods",
             Self::RenameComputePod { .. } => "AccountCommand::RenameComputePod(<redacted>)",
             Self::OpenBotSession { .. } => "AccountCommand::OpenBotSession",
+            Self::CancelBotSessionClaim { .. } => "AccountCommand::CancelBotSessionClaim",
+            Self::WakeComputePod { .. } => "AccountCommand::WakeComputePod",
+            Self::ListPodProviders { .. } => "AccountCommand::ListPodProviders",
+            Self::DisconnectBotProvider { .. } => {
+                "AccountCommand::DisconnectBotProvider(<redacted>)"
+            }
+            Self::RevokeSharedPodProvider { .. } => {
+                "AccountCommand::RevokeSharedPodProvider(<redacted>)"
+            }
             Self::StartCheckout { .. } => "AccountCommand::StartCheckout(<redacted>)",
             Self::SetProfileCloudSync { .. } => "AccountCommand::SetProfileCloudSync(<redacted>)",
             Self::InspectCloudSync { .. } => "AccountCommand::InspectCloudSync",
@@ -2040,9 +2160,37 @@ pub enum AccountOperationResult {
         active: Option<bool>,
     },
     /// Correlated by owner scope and generation. No bearer credential.
+    /// `request` is the placement identity whatever the outcome.
     BotSession {
         request: String,
-        peer: String,
+        outcome: BotSessionOutcome,
+    },
+    /// `cancelled` is false when the claim had already attached, expired or
+    /// been cancelled; either way it can no longer attach.
+    BotSessionClaimCancelled {
+        chat_claim_id: String,
+        cancelled: bool,
+    },
+    ComputePodWake {
+        pod_id: String,
+        status: PodWakeStatus,
+    },
+    PodProviders {
+        pod_id: String,
+        providers: Vec<PodProviderAccount>,
+    },
+    /// `revocation_seq` is the Pod's revocation counter after this change.
+    BotProviderDisconnected {
+        pod_id: String,
+        bot_id: String,
+        provider: String,
+        revocation_seq: u64,
+    },
+    SharedPodProviderRevoked {
+        pod_id: String,
+        provider_account_id: String,
+        revocation_seq: u64,
+        affected_bots: Vec<String>,
     },
     /// Outcome of a browser checkout attempt started by `StartCheckout`.
     CheckoutFinished {
@@ -2141,6 +2289,11 @@ impl std::fmt::Debug for AccountOperationResult {
             Self::BotPods { .. } => "BotPods(<redacted>)",
             Self::ComputePodRenamed { .. } => "ComputePodRenamed(<redacted>)",
             Self::BotSession { .. } => "BotSession(<redacted>)",
+            Self::BotSessionClaimCancelled { .. } => "BotSessionClaimCancelled(<redacted>)",
+            Self::ComputePodWake { .. } => "ComputePodWake(<redacted>)",
+            Self::PodProviders { .. } => "PodProviders(<redacted>)",
+            Self::BotProviderDisconnected { .. } => "BotProviderDisconnected(<redacted>)",
+            Self::SharedPodProviderRevoked { .. } => "SharedPodProviderRevoked(<redacted>)",
             Self::CheckoutFinished { .. } => "CheckoutFinished(<redacted>)",
             Self::CloudSync { .. } => "CloudSync(<redacted>)",
             Self::AccountSelected { .. } => "AccountSelected(<redacted>)",

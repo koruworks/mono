@@ -1,0 +1,630 @@
+{
+  "contract": "Koru account compute HTTP, protocol 4",
+  "notes": [
+    "Each case is one exchange: the method and path the client sends, its JSON request body (null for none), the status the service answers and its JSON response body (null for an empty body).",
+    "A refusal is the account service's error envelope {\"code\",\"message\"}. The client reads the code, never the message and never the status, to tell refusals apart. The statuses here are the ones the service is expected to use.",
+    "A session open that does not send \"protocol\": 4 may still be refused with the older body {\"status\":\"held\"|\"capacity\"|\"conflict\"} at 409.",
+    "Every protocol 4 key of a Pod row is optional for the client. A service that knows power=1 sends them all."
+  ],
+  "error_codes": [
+    "sleeping",
+    "waking",
+    "in_use",
+    "held",
+    "capacity",
+    "conflict",
+    "wake_failed",
+    "binding_changed",
+    "capability_unverified",
+    "executable_unverified",
+    "authorization_unavailable",
+    "usage_unavailable"
+  ],
+  "provider_ids": ["grok", "claude", "codex", "antigravity", "opencode"],
+  "provider_capabilities": ["direct_chat", "room", "routine"],
+  "pod_statuses": ["online", "held", "full", "offline", "unavailable", "sleeping", "waking"],
+  "power_states": ["running", "quiescing", "sleeping", "waking"],
+  "plans": ["starter", "plus", "pro"],
+  "resize_states": ["idle", "pending", "in_progress", "blocked_over_quota", "failed"],
+  "resize_blocker_codes": ["over_bots", "over_browsers", "over_storage", "usage_unavailable"],
+  "wake_reasons": ["chat", "move", "viewer"],
+  "cases": [
+    {
+      "name": "pods_power",
+      "method": "POST",
+      "path": "/v1/account/compute/pods?capacity=1&power=1",
+      "request": { "after": null, "inventory": true, "assignments": true },
+      "status": 200,
+      "response": [
+        {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "bots": ["00000000-0000-4000-8000-0000000000b1", "00000000-0000-4000-8000-0000000000b2"],
+          "name": "Studio",
+          "region": "us",
+          "desktop": true,
+          "status": "online",
+          "hosted_count": 2,
+          "hosted_limit": 30,
+          "active_limit": 3,
+          "active_now": 1,
+          "queued_now": 0,
+          "desktop_count": 1,
+          "desktop_limit": 3,
+          "disk_gb": 6,
+          "disk_free_mb": 3584,
+          "protocol_version": 4,
+          "power_state": "running",
+          "can_admit_bot": true,
+          "can_admit_desktop": true,
+          "disk_used_mb": 2560,
+          "verified_provider_capabilities": {
+            "claude": ["direct_chat", "room", "routine"],
+            "codex": ["direct_chat"],
+            "grok": ["direct_chat", "room", "routine"],
+            "antigravity": ["direct_chat", "room"],
+            "opencode": []
+          },
+          "effective_plan": "plus",
+          "requested_plan": "plus",
+          "resize_state": "idle",
+          "resize_blockers": []
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "bots": ["00000000-0000-4000-8000-0000000000b3"],
+          "name": "Night desk",
+          "region": "eu",
+          "desktop": true,
+          "status": "sleeping",
+          "hosted_count": 1,
+          "hosted_limit": 10,
+          "active_limit": 1,
+          "active_now": 0,
+          "queued_now": 0,
+          "desktop_count": 0,
+          "desktop_limit": 1,
+          "disk_gb": 4,
+          "disk_free_mb": 3000,
+          "protocol_version": 4,
+          "power_state": "sleeping",
+          "can_admit_bot": true,
+          "can_admit_desktop": true,
+          "disk_used_mb": 1096,
+          "verified_provider_capabilities": { "claude": ["direct_chat", "room", "routine"] },
+          "effective_plan": "starter",
+          "requested_plan": "starter",
+          "resize_state": "idle",
+          "resize_blockers": []
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "bots": [],
+          "name": "Full sleeper",
+          "region": "us",
+          "desktop": false,
+          "status": "sleeping",
+          "hosted_count": 10,
+          "hosted_limit": 10,
+          "active_limit": 1,
+          "active_now": 0,
+          "queued_now": 0,
+          "desktop_count": 0,
+          "desktop_limit": 0,
+          "disk_gb": 4,
+          "disk_free_mb": 512,
+          "protocol_version": 4,
+          "power_state": "sleeping",
+          "can_admit_bot": false,
+          "can_admit_desktop": false,
+          "disk_used_mb": 3584,
+          "verified_provider_capabilities": { "claude": ["direct_chat"] },
+          "effective_plan": "starter",
+          "requested_plan": "starter",
+          "resize_state": "idle",
+          "resize_blockers": []
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000004",
+          "bots": [],
+          "name": "Morning desk",
+          "region": "ap-south",
+          "desktop": true,
+          "status": "waking",
+          "hosted_count": 0,
+          "hosted_limit": 60,
+          "active_limit": 6,
+          "active_now": 0,
+          "queued_now": 0,
+          "desktop_count": 0,
+          "desktop_limit": 6,
+          "disk_gb": 12,
+          "disk_free_mb": 12000,
+          "protocol_version": 4,
+          "power_state": "waking",
+          "can_admit_bot": true,
+          "can_admit_desktop": true,
+          "disk_used_mb": null,
+          "verified_provider_capabilities": { "claude": ["direct_chat", "room", "routine"] },
+          "effective_plan": "pro",
+          "requested_plan": "pro",
+          "resize_state": "idle",
+          "resize_blockers": []
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000005",
+          "bots": [],
+          "name": "Shrinking",
+          "region": "us",
+          "desktop": true,
+          "status": "online",
+          "hosted_count": 12,
+          "hosted_limit": 30,
+          "active_limit": 3,
+          "active_now": 0,
+          "queued_now": 0,
+          "desktop_count": 2,
+          "desktop_limit": 3,
+          "disk_gb": 6,
+          "disk_free_mb": 1024,
+          "protocol_version": 4,
+          "power_state": "running",
+          "can_admit_bot": true,
+          "can_admit_desktop": true,
+          "disk_used_mb": 5120,
+          "verified_provider_capabilities": { "claude": ["direct_chat", "room", "routine"] },
+          "effective_plan": "plus",
+          "requested_plan": "starter",
+          "resize_state": "blocked_over_quota",
+          "resize_blockers": [
+            { "code": "over_bots", "current": 12, "target": 10 },
+            { "code": "over_browsers", "current": 2, "target": 1 },
+            { "code": "over_storage", "current": 5120, "target": 4096 }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000006",
+          "bots": [],
+          "name": "Unread usage",
+          "region": "us",
+          "desktop": true,
+          "status": "online",
+          "hosted_count": 0,
+          "hosted_limit": 30,
+          "active_limit": 3,
+          "active_now": 0,
+          "queued_now": 0,
+          "desktop_count": 0,
+          "desktop_limit": 3,
+          "disk_gb": 6,
+          "disk_free_mb": 6000,
+          "protocol_version": 4,
+          "power_state": "quiescing",
+          "can_admit_bot": false,
+          "can_admit_desktop": false,
+          "disk_used_mb": null,
+          "verified_provider_capabilities": { "claude": ["direct_chat", "room", "routine"] },
+          "effective_plan": "plus",
+          "requested_plan": "pro",
+          "resize_state": "failed",
+          "resize_blockers": [{ "code": "usage_unavailable", "current": null, "target": null }]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000007",
+          "bots": [],
+          "name": "Always on",
+          "region": "us",
+          "desktop": true,
+          "status": "online",
+          "hosted_count": 3,
+          "hosted_limit": 30,
+          "active_limit": 3,
+          "active_now": 0,
+          "queued_now": 0,
+          "desktop_count": 0,
+          "desktop_limit": 3,
+          "disk_gb": 6,
+          "disk_free_mb": 4096,
+          "protocol_version": 3,
+          "power_state": "running",
+          "can_admit_bot": true,
+          "can_admit_desktop": true,
+          "disk_used_mb": null,
+          "verified_provider_capabilities": {},
+          "effective_plan": null,
+          "requested_plan": null,
+          "resize_state": "idle",
+          "resize_blockers": []
+        }
+      ]
+    },
+    {
+      "name": "pods_power_not_known",
+      "method": "POST",
+      "path": "/v1/account/compute/pods?capacity=1&power=1",
+      "request": { "after": null, "inventory": true, "assignments": true },
+      "status": 400,
+      "response": null
+    },
+    {
+      "name": "pods_capacity",
+      "method": "POST",
+      "path": "/v1/account/compute/pods?capacity=1",
+      "request": { "after": null, "inventory": true, "assignments": true },
+      "status": 200,
+      "response": [
+        {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "bots": ["00000000-0000-4000-8000-0000000000b1"],
+          "name": "Studio",
+          "region": "us",
+          "desktop": true,
+          "status": "online",
+          "hosted_count": 1,
+          "hosted_limit": 30,
+          "active_limit": 3,
+          "active_now": 0,
+          "queued_now": 0,
+          "desktop_count": 0,
+          "desktop_limit": 3,
+          "disk_gb": 6,
+          "disk_free_mb": 3584
+        }
+      ]
+    },
+    {
+      "name": "session_open_protocol_3",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e1",
+      "request": {
+        "workspace_id": "00000000-0000-4000-8000-0000000000a1",
+        "bot_id": "00000000-0000-4000-8000-0000000000b1",
+        "desktop": false,
+        "intent": "rejoin",
+        "client": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "selector": "m1.fixture"
+      },
+      "status": 200,
+      "response": { "peer": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+    },
+    {
+      "name": "session_open_protocol_3_held",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e1",
+      "request": {
+        "workspace_id": "00000000-0000-4000-8000-0000000000a1",
+        "bot_id": "00000000-0000-4000-8000-0000000000b1",
+        "desktop": false,
+        "intent": "rejoin",
+        "client": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "selector": "m1.fixture"
+      },
+      "status": 409,
+      "response": { "status": "held" }
+    },
+    {
+      "name": "session_open_passive_sleeping",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e1",
+      "request": {
+        "workspace_id": "00000000-0000-4000-8000-0000000000a1",
+        "bot_id": "00000000-0000-4000-8000-0000000000b1",
+        "desktop": false,
+        "intent": "rejoin",
+        "client": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "selector": "m1.fixture",
+        "protocol": 4
+      },
+      "status": 409,
+      "response": { "code": "sleeping", "message": "the Pod is asleep" }
+    },
+    {
+      "name": "session_open_wake_for_chat",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e1",
+      "request": {
+        "workspace_id": "00000000-0000-4000-8000-0000000000a1",
+        "bot_id": "00000000-0000-4000-8000-0000000000b1",
+        "desktop": false,
+        "intent": "rejoin",
+        "client": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "selector": "m1.fixture",
+        "protocol": 4,
+        "wake": true,
+        "wake_reason": "chat",
+        "chat_claim_id": "00000000-0000-4000-8000-0000000000c1"
+      },
+      "status": 202,
+      "response": { "status": "waking" }
+    },
+    {
+      "name": "session_open_claim_admitted",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e1",
+      "request": {
+        "workspace_id": "00000000-0000-4000-8000-0000000000a1",
+        "bot_id": "00000000-0000-4000-8000-0000000000b1",
+        "desktop": false,
+        "intent": "rejoin",
+        "client": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "selector": "m1.fixture",
+        "protocol": 4,
+        "wake": true,
+        "wake_reason": "chat",
+        "chat_claim_id": "00000000-0000-4000-8000-0000000000c1"
+      },
+      "status": 200,
+      "response": { "peer": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+    },
+    {
+      "name": "session_open_wake_for_move",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e2",
+      "request": {
+        "pod_id": "00000000-0000-4000-8000-000000000002",
+        "workspace_id": "00000000-0000-4000-8000-0000000000a1",
+        "bot_id": "00000000-0000-4000-8000-0000000000b1",
+        "desktop": true,
+        "intent": "login",
+        "client": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "selector": "m1.fixture",
+        "protocol": 4,
+        "wake": true,
+        "wake_reason": "move"
+      },
+      "status": 202,
+      "response": { "status": "waking" }
+    },
+    {
+      "name": "session_open_wake_for_viewer",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e2",
+      "request": {
+        "workspace_id": "00000000-0000-4000-8000-0000000000a1",
+        "bot_id": "00000000-0000-4000-8000-0000000000b1",
+        "desktop": true,
+        "intent": "rejoin",
+        "client": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "selector": "m1.fixture",
+        "protocol": 4,
+        "wake": true,
+        "wake_reason": "viewer"
+      },
+      "status": 503,
+      "response": { "code": "wake_failed", "message": "the Pod did not come up" }
+    },
+    {
+      "name": "session_open_in_use",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e1",
+      "request": {
+        "workspace_id": "00000000-0000-4000-8000-0000000000a1",
+        "bot_id": "00000000-0000-4000-8000-0000000000b1",
+        "desktop": false,
+        "intent": "rejoin",
+        "client": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "selector": "m1.fixture",
+        "protocol": 4,
+        "chat_claim_id": "00000000-0000-4000-8000-0000000000c1"
+      },
+      "status": 409,
+      "response": { "code": "in_use", "message": "another device holds chat control" }
+    },
+    {
+      "name": "session_open_held",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e1",
+      "request": {
+        "workspace_id": "00000000-0000-4000-8000-0000000000a1",
+        "bot_id": "00000000-0000-4000-8000-0000000000b1",
+        "desktop": false,
+        "intent": "rejoin",
+        "client": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "selector": "m1.fixture",
+        "protocol": 4
+      },
+      "status": 409,
+      "response": { "code": "held", "message": "the Pod is held" }
+    },
+    {
+      "name": "session_open_capacity",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e1",
+      "request": {
+        "workspace_id": "00000000-0000-4000-8000-0000000000a1",
+        "bot_id": "00000000-0000-4000-8000-0000000000b1",
+        "desktop": false,
+        "intent": "rejoin",
+        "client": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "selector": "m1.fixture",
+        "protocol": 4
+      },
+      "status": 409,
+      "response": { "code": "capacity", "message": "the Pod has no room" }
+    },
+    {
+      "name": "session_open_conflict",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e1",
+      "request": {
+        "workspace_id": "00000000-0000-4000-8000-0000000000a1",
+        "bot_id": "00000000-0000-4000-8000-0000000000b1",
+        "desktop": false,
+        "intent": "rejoin",
+        "client": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "selector": "m1.fixture",
+        "protocol": 4
+      },
+      "status": 409,
+      "response": { "code": "conflict", "message": "the placement changed" }
+    },
+    {
+      "name": "session_open_capability_unverified",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e1",
+      "request": {
+        "workspace_id": "00000000-0000-4000-8000-0000000000a1",
+        "bot_id": "00000000-0000-4000-8000-0000000000b1",
+        "desktop": false,
+        "intent": "rejoin",
+        "client": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "selector": "m1.fixture",
+        "protocol": 4
+      },
+      "status": 409,
+      "response": { "code": "capability_unverified", "message": "not verified for this use" }
+    },
+    {
+      "name": "session_open_executable_unverified",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e1",
+      "request": {
+        "workspace_id": "00000000-0000-4000-8000-0000000000a1",
+        "bot_id": "00000000-0000-4000-8000-0000000000b1",
+        "desktop": false,
+        "intent": "rejoin",
+        "client": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "selector": "m1.fixture",
+        "protocol": 4
+      },
+      "status": 409,
+      "response": { "code": "executable_unverified", "message": "the provider program changed" }
+    },
+    {
+      "name": "session_open_binding_changed",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e1",
+      "request": {
+        "workspace_id": "00000000-0000-4000-8000-0000000000a1",
+        "bot_id": "00000000-0000-4000-8000-0000000000b1",
+        "desktop": false,
+        "intent": "rejoin",
+        "client": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "selector": "m1.fixture",
+        "protocol": 4
+      },
+      "status": 409,
+      "response": { "code": "binding_changed", "message": "the provider account changed" }
+    },
+    {
+      "name": "cancel_claim_cancelled",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e1/cancel-claim",
+      "request": { "chat_claim_id": "00000000-0000-4000-8000-0000000000c1" },
+      "status": 200,
+      "response": { "cancelled": true }
+    },
+    {
+      "name": "cancel_claim_already_settled",
+      "method": "POST",
+      "path": "/v1/account/compute/sessions/00000000-0000-5000-8000-0000000000e1/cancel-claim",
+      "request": { "chat_claim_id": "00000000-0000-4000-8000-0000000000c1" },
+      "status": 200,
+      "response": { "cancelled": false }
+    },
+    {
+      "name": "wake_waking",
+      "method": "POST",
+      "path": "/v1/account/compute/pods/00000000-0000-4000-8000-000000000002/wake",
+      "request": {},
+      "status": 202,
+      "response": { "status": "waking" }
+    },
+    {
+      "name": "wake_already_running",
+      "method": "POST",
+      "path": "/v1/account/compute/pods/00000000-0000-4000-8000-000000000002/wake",
+      "request": {},
+      "status": 200,
+      "response": { "status": "running" }
+    },
+    {
+      "name": "wake_failed",
+      "method": "POST",
+      "path": "/v1/account/compute/pods/00000000-0000-4000-8000-000000000002/wake",
+      "request": {},
+      "status": 503,
+      "response": { "code": "wake_failed", "message": "the Pod did not come up" }
+    },
+    {
+      "name": "wake_held",
+      "method": "POST",
+      "path": "/v1/account/compute/pods/00000000-0000-4000-8000-000000000002/wake",
+      "request": {},
+      "status": 409,
+      "response": { "code": "held", "message": "the Pod is held" }
+    },
+    {
+      "name": "providers_list",
+      "method": "GET",
+      "path": "/v1/account/compute/pods/00000000-0000-4000-8000-000000000002/providers",
+      "request": null,
+      "status": 200,
+      "response": {
+        "providers": [
+          {
+            "account_id": "00000000-0000-4000-8000-0000000000d1",
+            "provider": "claude",
+            "account_alias": "Account 1",
+            "binding_generation": 7,
+            "shared": true,
+            "bots": [
+              { "bot_id": "00000000-0000-4000-8000-0000000000b1", "override": false },
+              { "bot_id": "00000000-0000-4000-8000-0000000000b2", "override": false }
+            ]
+          },
+          {
+            "account_id": "00000000-0000-4000-8000-0000000000d2",
+            "provider": "claude",
+            "account_alias": "Account 2",
+            "binding_generation": 1,
+            "shared": false,
+            "bots": [{ "bot_id": "00000000-0000-4000-8000-0000000000b3", "override": true }]
+          },
+          {
+            "account_id": "00000000-0000-4000-8000-0000000000d3",
+            "provider": "codex",
+            "account_alias": "Account 1",
+            "binding_generation": 3,
+            "shared": true,
+            "bots": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "providers_list_authorization_unavailable",
+      "method": "GET",
+      "path": "/v1/account/compute/pods/00000000-0000-4000-8000-000000000002/providers",
+      "request": null,
+      "status": 503,
+      "response": { "code": "authorization_unavailable", "message": "provider accounts could not be read" }
+    },
+    {
+      "name": "provider_disconnect",
+      "method": "POST",
+      "path": "/v1/account/compute/pods/00000000-0000-4000-8000-000000000002/providers/disconnect",
+      "request": { "bot_id": "00000000-0000-4000-8000-0000000000b1", "provider": "claude" },
+      "status": 200,
+      "response": { "revocation_seq": 12 }
+    },
+    {
+      "name": "provider_revoke",
+      "method": "POST",
+      "path": "/v1/account/compute/pods/00000000-0000-4000-8000-000000000002/providers/revoke",
+      "request": { "account_id": "00000000-0000-4000-8000-0000000000d1", "expected_generation": 7 },
+      "status": 200,
+      "response": {
+        "revocation_seq": 13,
+        "affected_bots": ["00000000-0000-4000-8000-0000000000b1", "00000000-0000-4000-8000-0000000000b2"]
+      }
+    },
+    {
+      "name": "provider_revoke_binding_changed",
+      "method": "POST",
+      "path": "/v1/account/compute/pods/00000000-0000-4000-8000-000000000002/providers/revoke",
+      "request": { "account_id": "00000000-0000-4000-8000-0000000000d1", "expected_generation": 7 },
+      "status": 409,
+      "response": { "code": "binding_changed", "message": "the provider account changed" }
+    }
+  ]
+}

@@ -5092,7 +5092,12 @@ impl<H: Host> OnboardingApp<H> {
                 }
                 koru_agent_wire::AccountOperationResult::BotPods { .. } => {}
                 koru_agent_wire::AccountOperationResult::ComputePodRenamed { .. } => {}
-                koru_agent_wire::AccountOperationResult::BotSession { .. } => {}
+                koru_agent_wire::AccountOperationResult::BotSession { .. }
+                | koru_agent_wire::AccountOperationResult::BotSessionClaimCancelled { .. }
+                | koru_agent_wire::AccountOperationResult::ComputePodWake { .. }
+                | koru_agent_wire::AccountOperationResult::PodProviders { .. }
+                | koru_agent_wire::AccountOperationResult::BotProviderDisconnected { .. }
+                | koru_agent_wire::AccountOperationResult::SharedPodProviderRevoked { .. } => {}
                 koru_agent_wire::AccountOperationResult::CloudAccess { request_id, active } => {
                     if self.pending_cloud_access_request == Some(request_id) {
                         self.pending_cloud_access_request = None;

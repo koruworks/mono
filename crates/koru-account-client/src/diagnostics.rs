@@ -68,8 +68,17 @@ fn safe_api_code(code: &ErrorCode) -> &'static str {
         ErrorCode::SERVER_UNAVAILABLE => ErrorCode::SERVER_UNAVAILABLE,
         other => sync_issuance_code(other)
             .or_else(|| root_admission_code(other))
+            .or_else(|| compute_code(other))
             .unwrap_or("unknown_api_error"),
     }
+}
+
+/// Why the account would not open a Bot session, wake a Pod or change a
+/// provider account on one. A closed vocabulary as well, and what the device
+/// does next differs by code (a sleeping Pod, one in use on another device, a
+/// provider account that changed), so the log should say which.
+fn compute_code(code: &str) -> Option<&'static str> {
+    super::compute::ComputeCode::parse(code).map(super::compute::ComputeCode::as_str)
 }
 
 /// Why the account would not take a root catalog unit. A closed vocabulary

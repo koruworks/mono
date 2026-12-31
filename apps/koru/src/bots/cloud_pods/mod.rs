@@ -579,6 +579,7 @@ mod tests {
             desktop_limit: Some(3),
             disk_gb: Some(6),
             disk_free_mb: Some(3174),
+            ..Default::default()
         };
         let pod_b = BotPod {
             id: "22222222-2222-4222-8222-222222222222".into(),
@@ -596,6 +597,7 @@ mod tests {
             desktop_limit: Some(3),
             disk_gb: Some(6),
             disk_free_mb: Some(5529),
+            ..Default::default()
         };
         assert!(view.sync(CloudPodsSnapshot {
             pods: vec![pod_a.clone(), pod_b.clone()],

@@ -16,7 +16,8 @@ mod tools;
 
 use koru_agent_wire::{
     AccountCommand, AccountOperationResult, AccountStage, AgentGreeting, BotSessionIntent,
-    FRAME_VERSION, FromAgent, FromShell, PROTOCOL_VERSION, Push, Request, Response, ShellHello,
+    BotSessionOutcome, FRAME_VERSION, FromAgent, FromShell, PROTOCOL_VERSION, Push, Request,
+    Response, ShellHello,
 };
 use koru_ipc::{Endpoint, frame};
 use koru_network_iroh::bot_session::Dialer;
@@ -124,6 +125,13 @@ fn exchange(
                             selector: selector.clone(),
                             client: client.clone(),
                             pod_id: pod_id.clone(),
+                            // The protocol 4 additions stay unset until a
+                            // caller wakes a Pod or claims a chat: this is
+                            // the request every service already answers.
+                            protocol: None,
+                            wake: false,
+                            wake_reason: None,
+                            chat_claim_id: None,
                         },
                         _ => return Err(denied()),
                     },
@@ -367,7 +375,10 @@ async fn run_carrier_subcommand(args: &[String]) -> io::Result<()> {
     let d = Dialer::new(koru_network_iroh::PRODUCTION_RELAY_URL).await?;
     let key = d.public_key();
     let input = selector.clone();
-    let AccountOperationResult::BotSession { request, peer } = tokio::time::timeout(
+    let AccountOperationResult::BotSession {
+        request,
+        outcome: BotSessionOutcome::Admitted { peer },
+    } = tokio::time::timeout(
         Duration::from_secs(30),
         tokio::task::spawn_blocking(move || {
             authorize(Operation::Connect {

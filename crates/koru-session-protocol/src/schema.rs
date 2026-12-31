@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use schemars::Schema;
 
+use crate::cloud_seat::*;
 use crate::*;
 
 macro_rules! define_catalogue {
@@ -189,4 +190,30 @@ define_catalogue!(
     RemovalCheck,
     RemoveWorktreeOutcome,
     ProjectGitSettings,
+    SeatId,
+    SeatMode,
+    SeatCapability,
+    SeatHello,
+    SeatStartupError,
+    SeatStartupFailure,
+    SeatQueued,
+    SeatDelta,
+    SeatActivity,
+    SeatActivityFrame,
+    SeatApproval,
+    SeatApprovalPrompt,
+    SeatApprovalDecision,
+    SeatInterrupt,
+    SeatReply,
+    SeatTurnError,
+    SeatTurnFailure,
+    SeatQueryTurn,
+    SeatAckTurn,
+    SeatTurnState,
+    SeatTurnStatus,
+    SeatTurnStatusFrame,
+    SeatReceiptState,
+    SeatReceiptRow,
+    SeatReceiptManifest,
+    SeatReceiptBatch,
 );

@@ -1002,6 +1002,11 @@ fn operation_result(
         | AccountOperationResult::BotPods { .. }
         | AccountOperationResult::ComputePodRenamed { .. }
         | AccountOperationResult::BotSession { .. }
+        | AccountOperationResult::BotSessionClaimCancelled { .. }
+        | AccountOperationResult::ComputePodWake { .. }
+        | AccountOperationResult::PodProviders { .. }
+        | AccountOperationResult::BotProviderDisconnected { .. }
+        | AccountOperationResult::SharedPodProviderRevoked { .. }
         | AccountOperationResult::CheckoutFinished { .. } => "completed",
         AccountOperationResult::AccountCreationRequired => "account_creation_required",
         AccountOperationResult::SignedOut => "signed_out",

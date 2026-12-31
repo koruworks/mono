@@ -1791,6 +1791,7 @@ fn cloud_choice_skips_checkout_prompt_when_account_has_pod() {
             desktop_limit: None,
             disk_gb: Some(4),
             disk_free_mb: Some(3729),
+            ..Default::default()
         }],
     );
     assert!(v.maintain_new_bot());

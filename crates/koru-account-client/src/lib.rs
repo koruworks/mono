@@ -1182,7 +1182,7 @@ impl AccountClient {
                     Method::Put => HttpMethod::Put,
                     Method::Patch => HttpMethod::Patch,
                 },
-                path_and_query,
+                path_and_query: path_and_query.clone(),
                 headers,
                 body,
             })
@@ -1200,6 +1200,18 @@ impl AccountClient {
             // service does not serve yet became indistinguishable from an
             // outage.
             let Ok(error) = serde_json::from_slice::<DeveloperErrorV1>(&response.body) else {
+                // One refusal predates the envelope and is still answered to
+                // a request that did not ask for the newer protocol.
+                if let Some(code) = compute::legacy_session_refusal(
+                    &path_and_query,
+                    response.status,
+                    &response.body,
+                ) {
+                    return Err(ClientError::Api {
+                        status: response.status,
+                        code,
+                    });
+                }
                 return Err(ClientError::ApiWithoutCode {
                     status: response.status,
                 });

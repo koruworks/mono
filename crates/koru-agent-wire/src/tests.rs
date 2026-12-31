@@ -692,8 +692,9 @@ fn the_two_version_numbers_are_not_the_same_declaration() {
     // `Push::RootSync` while the frame stayed at 1, and welcome taking it to
     // 51 for optional `owner_display_name` on `CreateProfile`, browser email
     // sign-in and desktop checkout handoff, Launcher at 53, and the combined
-    // Launcher and Cloud Bots protocol after the two branches merged.
-    assert_eq!(PROTOCOL_VERSION, 57);
+    // Launcher and Cloud Bots protocol after the two branches merged, and
+    // the Cloud Bots v4 contract at 58.
+    assert_eq!(PROTOCOL_VERSION, 58);
     assert_eq!(FRAME_VERSION, 1);
 }
 
@@ -1470,8 +1471,21 @@ fn bot_pod_round_trips_extended_capacity_and_decodes_legacy_six_fields() {
         desktop_limit: Some(3),
         disk_gb: Some(6),
         disk_free_mb: Some(3584),
+        ..Default::default()
     };
     let encoded = json(&extended);
+    // A Pod that reports nothing from protocol 58 encodes as it did at 57.
+    for key in [
+        "protocol_version",
+        "power_state",
+        "can_admit",
+        "disk_used_mb",
+        "verified_provider_capabilities",
+        "_plan",
+        "resize_",
+    ] {
+        assert!(!encoded.contains(key), "{key} in {encoded}");
+    }
     let round_tripped: BotPod = serde_json::from_str(&encoded).expect("extended BotPod");
     assert!(round_tripped == extended);
 
@@ -1516,4 +1530,363 @@ fn rename_compute_pod_command_and_result_round_trip_and_redact_debug() {
     let debug = format!("{result:?}");
     assert!(!debug.contains("Secret Studio Pod"));
     assert!(!debug.contains("22222222-2222-4222-8222-222222222222"));
+}
+
+#[test]
+fn bot_pod_carries_power_plan_and_resize_fields_at_58() {
+    // A full Pod that is asleep: it cannot take another Bot and is not woken
+    // to find that out.
+    let sleeper = r#"{"id":"11111111-1111-4111-8111-111111111111","bots":[],"status":"sleeping","name":"Pod A","region":"us","desktop":true,"hosted_count":30,"hosted_limit":30,"protocol_version":4,"power_state":"sleeping","can_admit_bot":false,"can_admit_desktop":false,"disk_used_mb":2048,"verified_provider_capabilities":{"claude":["direct_chat","room","routine"],"codex":["direct_chat"],"opencode":[]},"effective_plan":"starter","requested_plan":"plus","resize_state":"blocked_over_quota","resize_blockers":[{"code":"over_storage","current":5120,"target":4096},{"code":"usage_unavailable"}]}"#;
+    let pod: BotPod = serde_json::from_str(sleeper).expect("protocol 58 BotPod");
+    assert_eq!(pod.status, "sleeping");
+    assert_eq!(pod.protocol_version, Some(4));
+    assert_eq!(pod.power_state, Some(PodPowerState::Sleeping));
+    assert_eq!(pod.can_admit_bot, Some(false));
+    assert_eq!(pod.can_admit_desktop, Some(false));
+    assert_eq!(pod.disk_used_mb, Some(2048));
+    assert_eq!(
+        pod.verified_provider_capabilities["claude"],
+        [
+            PodProviderCapability::DirectChat,
+            PodProviderCapability::Room,
+            PodProviderCapability::Routine
+        ]
+    );
+    assert!(pod.verified_provider_capabilities["opencode"].is_empty());
+    assert_eq!(pod.effective_plan, Some(PodPlan::Starter));
+    assert_eq!(pod.requested_plan, Some(PodPlan::Plus));
+    assert_eq!(pod.resize_state, Some(PodResizeState::BlockedOverQuota));
+    assert_eq!(
+        pod.resize_blockers,
+        [
+            PodResizeBlocker {
+                code: PodResizeBlockerCode::OverStorage,
+                current: Some(5120),
+                target: Some(4096),
+            },
+            PodResizeBlocker {
+                code: PodResizeBlockerCode::UsageUnavailable,
+                current: None,
+                target: None,
+            },
+        ]
+    );
+    assert_eq!(json(&pod), sleeper);
+
+    for (value, state) in [
+        ("running", PodPowerState::Running),
+        ("quiescing", PodPowerState::Quiescing),
+        ("sleeping", PodPowerState::Sleeping),
+        ("waking", PodPowerState::Waking),
+    ] {
+        assert_eq!(json(&state), format!("\"{value}\""));
+    }
+    for (value, state) in [
+        ("idle", PodResizeState::Idle),
+        ("pending", PodResizeState::Pending),
+        ("in_progress", PodResizeState::InProgress),
+        ("blocked_over_quota", PodResizeState::BlockedOverQuota),
+        ("failed", PodResizeState::Failed),
+    ] {
+        assert_eq!(json(&state), format!("\"{value}\""));
+    }
+    for (value, code) in [
+        ("over_bots", PodResizeBlockerCode::OverBots),
+        ("over_browsers", PodResizeBlockerCode::OverBrowsers),
+        ("over_storage", PodResizeBlockerCode::OverStorage),
+        ("usage_unavailable", PodResizeBlockerCode::UsageUnavailable),
+    ] {
+        assert_eq!(json(&code), format!("\"{value}\""));
+    }
+    for (value, plan) in [
+        ("starter", PodPlan::Starter),
+        ("plus", PodPlan::Plus),
+        ("pro", PodPlan::Pro),
+    ] {
+        assert_eq!(json(&plan), format!("\"{value}\""));
+    }
+
+    // A value this build does not know is refused, never guessed.
+    let unknown = sleeper.replace(
+        "\"power_state\":\"sleeping\"",
+        "\"power_state\":\"hibernating\"",
+    );
+    assert!(serde_json::from_str::<BotPod>(&unknown).is_err());
+}
+
+#[test]
+fn open_bot_session_is_the_57_request_until_a_protocol_4_field_is_set() {
+    let account = "11111111-1111-4111-8111-111111111111";
+    let dormant = AccountCommand::OpenBotSession {
+        account: account.into(),
+        pod_id: None,
+        intent: BotSessionIntent::Rejoin,
+        desktop: false,
+        client: "a".repeat(64),
+        selector: "m1.fixture".into(),
+        protocol: None,
+        wake: false,
+        wake_reason: None,
+        chat_claim_id: None,
+    };
+    let encoded = json(&dormant);
+    assert_eq!(
+        encoded,
+        format!(
+            r#"{{"kind":"open_bot_session","account":"{account}","intent":"rejoin","desktop":false,"client":"{}","selector":"m1.fixture"}}"#,
+            "a".repeat(64)
+        )
+    );
+    assert_eq!(
+        serde_json::from_str::<AccountCommand>(&encoded).unwrap(),
+        dormant
+    );
+
+    let waking = AccountCommand::OpenBotSession {
+        account: account.into(),
+        pod_id: None,
+        intent: BotSessionIntent::Rejoin,
+        desktop: false,
+        client: "a".repeat(64),
+        selector: "m1.fixture".into(),
+        protocol: Some(4),
+        wake: true,
+        wake_reason: Some(BotWakeReason::Chat),
+        chat_claim_id: Some("33333333-3333-4333-8333-333333333333".into()),
+    };
+    let encoded = json(&waking);
+    assert!(
+        encoded.ends_with(
+            r#""protocol":4,"wake":true,"wake_reason":"chat","chat_claim_id":"33333333-3333-4333-8333-333333333333"}"#
+        ),
+        "{encoded}"
+    );
+    assert_eq!(
+        serde_json::from_str::<AccountCommand>(&encoded).unwrap(),
+        waking
+    );
+    for (value, reason) in [
+        ("chat", BotWakeReason::Chat),
+        ("move", BotWakeReason::Move),
+        ("viewer", BotWakeReason::Viewer),
+    ] {
+        assert_eq!(json(&reason), format!("\"{value}\""));
+    }
+}
+
+#[test]
+fn bot_session_outcome_names_every_reason_and_keeps_the_pin_out_of_debug() {
+    let peer = "b".repeat(64);
+    let admitted = AccountOperationResult::BotSession {
+        request: "44444444-4444-4444-8444-444444444444".into(),
+        outcome: BotSessionOutcome::Admitted { peer: peer.clone() },
+    };
+    let encoded = json(&admitted);
+    assert_eq!(
+        encoded,
+        format!(
+            r#"{{"kind":"bot_session","request":"44444444-4444-4444-8444-444444444444","outcome":{{"outcome":"admitted","peer":"{peer}"}}}}"#
+        )
+    );
+    assert_eq!(
+        serde_json::from_str::<AccountOperationResult>(&encoded).unwrap(),
+        admitted
+    );
+    assert!(!format!("{admitted:?}").contains(&peer));
+    assert!(!format!("{:?}", BotSessionOutcome::Admitted { peer: peer.clone() }).contains(&peer));
+
+    let refusals = [
+        BotSessionOutcome::Waking,
+        BotSessionOutcome::Sleeping,
+        BotSessionOutcome::InUse,
+        BotSessionOutcome::Held,
+        BotSessionOutcome::Capacity,
+        BotSessionOutcome::Conflict,
+        BotSessionOutcome::WakeFailed,
+        BotSessionOutcome::CapabilityUnverified,
+        BotSessionOutcome::ExecutableUnverified,
+        BotSessionOutcome::BindingChanged,
+        BotSessionOutcome::Unavailable,
+    ];
+    let codes: Vec<_> = refusals.iter().map(BotSessionOutcome::code).collect();
+    assert_eq!(
+        codes,
+        [
+            "waking",
+            "sleeping",
+            "in_use",
+            "held",
+            "capacity",
+            "conflict",
+            "wake_failed",
+            "capability_unverified",
+            "executable_unverified",
+            "binding_changed",
+            "unavailable",
+        ]
+    );
+    for outcome in refusals {
+        let encoded = json(&outcome);
+        assert_eq!(encoded, format!(r#"{{"outcome":"{}"}}"#, outcome.code()));
+        assert_eq!(
+            serde_json::from_str::<BotSessionOutcome>(&encoded).unwrap(),
+            outcome
+        );
+    }
+    // Every refusal but the two that only a session open can give is one of
+    // the compute contract's own codes.
+    for code in codes {
+        assert!(
+            COMPUTE_FAILURE_CODES.contains(&code) || code == "unavailable",
+            "{code}"
+        );
+    }
+
+    // A 57 result carried the pin beside the request; 58 does not read it.
+    let old =
+        r#"{"kind":"bot_session","request":"44444444-4444-4444-8444-444444444444","peer":"bb"}"#;
+    assert!(serde_json::from_str::<AccountOperationResult>(old).is_err());
+}
+
+#[test]
+fn pod_provider_wake_and_claim_commands_round_trip_and_redact_debug() {
+    let account = "11111111-1111-4111-8111-111111111111";
+    let pod = "22222222-2222-4222-8222-222222222222";
+    let bot = "55555555-5555-4555-8555-555555555555";
+    let provider_account = "66666666-6666-4666-8666-666666666666";
+    let claim = "33333333-3333-4333-8333-333333333333";
+    let commands = [
+        (
+            "list_pod_providers",
+            AccountCommand::ListPodProviders {
+                account: account.into(),
+                pod_id: pod.into(),
+            },
+        ),
+        (
+            "disconnect_bot_provider",
+            AccountCommand::DisconnectBotProvider {
+                account: account.into(),
+                pod_id: pod.into(),
+                bot_id: bot.into(),
+                provider: "claude".into(),
+            },
+        ),
+        (
+            "revoke_shared_pod_provider",
+            AccountCommand::RevokeSharedPodProvider {
+                account: account.into(),
+                pod_id: pod.into(),
+                provider_account_id: provider_account.into(),
+                expected_generation: 7,
+            },
+        ),
+        (
+            "cancel_bot_session_claim",
+            AccountCommand::CancelBotSessionClaim {
+                account: account.into(),
+                desktop: false,
+                selector: "m1.fixture".into(),
+                chat_claim_id: claim.into(),
+            },
+        ),
+        (
+            "wake_compute_pod",
+            AccountCommand::WakeComputePod {
+                account: account.into(),
+                pod_id: pod.into(),
+            },
+        ),
+    ];
+    for (kind, command) in commands {
+        let encoded = json(&command);
+        assert!(
+            encoded.starts_with(&format!(r#"{{"kind":"{kind}","#)),
+            "{encoded}"
+        );
+        assert_eq!(
+            serde_json::from_str::<AccountCommand>(&encoded).unwrap(),
+            command
+        );
+        let debug = format!("{command:?}");
+        for private in [account, pod, bot, provider_account, claim] {
+            assert!(!debug.contains(private), "{debug}");
+        }
+    }
+
+    let providers = AccountOperationResult::PodProviders {
+        pod_id: pod.into(),
+        providers: vec![PodProviderAccount {
+            account_id: provider_account.into(),
+            provider: "claude".into(),
+            account_alias: "Account 1".into(),
+            binding_generation: 7,
+            shared: true,
+            bots: vec![PodProviderBot {
+                bot_id: bot.into(),
+                is_override: false,
+            }],
+        }],
+    };
+    assert_eq!(
+        json(&providers),
+        format!(
+            r#"{{"kind":"pod_providers","pod_id":"{pod}","providers":[{{"account_id":"{provider_account}","provider":"claude","account_alias":"Account 1","binding_generation":7,"shared":true,"bots":[{{"bot_id":"{bot}","override":false}}]}}]}}"#
+        )
+    );
+    let results = [
+        ("pod_providers", providers),
+        (
+            "bot_provider_disconnected",
+            AccountOperationResult::BotProviderDisconnected {
+                pod_id: pod.into(),
+                bot_id: bot.into(),
+                provider: "claude".into(),
+                revocation_seq: 12,
+            },
+        ),
+        (
+            "shared_pod_provider_revoked",
+            AccountOperationResult::SharedPodProviderRevoked {
+                pod_id: pod.into(),
+                provider_account_id: provider_account.into(),
+                revocation_seq: 13,
+                affected_bots: vec![bot.into()],
+            },
+        ),
+        (
+            "bot_session_claim_cancelled",
+            AccountOperationResult::BotSessionClaimCancelled {
+                chat_claim_id: claim.into(),
+                cancelled: true,
+            },
+        ),
+        (
+            "compute_pod_wake",
+            AccountOperationResult::ComputePodWake {
+                pod_id: pod.into(),
+                status: PodWakeStatus::Waking,
+            },
+        ),
+    ];
+    for (kind, result) in results {
+        let encoded = json(&result);
+        assert!(
+            encoded.starts_with(&format!(r#"{{"kind":"{kind}","#)),
+            "{encoded}"
+        );
+        assert_eq!(
+            serde_json::from_str::<AccountOperationResult>(&encoded).unwrap(),
+            result
+        );
+        let debug = format!("{result:?}");
+        for private in [account, pod, bot, provider_account, claim, "Account 1"] {
+            assert!(!debug.contains(private), "{debug}");
+        }
+    }
+    assert_eq!(json(&PodWakeStatus::Running), r#""running""#);
+    assert_eq!(
+        POD_PROVIDER_IDS,
+        ["grok", "claude", "codex", "antigravity", "opencode"]
+    );
 }

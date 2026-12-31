@@ -6,6 +6,7 @@ pub mod cloud_document;
 mod cloud_inventory;
 mod cloud_status;
 pub mod cloud_sync;
+mod compute;
 mod creation;
 pub mod directory;
 pub mod lifecycle;
@@ -2743,6 +2744,11 @@ impl AccountService for ProductionAccountService {
                 | AccountCommand::ListBotPods { .. }
                 | AccountCommand::RenameComputePod { .. }
                 | AccountCommand::OpenBotSession { .. }
+                | AccountCommand::CancelBotSessionClaim { .. }
+                | AccountCommand::WakeComputePod { .. }
+                | AccountCommand::ListPodProviders { .. }
+                | AccountCommand::DisconnectBotProvider { .. }
+                | AccountCommand::RevokeSharedPodProvider { .. }
                 | AccountCommand::StartCheckout { .. }
                 | AccountCommand::InspectCloudPlan { .. }
                 | AccountCommand::InspectCloudUsageWorkspaces { .. }
@@ -2763,6 +2769,11 @@ impl AccountService for ProductionAccountService {
                 | AccountCommand::ListBotPods { .. }
                 | AccountCommand::RenameComputePod { .. }
                 | AccountCommand::OpenBotSession { .. }
+                | AccountCommand::CancelBotSessionClaim { .. }
+                | AccountCommand::WakeComputePod { .. }
+                | AccountCommand::ListPodProviders { .. }
+                | AccountCommand::DisconnectBotProvider { .. }
+                | AccountCommand::RevokeSharedPodProvider { .. }
                 | AccountCommand::StartCheckout { .. }
                 | AccountCommand::InspectCloudPlan { .. }
                 | AccountCommand::InspectCloudUsageWorkspaces { .. }
@@ -2916,14 +2927,7 @@ impl AccountService for ProductionAccountService {
                 })
             }
             AccountCommand::ListBotPods { account, after } => {
-                if self.unacknowledged_session_id.is_some()
-                    || cancel.cancelled()
-                    || !self
-                        .durable_owner
-                        .is_some_and(|o| o.account.to_string() == account)
-                {
-                    return Err(ServiceError::terminal("bot_session_unavailable"));
-                }
+                self.compute_owner(&account, cancel)?;
                 let after = after
                     .as_deref()
                     .map(cloud_inventory::read_uuid)
@@ -2935,26 +2939,7 @@ impl AccountService for ProductionAccountService {
                 if cancel.cancelled() {
                     return Err(ServiceError::terminal("cancelled"));
                 }
-                let pods = page
-                    .into_iter()
-                    .map(|p| koru_agent_wire::BotPod {
-                        id: p.id.0.to_string(),
-                        bots: p.bots.into_iter().map(|b| b.0.to_string()).collect(),
-                        status: p.status,
-                        name: p.name,
-                        region: p.region,
-                        desktop: p.desktop,
-                        hosted_count: p.hosted_count,
-                        hosted_limit: p.hosted_limit,
-                        active_limit: p.active_limit,
-                        active_now: p.active_now,
-                        queued_now: p.queued_now,
-                        desktop_count: p.desktop_count,
-                        desktop_limit: p.desktop_limit,
-                        disk_gb: p.disk_gb,
-                        disk_free_mb: p.disk_free_mb,
-                    })
-                    .collect();
+                let pods = page.into_iter().map(compute::wire_pod).collect();
                 Ok(ServiceOutcome {
                     state: self.state(generation, AccountStage::SignedIn),
                     credential: CredentialChange::Keep,
@@ -2967,14 +2952,7 @@ impl AccountService for ProductionAccountService {
                 pod_id,
                 name,
             } => {
-                if self.unacknowledged_session_id.is_some()
-                    || cancel.cancelled()
-                    || !self
-                        .durable_owner
-                        .is_some_and(|o| o.account.to_string() == account)
-                {
-                    return Err(ServiceError::terminal("bot_session_unavailable"));
-                }
+                self.compute_owner(&account, cancel)?;
                 let pod_uuid = cloud_inventory::read_uuid(&pod_id)?;
                 let renamed = self
                     .client
@@ -3011,17 +2989,14 @@ impl AccountService for ProductionAccountService {
                 desktop,
                 client,
                 selector,
+                protocol,
+                wake,
+                wake_reason,
+                chat_claim_id,
             } => {
-                use koru_account_client::compute::{Intent, Session};
-                use koru_agent_wire::BotSessionIntent;
-                if self.unacknowledged_session_id.is_some()
-                    || cancel.cancelled()
-                    || !self
-                        .durable_owner
-                        .is_some_and(|o| o.account.to_string() == account)
-                {
-                    return Err(ServiceError::terminal("bot_session_unavailable"));
-                }
+                use koru_account_client::compute::{Intent, Session, WakeReason};
+                use koru_agent_wire::{BotSessionIntent, BotWakeReason};
+                self.compute_owner(&account, cancel)?;
                 let (request, workspace_id, bot_id) =
                     bot_session_ids(&account, &selector, desktop, &client)?;
                 let intent = match intent {
@@ -3040,11 +3015,26 @@ impl AccountService for ProductionAccountService {
                     client: &client,
                     selector: &selector,
                     intent,
+                    protocol,
+                    wake,
+                    wake_reason: wake_reason.map(|reason| match reason {
+                        BotWakeReason::Chat => WakeReason::Chat,
+                        BotWakeReason::Move => WakeReason::Move,
+                        BotWakeReason::Viewer => WakeReason::Viewer,
+                    }),
+                    chat_claim_id: chat_claim_id
+                        .as_deref()
+                        .map(cloud_inventory::read_uuid)
+                        .transpose()?,
                 };
-                let peer = self
-                    .client
-                    .bot_session(&self.authorization()?, request, &session)
-                    .map_err(|_| ServiceError::terminal("bot_session_unavailable"))?;
+                // The service's answer is the result whatever it is: a
+                // refusal says why, so the caller keeps a draft and shows the
+                // reason instead of one failure that fits them all.
+                let outcome = compute::session_outcome(self.client.bot_session(
+                    &self.authorization()?,
+                    request,
+                    &session,
+                ));
                 if cancel.cancelled() {
                     return Err(ServiceError::terminal("cancelled"));
                 }
@@ -3053,7 +3043,144 @@ impl AccountService for ProductionAccountService {
                     credential: CredentialChange::Keep,
                     result: AccountOperationResult::BotSession {
                         request: request.0.to_string(),
-                        peer,
+                        outcome,
+                    },
+                    follow_up: None,
+                })
+            }
+            AccountCommand::CancelBotSessionClaim {
+                account,
+                desktop,
+                selector,
+                chat_claim_id,
+            } => {
+                self.compute_owner(&account, cancel)?;
+                let (request, _, _) = bot_selector_ids(&account, &selector, desktop)?;
+                let cancelled = self
+                    .client
+                    .cancel_bot_session_claim(
+                        &self.authorization()?,
+                        request,
+                        cloud_inventory::read_uuid(&chat_claim_id)?,
+                    )
+                    .map_err(|error| compute::failure(&error))?;
+                // Not abandoned on a cancel: the claim is given up either way.
+                Ok(ServiceOutcome {
+                    state: self.state(generation, AccountStage::SignedIn),
+                    credential: CredentialChange::Keep,
+                    result: AccountOperationResult::BotSessionClaimCancelled {
+                        chat_claim_id,
+                        cancelled,
+                    },
+                    follow_up: None,
+                })
+            }
+            AccountCommand::WakeComputePod { account, pod_id } => {
+                self.compute_owner(&account, cancel)?;
+                let status = self
+                    .client
+                    .wake_compute_pod(&self.authorization()?, cloud_inventory::read_uuid(&pod_id)?)
+                    .map_err(|error| compute::failure(&error))?;
+                if cancel.cancelled() {
+                    return Err(ServiceError::terminal("cancelled"));
+                }
+                Ok(ServiceOutcome {
+                    state: self.state(generation, AccountStage::SignedIn),
+                    credential: CredentialChange::Keep,
+                    result: AccountOperationResult::ComputePodWake {
+                        pod_id,
+                        status: match status {
+                            koru_account_client::compute::PodWake::Waking => {
+                                koru_agent_wire::PodWakeStatus::Waking
+                            }
+                            koru_account_client::compute::PodWake::Running => {
+                                koru_agent_wire::PodWakeStatus::Running
+                            }
+                        },
+                    },
+                    follow_up: None,
+                })
+            }
+            AccountCommand::ListPodProviders { account, pod_id } => {
+                self.compute_owner(&account, cancel)?;
+                let accounts = self
+                    .client
+                    .pod_providers(&self.authorization()?, cloud_inventory::read_uuid(&pod_id)?)
+                    .map_err(|error| compute::failure(&error))?;
+                if cancel.cancelled() {
+                    return Err(ServiceError::terminal("cancelled"));
+                }
+                Ok(ServiceOutcome {
+                    state: self.state(generation, AccountStage::SignedIn),
+                    credential: CredentialChange::Keep,
+                    result: AccountOperationResult::PodProviders {
+                        pod_id,
+                        providers: accounts
+                            .into_iter()
+                            .map(compute::wire_provider_account)
+                            .collect(),
+                    },
+                    follow_up: None,
+                })
+            }
+            AccountCommand::DisconnectBotProvider {
+                account,
+                pod_id,
+                bot_id,
+                provider,
+            } => {
+                self.compute_owner(&account, cancel)?;
+                let revocation_seq = self
+                    .client
+                    .disconnect_bot_provider(
+                        &self.authorization()?,
+                        cloud_inventory::read_uuid(&pod_id)?,
+                        cloud_inventory::read_uuid(&bot_id)?,
+                        &provider,
+                    )
+                    .map_err(|error| compute::failure(&error))?;
+                // Reported even when cancelled: the disconnect has happened.
+                Ok(ServiceOutcome {
+                    state: self.state(generation, AccountStage::SignedIn),
+                    credential: CredentialChange::Keep,
+                    result: AccountOperationResult::BotProviderDisconnected {
+                        pod_id,
+                        bot_id,
+                        provider,
+                        revocation_seq,
+                    },
+                    follow_up: None,
+                })
+            }
+            AccountCommand::RevokeSharedPodProvider {
+                account,
+                pod_id,
+                provider_account_id,
+                expected_generation,
+            } => {
+                self.compute_owner(&account, cancel)?;
+                let revoked = self
+                    .client
+                    .revoke_shared_pod_provider(
+                        &self.authorization()?,
+                        cloud_inventory::read_uuid(&pod_id)?,
+                        cloud_inventory::read_uuid(&provider_account_id)?,
+                        expected_generation,
+                    )
+                    .map_err(|error| compute::failure(&error))?;
+                // Reported even when cancelled: the revoke has happened.
+                Ok(ServiceOutcome {
+                    state: self.state(generation, AccountStage::SignedIn),
+                    credential: CredentialChange::Keep,
+                    result: AccountOperationResult::SharedPodProviderRevoked {
+                        pod_id,
+                        provider_account_id,
+                        revocation_seq: revoked.revocation_seq,
+                        affected_bots: revoked
+                            .affected_bots
+                            .into_iter()
+                            .map(|bot| bot.0.to_string())
+                            .collect(),
                     },
                     follow_up: None,
                 })
@@ -3930,15 +4057,31 @@ fn bot_session_ids(
     desktop: bool,
     client: &str,
 ) -> Result<(BotId, BotId, BotId), ServiceError> {
+    if client.len() != 64
+        || !client
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(ServiceError::terminal("invalid_request"));
+    }
+    bot_selector_ids(account, selector, desktop)
+}
+
+/// The request, Workspace and Bot a selector names for this account. The
+/// request is the same for every transport key, so a chat claim is cancelled
+/// on the session that reserved it.
+fn bot_selector_ids(
+    account: &str,
+    selector: &str,
+    desktop: bool,
+) -> Result<(BotId, BotId, BotId), ServiceError> {
     let bad = || ServiceError::terminal("invalid_request");
     let owner = cloud_inventory::read_uuid(account)?;
     let hex = |s: &str| {
         s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     };
-    if client.len() != 64
-        || !hex(client)
-        || selector.len() > 800
+    if selector.len() > 800
         || !selector.starts_with("m1.")
         || !selector
             .bytes()
@@ -4133,14 +4276,86 @@ fn validate_command(command: &AccountCommand) -> Result<(), ServiceError> {
                 .map_err(|_| ServiceError::terminal("invalid_pod_name"))
                 .map(|_| ())
         }
-        AccountCommand::OpenBotSession { account, selector, desktop, client, pod_id, intent } => {
+        AccountCommand::OpenBotSession {
+            account,
+            selector,
+            desktop,
+            client,
+            pod_id,
+            intent,
+            protocol,
+            wake,
+            wake_reason,
+            chat_claim_id,
+        } => {
             if let Some(id) = pod_id {
                 if *intent != koru_agent_wire::BotSessionIntent::Login {
                     return Err(ServiceError::terminal("invalid_request"));
                 }
                 cloud_inventory::read_uuid(id)?;
             }
+            // The compute contract's protocol 4 additions: they need
+            // `protocol: 4`, a wake says why, and only a chat takes a claim.
+            let protocol_4 = match protocol {
+                None => false,
+                Some(4) => true,
+                Some(_) => return Err(ServiceError::terminal("invalid_request")),
+            };
+            if (!protocol_4 && (*wake || wake_reason.is_some() || chat_claim_id.is_some()))
+                || *wake != wake_reason.is_some()
+                || (chat_claim_id.is_some()
+                    && matches!(
+                        wake_reason,
+                        Some(
+                            koru_agent_wire::BotWakeReason::Move
+                                | koru_agent_wire::BotWakeReason::Viewer
+                        )
+                    ))
+            {
+                return Err(ServiceError::terminal("invalid_request"));
+            }
+            if let Some(claim) = chat_claim_id {
+                compute::read_id(claim)?;
+            }
             bot_session_ids(account, selector, *desktop, client).map(|_| ())
+        }
+        AccountCommand::CancelBotSessionClaim {
+            account,
+            desktop,
+            selector,
+            chat_claim_id,
+        } => {
+            compute::read_id(chat_claim_id)?;
+            bot_selector_ids(account, selector, *desktop).map(|_| ())
+        }
+        AccountCommand::WakeComputePod { account, pod_id }
+        | AccountCommand::ListPodProviders { account, pod_id } => {
+            cloud_inventory::read_uuid(account)?;
+            compute::read_id(pod_id)
+        }
+        AccountCommand::DisconnectBotProvider {
+            account,
+            pod_id,
+            bot_id,
+            provider,
+        } => {
+            cloud_inventory::read_uuid(account)?;
+            compute::read_id(pod_id)?;
+            compute::read_id(bot_id)?;
+            koru_agent_wire::POD_PROVIDER_IDS
+                .contains(&provider.as_str())
+                .then_some(())
+                .ok_or(ServiceError::terminal("invalid_request"))
+        }
+        AccountCommand::RevokeSharedPodProvider {
+            account,
+            pod_id,
+            provider_account_id,
+            expected_generation: _,
+        } => {
+            cloud_inventory::read_uuid(account)?;
+            compute::read_id(pod_id)?;
+            compute::read_id(provider_account_id)
         }
         AccountCommand::InspectCloudUsageWorkspaces { cursor, .. } => {
             cloud_inventory::validate_cursor(cursor)

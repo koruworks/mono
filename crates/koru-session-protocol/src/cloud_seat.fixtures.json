@@ -1,0 +1,1416 @@
+{
+  "contract": "Koru cloud seat carrier",
+  "notes": [
+    "frames: one example of every typed frame. alpn is the ALPN name the frame is valid on (a seat/2 frame is valid on seat/3 too) and caps the capabilities that must be in force for it.",
+    "rejected: frames a reader must refuse, in the same context, each with the reason.",
+    "placement: the digest is the lowercase hex SHA-256 of preimage, which is the label, a space, the mode, a space and the selector.",
+    "receipt_export.exports: each is a whole export. preimage_hex is header_hex followed by every row_hex in order; total_sha256 in the manifest is the SHA-256 of those bytes. exchange is the requests in the order a client sends them, each with the guest's answer."
+  ],
+  "alpn": {
+    "seat_3": "koru/compute/seat/3",
+    "seat_2": "koru/compute/seat/2"
+  },
+  "placement": [
+    {
+      "mode": "resident",
+      "selector": "m1.fixture",
+      "preimage": "koru/compute/seat/2 resident m1.fixture",
+      "sha256": "b60a7390aa38edbe7cb3768b4db1cfbb5e98c3c1895f204162777428c59d1a70"
+    },
+    {
+      "mode": "light",
+      "selector": "m1.fixture",
+      "preimage": "koru/compute/seat/2 light m1.fixture",
+      "sha256": "d886bf6966b4be4545c5c75d8ece0538edeea59e1b8572500de16e4cb341d9a3"
+    }
+  ],
+  "capabilities": [
+    "activity-v1",
+    "errors-v2",
+    "query-turn-v1",
+    "receipt-export-v1"
+  ],
+  "activities": [
+    {
+      "label": "waiting",
+      "desktop_string": "AiActivityWaiting"
+    },
+    {
+      "label": "thinking",
+      "desktop_string": "AiThinking"
+    },
+    {
+      "label": "typing",
+      "desktop_string": "AiActivityTyping"
+    },
+    {
+      "label": "reading",
+      "desktop_string": "AiStepReading"
+    },
+    {
+      "label": "searching_files",
+      "desktop_string": "AiStepSearchingFiles"
+    },
+    {
+      "label": "searching_web",
+      "desktop_string": "AiStepSearchingWeb"
+    },
+    {
+      "label": "reading_web",
+      "desktop_string": "AiActivityReadWeb"
+    },
+    {
+      "label": "running_command",
+      "desktop_string": "AiStepRunning"
+    },
+    {
+      "label": "editing",
+      "desktop_string": "AiStepEditing"
+    },
+    {
+      "label": "using_koru",
+      "desktop_string": "AiStepUsingKoru"
+    },
+    {
+      "label": "using_tool",
+      "desktop_string": "AiStepUsingTool"
+    },
+    {
+      "label": "waiting_permission",
+      "desktop_string": "AiStepWaitingPermission"
+    }
+  ],
+  "turn_errors": [
+    {
+      "code": "provider",
+      "legacy": "provider"
+    },
+    {
+      "code": "timeout",
+      "legacy": "timeout"
+    },
+    {
+      "code": "signin",
+      "legacy": "signin"
+    },
+    {
+      "code": "interrupted",
+      "legacy": "interrupted"
+    },
+    {
+      "code": "rate_limit",
+      "legacy": "rate_limit"
+    },
+    {
+      "code": "billing",
+      "legacy": "billing"
+    },
+    {
+      "code": "overloaded",
+      "legacy": "overloaded"
+    },
+    {
+      "code": "model_unavailable",
+      "legacy": "model_unavailable"
+    },
+    {
+      "code": "capability_unverified",
+      "legacy": "provider"
+    },
+    {
+      "code": "executable_unverified",
+      "legacy": "provider"
+    },
+    {
+      "code": "authorization_unavailable",
+      "legacy": "provider"
+    }
+  ],
+  "startup_errors": [
+    "signin",
+    "unconfirmed",
+    "initialize-failed",
+    "initialize-timeout",
+    "authenticate-failed",
+    "authenticate-timeout",
+    "session-failed",
+    "session-timeout",
+    "model-failed",
+    "model-timeout"
+  ],
+  "turn_states": [
+    "unknown",
+    "accepted",
+    "completed",
+    "failed",
+    "cancelled"
+  ],
+  "limits": {
+    "line_bytes": 262144,
+    "reply_chars": 16384,
+    "queue_position": 1000,
+    "activity_frames_per_turn": 256,
+    "capabilities": 16,
+    "query_turn_interval_ms": 1000,
+    "receipt_batch_rows": 64,
+    "receipt_batch_bytes": 524288
+  },
+  "frames": [
+    {
+      "name": "hello_seat_2",
+      "type": "hello",
+      "from": "guest",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "model": "fixture-model"
+      }
+    },
+    {
+      "name": "hello_seat_2_provider_and_threads",
+      "type": "hello",
+      "from": "guest",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "model": "fixture-model",
+        "provider": "grok",
+        "chat_threads": true
+      }
+    },
+    {
+      "name": "hello_seat_3_every_capability",
+      "type": "hello",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [
+        "activity-v1",
+        "errors-v2",
+        "query-turn-v1",
+        "receipt-export-v1"
+      ],
+      "frame": {
+        "model": "fixture-model",
+        "provider": "claude",
+        "caps": [
+          "activity-v1",
+          "errors-v2",
+          "query-turn-v1",
+          "receipt-export-v1"
+        ]
+      }
+    },
+    {
+      "name": "hello_seat_3_some_and_one_unknown",
+      "type": "hello",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "model": "fixture-model",
+        "provider": "codex",
+        "caps": [
+          "query-turn-v1",
+          "future-thing-v9"
+        ]
+      }
+    },
+    {
+      "name": "hello_seat_3_no_capability",
+      "type": "hello",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [],
+      "frame": {
+        "model": "fixture-model",
+        "caps": []
+      }
+    },
+    {
+      "name": "hello_seat_3_without_the_list",
+      "type": "hello",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [],
+      "frame": {
+        "model": "fixture-model"
+      }
+    },
+    {
+      "name": "startup_failure_signin",
+      "type": "startup_failure",
+      "from": "guest",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "error": "signin"
+      }
+    },
+    {
+      "name": "startup_failure_timeout",
+      "type": "startup_failure",
+      "from": "guest",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "error": "initialize-timeout"
+      }
+    },
+    {
+      "name": "queued",
+      "type": "queued",
+      "from": "guest",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "queued": 2
+      }
+    },
+    {
+      "name": "delta",
+      "type": "delta",
+      "from": "guest",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "delta": "Hel"
+      }
+    },
+    {
+      "name": "approval_prompt",
+      "type": "approval_prompt",
+      "from": "guest",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "approval": {
+          "nonce": "00000000-0000-4000-8000-0000000000a7",
+          "tool": "shell: run tests"
+        }
+      }
+    },
+    {
+      "name": "approval_decision",
+      "type": "approval_decision",
+      "from": "client",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "nonce": "00000000-0000-4000-8000-0000000000a7",
+        "allow": true
+      }
+    },
+    {
+      "name": "interrupt",
+      "type": "interrupt",
+      "from": "client",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "interrupt": "00000000-0000-4000-8000-0000000000f1"
+      }
+    },
+    {
+      "name": "interrupt_for_the_turn_before",
+      "type": "interrupt",
+      "from": "client",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 2,
+        "interrupt": "00000000-0000-4000-8000-0000000000f0"
+      }
+    },
+    {
+      "name": "reply",
+      "type": "reply",
+      "from": "guest",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "reply": "Hello.",
+        "file": null
+      }
+    },
+    {
+      "name": "reply_with_file",
+      "type": "reply",
+      "from": "guest",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "reply": "Hello.",
+        "file": "reply-0123456789ab.txt"
+      }
+    },
+    {
+      "name": "turn_error",
+      "type": "turn_error",
+      "from": "guest",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "error": "rate_limit"
+      }
+    },
+    {
+      "name": "turn_error_v2",
+      "type": "turn_error",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [
+        "errors-v2"
+      ],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "error": "executable_unverified"
+      }
+    },
+    {
+      "name": "activity",
+      "type": "activity",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [
+        "activity-v1"
+      ],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "activity": "searching_web"
+      }
+    },
+    {
+      "name": "activity_label_not_known",
+      "type": "activity",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [
+        "activity-v1"
+      ],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "activity": "brewing_tea"
+      }
+    },
+    {
+      "name": "query_turn",
+      "type": "query_turn",
+      "from": "client",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "query_turn": "00000000-0000-4000-8000-0000000000f1"
+      }
+    },
+    {
+      "name": "ack_turn",
+      "type": "ack_turn",
+      "from": "client",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "ack_turn": "00000000-0000-4000-8000-0000000000f1"
+      }
+    },
+    {
+      "name": "turn_status_unknown",
+      "type": "turn_status",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "turn_status": {
+          "turn": "00000000-0000-4000-8000-0000000000f1",
+          "state": "unknown"
+        }
+      }
+    },
+    {
+      "name": "turn_status_accepted",
+      "type": "turn_status",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "turn_status": {
+          "turn": "00000000-0000-4000-8000-0000000000f1",
+          "state": "accepted"
+        }
+      }
+    },
+    {
+      "name": "turn_status_completed",
+      "type": "turn_status",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "turn_status": {
+          "turn": "00000000-0000-4000-8000-0000000000f1",
+          "state": "completed",
+          "reply": "Hello."
+        }
+      }
+    },
+    {
+      "name": "turn_status_completed_with_file",
+      "type": "turn_status",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "turn_status": {
+          "turn": "00000000-0000-4000-8000-0000000000f1",
+          "state": "completed",
+          "reply": "Hello.",
+          "file": "reply-0123456789ab.txt"
+        }
+      }
+    },
+    {
+      "name": "turn_status_completed_text_dropped",
+      "type": "turn_status",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "turn_status": {
+          "turn": "00000000-0000-4000-8000-0000000000f1",
+          "state": "completed"
+        }
+      }
+    },
+    {
+      "name": "turn_status_failed",
+      "type": "turn_status",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "turn_status": {
+          "turn": "00000000-0000-4000-8000-0000000000f1",
+          "state": "failed",
+          "error": "timeout"
+        }
+      }
+    },
+    {
+      "name": "turn_status_failed_v2",
+      "type": "turn_status",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [
+        "errors-v2",
+        "query-turn-v1"
+      ],
+      "frame": {
+        "turn_status": {
+          "turn": "00000000-0000-4000-8000-0000000000f1",
+          "state": "failed",
+          "error": "authorization_unavailable"
+        }
+      }
+    },
+    {
+      "name": "turn_status_cancelled",
+      "type": "turn_status",
+      "from": "guest",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "turn_status": {
+          "turn": "00000000-0000-4000-8000-0000000000f1",
+          "state": "cancelled"
+        }
+      }
+    }
+  ],
+  "rejected": [
+    {
+      "name": "hello_capabilities_on_seat_2",
+      "type": "hello",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "model": "fixture-model",
+        "caps": [
+          "activity-v1"
+        ]
+      },
+      "why": "seat/2 never carries caps"
+    },
+    {
+      "name": "hello_threads_false",
+      "type": "hello",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "model": "fixture-model",
+        "chat_threads": false
+      },
+      "why": "chat_threads is present only as true"
+    },
+    {
+      "name": "hello_unknown_key",
+      "type": "hello",
+      "alpn": "seat/3",
+      "caps": [],
+      "frame": {
+        "model": "fixture-model",
+        "caps": [],
+        "detail": "x"
+      },
+      "why": "a key the contract does not give the frame"
+    },
+    {
+      "name": "hello_capability_twice",
+      "type": "hello",
+      "alpn": "seat/3",
+      "caps": [],
+      "frame": {
+        "model": "fixture-model",
+        "caps": [
+          "errors-v2",
+          "errors-v2"
+        ]
+      },
+      "why": "a name listed twice"
+    },
+    {
+      "name": "hello_capability_not_a_name",
+      "type": "hello",
+      "alpn": "seat/3",
+      "caps": [],
+      "frame": {
+        "model": "fixture-model",
+        "caps": [
+          "Errors V2"
+        ]
+      },
+      "why": "a name is lowercase letters, digits and hyphens"
+    },
+    {
+      "name": "startup_failure_unknown_word",
+      "type": "startup_failure",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "error": "provider"
+      },
+      "why": "not a startup error"
+    },
+    {
+      "name": "queued_too_far",
+      "type": "queued",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "queued": 1001
+      },
+      "why": "position above 1000"
+    },
+    {
+      "name": "delta_empty",
+      "type": "delta",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "delta": ""
+      },
+      "why": "an empty piece"
+    },
+    {
+      "name": "activity_with_detail",
+      "type": "activity",
+      "alpn": "seat/3",
+      "caps": [
+        "activity-v1"
+      ],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "activity": "reading",
+        "detail": "notes.txt"
+      },
+      "why": "an activity carries a label and nothing else"
+    },
+    {
+      "name": "activity_not_a_string",
+      "type": "activity",
+      "alpn": "seat/3",
+      "caps": [
+        "activity-v1"
+      ],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "activity": 7
+      },
+      "why": "the label is a string"
+    },
+    {
+      "name": "approval_prompt_tool_with_newline",
+      "type": "approval_prompt",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "approval": {
+          "nonce": "00000000-0000-4000-8000-0000000000a7",
+          "tool": "shell\nrm"
+        }
+      },
+      "why": "a character outside the tool alphabet"
+    },
+    {
+      "name": "interrupt_nil",
+      "type": "interrupt",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "interrupt": "00000000-0000-0000-0000-000000000000"
+      },
+      "why": "the nil id"
+    },
+    {
+      "name": "interrupt_uppercase",
+      "type": "interrupt",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "interrupt": "00000000-0000-4000-8000-0000000000F1"
+      },
+      "why": "an id that is not lowercase"
+    },
+    {
+      "name": "reply_without_file",
+      "type": "reply",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "reply": "Hello."
+      },
+      "why": "file is always present"
+    },
+    {
+      "name": "reply_blank",
+      "type": "reply",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "reply": "  ",
+        "file": null
+      },
+      "why": "a blank reply"
+    },
+    {
+      "name": "reply_file_name",
+      "type": "reply",
+      "alpn": "seat/2",
+      "caps": [],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "reply": "Hello.",
+        "file": "../notes.txt"
+      },
+      "why": "not a reply file name"
+    },
+    {
+      "name": "turn_error_unknown_code",
+      "type": "turn_error",
+      "alpn": "seat/3",
+      "caps": [
+        "errors-v2"
+      ],
+      "frame": {
+        "n": 3,
+        "turn": "00000000-0000-4000-8000-0000000000f1",
+        "error": "out_of_coffee"
+      },
+      "why": "not a turn error"
+    },
+    {
+      "name": "turn_status_failed_without_error",
+      "type": "turn_status",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "turn_status": {
+          "turn": "00000000-0000-4000-8000-0000000000f1",
+          "state": "failed"
+        }
+      },
+      "why": "failed says why"
+    },
+    {
+      "name": "turn_status_completed_with_error",
+      "type": "turn_status",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "turn_status": {
+          "turn": "00000000-0000-4000-8000-0000000000f1",
+          "state": "completed",
+          "reply": "Hello.",
+          "error": "timeout"
+        }
+      },
+      "why": "only failed carries an error"
+    },
+    {
+      "name": "turn_status_accepted_with_reply",
+      "type": "turn_status",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "turn_status": {
+          "turn": "00000000-0000-4000-8000-0000000000f1",
+          "state": "accepted",
+          "reply": "Hello."
+        }
+      },
+      "why": "only completed carries a reply"
+    },
+    {
+      "name": "turn_status_cancelled_with_error",
+      "type": "turn_status",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "turn_status": {
+          "turn": "00000000-0000-4000-8000-0000000000f1",
+          "state": "cancelled",
+          "error": "interrupted"
+        }
+      },
+      "why": "cancelled carries no error"
+    },
+    {
+      "name": "turn_status_file_without_reply",
+      "type": "turn_status",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "turn_status": {
+          "turn": "00000000-0000-4000-8000-0000000000f1",
+          "state": "completed",
+          "file": "reply-0123456789ab.txt"
+        }
+      },
+      "why": "a file comes only with its reply"
+    },
+    {
+      "name": "turn_status_v2_error_without_errors_v2",
+      "type": "turn_status",
+      "alpn": "seat/3",
+      "caps": [
+        "query-turn-v1"
+      ],
+      "frame": {
+        "turn_status": {
+          "turn": "00000000-0000-4000-8000-0000000000f1",
+          "state": "failed",
+          "error": "capability_unverified"
+        }
+      },
+      "why": "a newer code where errors-v2 is not in force"
+    }
+  ],
+  "receipt_export": {
+    "digest_label": "koru/compute/receipt-export/1\n",
+    "state_bytes": {
+      "accepted": 1,
+      "completed": 2,
+      "failed": 3,
+      "cancelled": 4
+    },
+    "refused": "refused",
+    "exports": [
+      {
+        "name": "no_rows",
+        "manifest": {
+          "version": 1,
+          "transfer_id": "00000000-0000-4000-8000-0000000000d8",
+          "total_count": 0,
+          "total_sha256": "9b8ac45814f497c702ec27b902713f34b15d72b944a7be352c0e543f04542380"
+        },
+        "batches": [],
+        "header_hex": "6b6f72752f636f6d707574652f726563656970742d6578706f72742f310a000000000000400080000000000000d800000000",
+        "row_hex": [],
+        "preimage_hex": "6b6f72752f636f6d707574652f726563656970742d6578706f72742f310a000000000000400080000000000000d800000000",
+        "exchange": [
+          {
+            "request": "receipts1",
+            "answer": {
+              "version": 1,
+              "transfer_id": "00000000-0000-4000-8000-0000000000d8",
+              "total_count": 0,
+              "total_sha256": "9b8ac45814f497c702ec27b902713f34b15d72b944a7be352c0e543f04542380"
+            }
+          },
+          {
+            "request": "receipt-done1 00000000-0000-4000-8000-0000000000d8 9b8ac45814f497c702ec27b902713f34b15d72b944a7be352c0e543f04542380",
+            "answer": "released"
+          }
+        ]
+      },
+      {
+        "name": "every_state_in_two_batches",
+        "manifest": {
+          "version": 1,
+          "transfer_id": "00000000-0000-4000-8000-0000000000d7",
+          "total_count": 5,
+          "total_sha256": "57e676357a7e27b944e1e0073b562a9654becda47fa40febe3fdbad1af6311b4"
+        },
+        "batches": [
+          {
+            "transfer_id": "00000000-0000-4000-8000-0000000000d7",
+            "offset": 0,
+            "rows": [
+              {
+                "bot_id": "00000000-0000-4000-8000-0000000000b1",
+                "thread_id": "00000000-0000-4000-8000-0000000000c1",
+                "turn_id": "00000000-0000-4000-8000-0000000000e1",
+                "request_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+                "state": "accepted",
+                "reply_text": null,
+                "reply_file": null,
+                "error_code": null,
+                "accepted_at_ms": 1767052800000,
+                "terminal_at_ms": null
+              },
+              {
+                "bot_id": "00000000-0000-4000-8000-0000000000b1",
+                "thread_id": "00000000-0000-4000-8000-0000000000c1",
+                "turn_id": "00000000-0000-4000-8000-0000000000e2",
+                "request_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+                "state": "completed",
+                "reply_text": "Done.",
+                "reply_file": null,
+                "error_code": null,
+                "accepted_at_ms": 1767052801000,
+                "terminal_at_ms": 1767052809500
+              },
+              {
+                "bot_id": "00000000-0000-4000-8000-0000000000b1",
+                "thread_id": "00000000-0000-4000-8000-0000000000c1",
+                "turn_id": "00000000-0000-4000-8000-0000000000e3",
+                "request_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+                "state": "failed",
+                "reply_text": null,
+                "reply_file": null,
+                "error_code": "capability_unverified",
+                "accepted_at_ms": 1767052802000,
+                "terminal_at_ms": 1767052802250
+              }
+            ]
+          },
+          {
+            "transfer_id": "00000000-0000-4000-8000-0000000000d7",
+            "offset": 3,
+            "rows": [
+              {
+                "bot_id": "00000000-0000-4000-8000-0000000000b2",
+                "thread_id": "00000000-0000-4000-8000-0000000000c2",
+                "turn_id": "00000000-0000-4000-8000-0000000000e0",
+                "request_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+                "state": "completed",
+                "reply_text": "Grüße 👋\nline two",
+                "reply_file": "reply-0123456789ab.txt",
+                "error_code": null,
+                "accepted_at_ms": 1767052803000,
+                "terminal_at_ms": 1767052815000
+              },
+              {
+                "bot_id": "00000000-0000-4000-8000-0000000000b2",
+                "thread_id": "00000000-0000-4000-8000-0000000000c2",
+                "turn_id": "00000000-0000-4000-8000-0000000000e4",
+                "request_digest": "5555555555555555555555555555555555555555555555555555555555555555",
+                "state": "cancelled",
+                "reply_text": null,
+                "reply_file": null,
+                "error_code": null,
+                "accepted_at_ms": 1767052804000,
+                "terminal_at_ms": 1767052804000
+              }
+            ]
+          }
+        ],
+        "header_hex": "6b6f72752f636f6d707574652f726563656970742d6578706f72742f310a000000000000400080000000000000d700000005",
+        "row_hex": [
+          "000000000000400080000000000000b1000000000000400080000000000000c1000000000000400080000000000000e11111111111111111111111111111111111111111111111111111111111111111010000000000019b6c8df00000",
+          "000000000000400080000000000000b1000000000000400080000000000000c1000000000000400080000000000000e22222222222222222222222222222222222222222222222222222222222222222020100000005446f6e652e00000000019b6c8df3e8010000019b6c8e151c",
+          "000000000000400080000000000000b1000000000000400080000000000000c1000000000000400080000000000000e3333333333333333333333333333333333333333333333333333333333333333303000001000000156361706162696c6974795f756e76657269666965640000019b6c8df7d0010000019b6c8df8ca",
+          "000000000000400080000000000000b2000000000000400080000000000000c2000000000000400080000000000000e044444444444444444444444444444444444444444444444444444444444444440201000000154772c3bcc39f6520f09f918b0a6c696e652074776f01000000167265706c792d3031323334353637383961622e747874000000019b6c8dfbb8010000019b6c8e2a98",
+          "000000000000400080000000000000b2000000000000400080000000000000c2000000000000400080000000000000e45555555555555555555555555555555555555555555555555555555555555555040000000000019b6c8dffa0010000019b6c8dffa0"
+        ],
+        "preimage_hex": "6b6f72752f636f6d707574652f726563656970742d6578706f72742f310a000000000000400080000000000000d700000005000000000000400080000000000000b1000000000000400080000000000000c1000000000000400080000000000000e11111111111111111111111111111111111111111111111111111111111111111010000000000019b6c8df00000000000000000400080000000000000b1000000000000400080000000000000c1000000000000400080000000000000e22222222222222222222222222222222222222222222222222222222222222222020100000005446f6e652e00000000019b6c8df3e8010000019b6c8e151c000000000000400080000000000000b1000000000000400080000000000000c1000000000000400080000000000000e3333333333333333333333333333333333333333333333333333333333333333303000001000000156361706162696c6974795f756e76657269666965640000019b6c8df7d0010000019b6c8df8ca000000000000400080000000000000b2000000000000400080000000000000c2000000000000400080000000000000e044444444444444444444444444444444444444444444444444444444444444440201000000154772c3bcc39f6520f09f918b0a6c696e652074776f01000000167265706c792d3031323334353637383961622e747874000000019b6c8dfbb8010000019b6c8e2a98000000000000400080000000000000b2000000000000400080000000000000c2000000000000400080000000000000e45555555555555555555555555555555555555555555555555555555555555555040000000000019b6c8dffa0010000019b6c8dffa0",
+        "exchange": [
+          {
+            "request": "receipts1",
+            "answer": {
+              "version": 1,
+              "transfer_id": "00000000-0000-4000-8000-0000000000d7",
+              "total_count": 5,
+              "total_sha256": "57e676357a7e27b944e1e0073b562a9654becda47fa40febe3fdbad1af6311b4"
+            }
+          },
+          {
+            "request": "receipt-read1 00000000-0000-4000-8000-0000000000d7 0",
+            "answer": {
+              "transfer_id": "00000000-0000-4000-8000-0000000000d7",
+              "offset": 0,
+              "rows": [
+                {
+                  "bot_id": "00000000-0000-4000-8000-0000000000b1",
+                  "thread_id": "00000000-0000-4000-8000-0000000000c1",
+                  "turn_id": "00000000-0000-4000-8000-0000000000e1",
+                  "request_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+                  "state": "accepted",
+                  "reply_text": null,
+                  "reply_file": null,
+                  "error_code": null,
+                  "accepted_at_ms": 1767052800000,
+                  "terminal_at_ms": null
+                },
+                {
+                  "bot_id": "00000000-0000-4000-8000-0000000000b1",
+                  "thread_id": "00000000-0000-4000-8000-0000000000c1",
+                  "turn_id": "00000000-0000-4000-8000-0000000000e2",
+                  "request_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+                  "state": "completed",
+                  "reply_text": "Done.",
+                  "reply_file": null,
+                  "error_code": null,
+                  "accepted_at_ms": 1767052801000,
+                  "terminal_at_ms": 1767052809500
+                },
+                {
+                  "bot_id": "00000000-0000-4000-8000-0000000000b1",
+                  "thread_id": "00000000-0000-4000-8000-0000000000c1",
+                  "turn_id": "00000000-0000-4000-8000-0000000000e3",
+                  "request_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+                  "state": "failed",
+                  "reply_text": null,
+                  "reply_file": null,
+                  "error_code": "capability_unverified",
+                  "accepted_at_ms": 1767052802000,
+                  "terminal_at_ms": 1767052802250
+                }
+              ]
+            }
+          },
+          {
+            "request": "receipt-ack1 00000000-0000-4000-8000-0000000000d7 3",
+            "answer": "acked 3"
+          },
+          {
+            "request": "receipt-read1 00000000-0000-4000-8000-0000000000d7 3",
+            "answer": {
+              "transfer_id": "00000000-0000-4000-8000-0000000000d7",
+              "offset": 3,
+              "rows": [
+                {
+                  "bot_id": "00000000-0000-4000-8000-0000000000b2",
+                  "thread_id": "00000000-0000-4000-8000-0000000000c2",
+                  "turn_id": "00000000-0000-4000-8000-0000000000e0",
+                  "request_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+                  "state": "completed",
+                  "reply_text": "Grüße 👋\nline two",
+                  "reply_file": "reply-0123456789ab.txt",
+                  "error_code": null,
+                  "accepted_at_ms": 1767052803000,
+                  "terminal_at_ms": 1767052815000
+                },
+                {
+                  "bot_id": "00000000-0000-4000-8000-0000000000b2",
+                  "thread_id": "00000000-0000-4000-8000-0000000000c2",
+                  "turn_id": "00000000-0000-4000-8000-0000000000e4",
+                  "request_digest": "5555555555555555555555555555555555555555555555555555555555555555",
+                  "state": "cancelled",
+                  "reply_text": null,
+                  "reply_file": null,
+                  "error_code": null,
+                  "accepted_at_ms": 1767052804000,
+                  "terminal_at_ms": 1767052804000
+                }
+              ]
+            }
+          },
+          {
+            "request": "receipt-ack1 00000000-0000-4000-8000-0000000000d7 5",
+            "answer": "acked 5"
+          },
+          {
+            "request": "receipt-done1 00000000-0000-4000-8000-0000000000d7 57e676357a7e27b944e1e0073b562a9654becda47fa40febe3fdbad1af6311b4",
+            "answer": "released"
+          }
+        ]
+      }
+    ],
+    "rejected_rows": [
+      {
+        "name": "accepted_with_an_end",
+        "row": {
+          "bot_id": "00000000-0000-4000-8000-0000000000b1",
+          "thread_id": "00000000-0000-4000-8000-0000000000c1",
+          "turn_id": "00000000-0000-4000-8000-0000000000e1",
+          "request_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+          "state": "accepted",
+          "reply_text": null,
+          "reply_file": null,
+          "error_code": null,
+          "accepted_at_ms": 1767052800000,
+          "terminal_at_ms": 1767052800001
+        },
+        "why": "accepted has not ended"
+      },
+      {
+        "name": "completed_without_text",
+        "row": {
+          "bot_id": "00000000-0000-4000-8000-0000000000b1",
+          "thread_id": "00000000-0000-4000-8000-0000000000c1",
+          "turn_id": "00000000-0000-4000-8000-0000000000e2",
+          "request_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+          "state": "completed",
+          "reply_text": null,
+          "reply_file": null,
+          "error_code": null,
+          "accepted_at_ms": 1767052801000,
+          "terminal_at_ms": 1767052809500
+        },
+        "why": "completed keeps its reply until acknowledged"
+      },
+      {
+        "name": "completed_without_an_end",
+        "row": {
+          "bot_id": "00000000-0000-4000-8000-0000000000b1",
+          "thread_id": "00000000-0000-4000-8000-0000000000c1",
+          "turn_id": "00000000-0000-4000-8000-0000000000e2",
+          "request_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+          "state": "completed",
+          "reply_text": "Done.",
+          "reply_file": null,
+          "error_code": null,
+          "accepted_at_ms": 1767052801000,
+          "terminal_at_ms": null
+        },
+        "why": "an ended turn says when"
+      },
+      {
+        "name": "failed_without_code",
+        "row": {
+          "bot_id": "00000000-0000-4000-8000-0000000000b1",
+          "thread_id": "00000000-0000-4000-8000-0000000000c1",
+          "turn_id": "00000000-0000-4000-8000-0000000000e3",
+          "request_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+          "state": "failed",
+          "reply_text": null,
+          "reply_file": null,
+          "error_code": null,
+          "accepted_at_ms": 1767052802000,
+          "terminal_at_ms": 1767052802250
+        },
+        "why": "failed says why"
+      },
+      {
+        "name": "failed_with_text",
+        "row": {
+          "bot_id": "00000000-0000-4000-8000-0000000000b1",
+          "thread_id": "00000000-0000-4000-8000-0000000000c1",
+          "turn_id": "00000000-0000-4000-8000-0000000000e3",
+          "request_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+          "state": "failed",
+          "reply_text": "partial",
+          "reply_file": null,
+          "error_code": "capability_unverified",
+          "accepted_at_ms": 1767052802000,
+          "terminal_at_ms": 1767052802250
+        },
+        "why": "only completed carries a reply"
+      },
+      {
+        "name": "cancelled_with_code",
+        "row": {
+          "bot_id": "00000000-0000-4000-8000-0000000000b2",
+          "thread_id": "00000000-0000-4000-8000-0000000000c2",
+          "turn_id": "00000000-0000-4000-8000-0000000000e4",
+          "request_digest": "5555555555555555555555555555555555555555555555555555555555555555",
+          "state": "cancelled",
+          "reply_text": null,
+          "reply_file": null,
+          "error_code": "interrupted",
+          "accepted_at_ms": 1767052804000,
+          "terminal_at_ms": 1767052804000
+        },
+        "why": "cancelled carries no code"
+      },
+      {
+        "name": "ended_before_accepted",
+        "row": {
+          "bot_id": "00000000-0000-4000-8000-0000000000b1",
+          "thread_id": "00000000-0000-4000-8000-0000000000c1",
+          "turn_id": "00000000-0000-4000-8000-0000000000e2",
+          "request_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+          "state": "completed",
+          "reply_text": "Done.",
+          "reply_file": null,
+          "error_code": null,
+          "accepted_at_ms": 1767052801000,
+          "terminal_at_ms": 1767052800999
+        },
+        "why": "a turn ends after it was accepted"
+      },
+      {
+        "name": "digest_uppercase",
+        "row": {
+          "bot_id": "00000000-0000-4000-8000-0000000000b1",
+          "thread_id": "00000000-0000-4000-8000-0000000000c1",
+          "turn_id": "00000000-0000-4000-8000-0000000000e1",
+          "request_digest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "state": "accepted",
+          "reply_text": null,
+          "reply_file": null,
+          "error_code": null,
+          "accepted_at_ms": 1767052800000,
+          "terminal_at_ms": null
+        },
+        "why": "64 lowercase hex characters"
+      },
+      {
+        "name": "digest_short",
+        "row": {
+          "bot_id": "00000000-0000-4000-8000-0000000000b1",
+          "thread_id": "00000000-0000-4000-8000-0000000000c1",
+          "turn_id": "00000000-0000-4000-8000-0000000000e1",
+          "request_digest": "11111111111111111111111111111111111111111111111111111111111111",
+          "state": "accepted",
+          "reply_text": null,
+          "reply_file": null,
+          "error_code": null,
+          "accepted_at_ms": 1767052800000,
+          "terminal_at_ms": null
+        },
+        "why": "64 lowercase hex characters"
+      },
+      {
+        "name": "file_name",
+        "row": {
+          "bot_id": "00000000-0000-4000-8000-0000000000b1",
+          "thread_id": "00000000-0000-4000-8000-0000000000c1",
+          "turn_id": "00000000-0000-4000-8000-0000000000e2",
+          "request_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+          "state": "completed",
+          "reply_text": "Done.",
+          "reply_file": "reply.txt",
+          "error_code": null,
+          "accepted_at_ms": 1767052801000,
+          "terminal_at_ms": 1767052809500
+        },
+        "why": "not a reply file name"
+      }
+    ],
+    "rejected_order": {
+      "why": "rows ascend by bot_id and then turn_id, and no two share both",
+      "cases": [
+        {
+          "name": "descending",
+          "rows": [
+            {
+              "bot_id": "00000000-0000-4000-8000-0000000000b1",
+              "thread_id": "00000000-0000-4000-8000-0000000000c1",
+              "turn_id": "00000000-0000-4000-8000-0000000000e2",
+              "request_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+              "state": "completed",
+              "reply_text": "Done.",
+              "reply_file": null,
+              "error_code": null,
+              "accepted_at_ms": 1767052801000,
+              "terminal_at_ms": 1767052809500
+            },
+            {
+              "bot_id": "00000000-0000-4000-8000-0000000000b1",
+              "thread_id": "00000000-0000-4000-8000-0000000000c1",
+              "turn_id": "00000000-0000-4000-8000-0000000000e1",
+              "request_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+              "state": "accepted",
+              "reply_text": null,
+              "reply_file": null,
+              "error_code": null,
+              "accepted_at_ms": 1767052800000,
+              "terminal_at_ms": null
+            }
+          ]
+        },
+        {
+          "name": "repeated",
+          "rows": [
+            {
+              "bot_id": "00000000-0000-4000-8000-0000000000b1",
+              "thread_id": "00000000-0000-4000-8000-0000000000c1",
+              "turn_id": "00000000-0000-4000-8000-0000000000e1",
+              "request_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+              "state": "accepted",
+              "reply_text": null,
+              "reply_file": null,
+              "error_code": null,
+              "accepted_at_ms": 1767052800000,
+              "terminal_at_ms": null
+            },
+            {
+              "bot_id": "00000000-0000-4000-8000-0000000000b1",
+              "thread_id": "00000000-0000-4000-8000-0000000000c1",
+              "turn_id": "00000000-0000-4000-8000-0000000000e1",
+              "request_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+              "state": "accepted",
+              "reply_text": null,
+              "reply_file": null,
+              "error_code": null,
+              "accepted_at_ms": 1767052800000,
+              "terminal_at_ms": null
+            }
+          ]
+        },
+        {
+          "name": "bot_before_turn",
+          "rows": [
+            {
+              "bot_id": "00000000-0000-4000-8000-0000000000b2",
+              "thread_id": "00000000-0000-4000-8000-0000000000c2",
+              "turn_id": "00000000-0000-4000-8000-0000000000e0",
+              "request_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "state": "completed",
+              "reply_text": "Grüße 👋\nline two",
+              "reply_file": "reply-0123456789ab.txt",
+              "error_code": null,
+              "accepted_at_ms": 1767052803000,
+              "terminal_at_ms": 1767052815000
+            },
+            {
+              "bot_id": "00000000-0000-4000-8000-0000000000b1",
+              "thread_id": "00000000-0000-4000-8000-0000000000c1",
+              "turn_id": "00000000-0000-4000-8000-0000000000e3",
+              "request_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+              "state": "failed",
+              "reply_text": null,
+              "reply_file": null,
+              "error_code": "capability_unverified",
+              "accepted_at_ms": 1767052802000,
+              "terminal_at_ms": 1767052802250
+            }
+          ]
+        }
+      ]
+    },
+    "rejected_requests": [
+      {
+        "line": "receipts1 ",
+        "why": "a trailing space"
+      },
+      {
+        "line": "RECEIPTS1",
+        "why": "not lowercase"
+      },
+      {
+        "line": "receipt-read1 00000000-0000-4000-8000-0000000000d7",
+        "why": "an offset is missing"
+      },
+      {
+        "line": "receipt-read1 00000000-0000-4000-8000-0000000000d7 01",
+        "why": "a leading zero"
+      },
+      {
+        "line": "receipt-read1 00000000-0000-4000-8000-0000000000d7  0",
+        "why": "two spaces"
+      },
+      {
+        "line": "receipt-read1 00000000-0000-4000-8000-0000000000D7 0",
+        "why": "an id that is not lowercase"
+      },
+      {
+        "line": "receipt-read1 00000000-0000-4000-8000-0000000000d7 0 0",
+        "why": "one part too many"
+      },
+      {
+        "line": "receipt-ack1 00000000-0000-4000-8000-0000000000d7 -1",
+        "why": "a sign"
+      },
+      {
+        "line": "receipt-ack1 00000000-0000-4000-8000-0000000000d7 4294967296",
+        "why": "past 32 bits"
+      },
+      {
+        "line": "receipt-done1 00000000-0000-4000-8000-0000000000d7 ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
+        "why": "a digest that is not lowercase"
+      },
+      {
+        "line": "receipt-done1 00000000-0000-4000-8000-0000000000d7 ababababababababababababababababababababababababababababababab",
+        "why": "a digest of the wrong length"
+      },
+      {
+        "line": "export1",
+        "why": "a request of the Routine transfer, which this export leaves alone"
+      }
+    ]
+  }
+}

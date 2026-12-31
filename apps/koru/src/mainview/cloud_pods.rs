@@ -945,6 +945,7 @@ mod tests {
             desktop_limit: Some(1),
             disk_gb: Some(20),
             disk_free_mb: Some(10_240),
+            ..Default::default()
         };
         view.cloud_watch
             .routes

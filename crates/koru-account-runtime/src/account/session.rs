@@ -1019,6 +1019,11 @@ fn hosted_command(command: &AccountCommand) -> bool {
             | AccountCommand::ListBotPods { .. }
             | AccountCommand::RenameComputePod { .. }
             | AccountCommand::OpenBotSession { .. }
+            | AccountCommand::CancelBotSessionClaim { .. }
+            | AccountCommand::WakeComputePod { .. }
+            | AccountCommand::ListPodProviders { .. }
+            | AccountCommand::DisconnectBotProvider { .. }
+            | AccountCommand::RevokeSharedPodProvider { .. }
             | AccountCommand::StartCheckout { .. }
             | AccountCommand::InspectCloudPlan { .. }
             | AccountCommand::InspectCloudUsageWorkspaces { .. }

@@ -637,6 +637,7 @@ fn destinations_show_real_capacity_disable_desktop_when_full_and_offer_add_pod()
         desktop_limit: Some(1),
         disk_gb: Some(20),
         disk_free_mb: Some(3584),
+        ..Default::default()
     };
     let (mut d, _) = destinations(dialog(), vec![desktop_full_pod], modes).unwrap();
     let desc = d.description();
@@ -701,6 +702,7 @@ fn destinations_show_real_capacity_disable_desktop_when_full_and_offer_add_pod()
         desktop_limit: Some(1),
         disk_gb: Some(20),
         disk_free_mb: Some(1200),
+        ..Default::default()
     };
     let (d_full, _) = destinations(dialog(), vec![full_pod], modes).unwrap();
     assert!(!d_full.confirm_enabled());
@@ -734,6 +736,7 @@ fn destinations_show_real_capacity_disable_desktop_when_full_and_offer_add_pod()
         desktop_limit: Some(1),
         disk_gb: Some(20),
         disk_free_mb: Some(307),
+        ..Default::default()
     };
     let (d_disk, _) = destinations(dialog(), vec![low_disk_pod], modes).unwrap();
     let disk_desc = d_disk.description();
@@ -785,6 +788,7 @@ fn upgrade_pod_inline_action_closes_confirm_and_opens_pod_plans_website() {
         desktop_limit: Some(0),
         disk_gb: Some(4),
         disk_free_mb: Some(3600),
+        ..Default::default()
     };
     let (dialog, ids) = destinations(dialog, vec![desktop_full_pod], modes).unwrap();
     let viewport = (1280.0, 800.0);

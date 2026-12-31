@@ -378,6 +378,11 @@ impl ProfilesController {
             | AccountOperationResult::BotPods { .. }
             | AccountOperationResult::ComputePodRenamed { .. }
             | AccountOperationResult::BotSession { .. }
+            | AccountOperationResult::BotSessionClaimCancelled { .. }
+            | AccountOperationResult::ComputePodWake { .. }
+            | AccountOperationResult::PodProviders { .. }
+            | AccountOperationResult::BotProviderDisconnected { .. }
+            | AccountOperationResult::SharedPodProviderRevoked { .. }
             | AccountOperationResult::CheckoutFinished { .. }
             | AccountOperationResult::CloudSync { .. } => return false,
             AccountOperationResult::AccountCreationRequired => {

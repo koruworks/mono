@@ -52,6 +52,20 @@ fn a_refused_root_unit_names_its_reason() {
     }
 }
 
+/// A refused Bot session, Pod wake or provider change says why, by every
+/// code of the compute contract: a sleeping Pod and one in use on another
+/// device are different things to do next.
+#[test]
+fn a_refused_compute_request_names_its_reason() {
+    for code in super::super::compute::ComputeCode::ALL {
+        let error = ClientError::Api {
+            status: 409,
+            code: ErrorCode::parse(code.as_str()).unwrap(),
+        };
+        assert_eq!(Failure::new(Some(409), &error).code, code.as_str());
+    }
+}
+
 #[test]
 fn retry_noise_is_suppressed_per_route_until_failure_changes_or_recovers() {
     let diagnostics = Diagnostics::default();

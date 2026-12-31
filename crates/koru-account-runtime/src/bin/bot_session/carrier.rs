@@ -22,7 +22,7 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode,
     endpoint::{Connection, PortmapperConfig, RecvStream, SendStream, presets},
 };
-use koru_agent_wire::{AccountOperationResult, BotSessionIntent};
+use koru_agent_wire::{AccountOperationResult, BotSessionIntent, BotSessionOutcome};
 use koru_network_iroh::bot_session::Dialer;
 use std::{
     io,
@@ -759,7 +759,10 @@ impl PoolCarrier {
         let client_key = dialer.public_key();
         let selector_auth = selector.clone();
         let auth_wait = remaining()?.min(Duration::from_secs(30));
-        let AccountOperationResult::BotSession { request, peer } = timeout(
+        let AccountOperationResult::BotSession {
+            request,
+            outcome: BotSessionOutcome::Admitted { peer },
+        } = timeout(
             auth_wait,
             tokio::task::spawn_blocking(move || {
                 authorize(Operation::Connect {

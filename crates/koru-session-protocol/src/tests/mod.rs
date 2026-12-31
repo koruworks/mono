@@ -2,6 +2,7 @@
 
 mod agent_commands;
 mod attachment;
+mod cloud_seat;
 mod delegation;
 mod dependency;
 mod ids;

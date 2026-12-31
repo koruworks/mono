@@ -16,4 +16,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+# The cloud seat contract writes the bytes a digest covers and leaves the
+# hashing to its callers; the tests hash them to hold the published vectors.
+sha2.workspace = true
 

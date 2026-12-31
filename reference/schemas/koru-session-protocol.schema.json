@@ -11490,6 +11490,1170 @@
     "title": "ScrollbackPage",
     "type": "object"
   },
+  "SeatAckTurn": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The desktop has durably stored the published result of a turn\n(`query-turn-v1`).",
+    "properties": {
+      "ack_turn": {
+        "$ref": "#/$defs/SeatId"
+      }
+    },
+    "required": [
+      "ack_turn"
+    ],
+    "title": "SeatAckTurn",
+    "type": "object"
+  },
+  "SeatActivity": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "What a hosted Bot is doing, as one of the words the desktop already\nshows for a Bot working locally. Each maps to that existing string, named\nhere by its key, so no new wording is needed to show it.",
+    "oneOf": [
+      {
+        "const": "waiting",
+        "description": "`AiActivityWaiting`: accepted, not started.",
+        "type": "string"
+      },
+      {
+        "const": "thinking",
+        "description": "`AiThinking`.",
+        "type": "string"
+      },
+      {
+        "const": "typing",
+        "description": "`AiActivityTyping`: the reply is being written.",
+        "type": "string"
+      },
+      {
+        "const": "reading",
+        "description": "`AiStepReading`: reading a file.",
+        "type": "string"
+      },
+      {
+        "const": "searching_files",
+        "description": "`AiStepSearchingFiles`.",
+        "type": "string"
+      },
+      {
+        "const": "searching_web",
+        "description": "`AiStepSearchingWeb`.",
+        "type": "string"
+      },
+      {
+        "const": "reading_web",
+        "description": "`AiActivityReadWeb`: reading a page it found.",
+        "type": "string"
+      },
+      {
+        "const": "running_command",
+        "description": "`AiStepRunning`: running a command.",
+        "type": "string"
+      },
+      {
+        "const": "editing",
+        "description": "`AiStepEditing`: changing a file.",
+        "type": "string"
+      },
+      {
+        "const": "using_koru",
+        "description": "`AiStepUsingKoru`: using one of Koru's own tools.",
+        "type": "string"
+      },
+      {
+        "const": "using_tool",
+        "description": "`AiStepUsingTool`: using any other tool.",
+        "type": "string"
+      },
+      {
+        "const": "waiting_permission",
+        "description": "`AiStepWaitingPermission`: waiting for an approval.",
+        "type": "string"
+      }
+    ],
+    "title": "SeatActivity"
+  },
+  "SeatActivityFrame": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "What the Bot is doing in the turn in flight (`activity-v1`). The label\nis kept as sent; read it with [`SeatActivityFrame::known`].",
+    "properties": {
+      "activity": {
+        "type": "string"
+      },
+      "n": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "turn": {
+        "$ref": "#/$defs/SeatId"
+      }
+    },
+    "required": [
+      "n",
+      "turn",
+      "activity"
+    ],
+    "title": "SeatActivityFrame",
+    "type": "object"
+  },
+  "SeatApproval": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "One call the Bot wants approved.",
+    "properties": {
+      "nonce": {
+        "$ref": "#/$defs/SeatId"
+      },
+      "tool": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "nonce",
+      "tool"
+    ],
+    "title": "SeatApproval",
+    "type": "object"
+  },
+  "SeatApprovalDecision": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The client's answer to a [`SeatApprovalPrompt`], by its nonce.",
+    "properties": {
+      "allow": {
+        "type": "boolean"
+      },
+      "n": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "nonce": {
+        "$ref": "#/$defs/SeatId"
+      },
+      "turn": {
+        "$ref": "#/$defs/SeatId"
+      }
+    },
+    "required": [
+      "n",
+      "turn",
+      "nonce",
+      "allow"
+    ],
+    "title": "SeatApprovalDecision",
+    "type": "object"
+  },
+  "SeatApprovalPrompt": {
+    "$defs": {
+      "SeatApproval": {
+        "additionalProperties": false,
+        "description": "One call the Bot wants approved.",
+        "properties": {
+          "nonce": {
+            "$ref": "#/$defs/SeatId"
+          },
+          "tool": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "nonce",
+          "tool"
+        ],
+        "type": "object"
+      },
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The guest asks whether a call may run.",
+    "properties": {
+      "approval": {
+        "$ref": "#/$defs/SeatApproval"
+      },
+      "n": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "turn": {
+        "$ref": "#/$defs/SeatId"
+      }
+    },
+    "required": [
+      "n",
+      "turn",
+      "approval"
+    ],
+    "title": "SeatApprovalPrompt",
+    "type": "object"
+  },
+  "SeatCapability": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "One thing a `seat/3` guest can do beyond `seat/2`.",
+    "enum": [
+      "activity-v1",
+      "errors-v2",
+      "query-turn-v1",
+      "receipt-export-v1"
+    ],
+    "title": "SeatCapability",
+    "type": "string"
+  },
+  "SeatDelta": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The next piece of the reply. The pieces of a turn, joined, are its reply.",
+    "properties": {
+      "delta": {
+        "type": "string"
+      },
+      "n": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "turn": {
+        "$ref": "#/$defs/SeatId"
+      }
+    },
+    "required": [
+      "n",
+      "turn",
+      "delta"
+    ],
+    "title": "SeatDelta",
+    "type": "object"
+  },
+  "SeatHello": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The guest's first line when the provider started.\n\n`provider` is left out by a guest of the first provider there was;\n`chat_threads` is present only as `true`; `caps` is present only on\n`seat/3` and holds names as sent, so one this build does not know\nsurvives a round trip.",
+    "properties": {
+      "caps": {
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "chat_threads": {
+        "type": "boolean"
+      },
+      "model": {
+        "type": "string"
+      },
+      "provider": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "model"
+    ],
+    "title": "SeatHello",
+    "type": "object"
+  },
+  "SeatId": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "format": "uuid",
+    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    "title": "SeatId",
+    "type": "string"
+  },
+  "SeatInterrupt": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The client stops the turn in flight. `n` is that turn's number.",
+    "properties": {
+      "interrupt": {
+        "$ref": "#/$defs/SeatId"
+      },
+      "n": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "n",
+      "interrupt"
+    ],
+    "title": "SeatInterrupt",
+    "type": "object"
+  },
+  "SeatMode": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "How a Bot is placed on its Pod: with a desktop, or without.",
+    "enum": [
+      "resident",
+      "light"
+    ],
+    "title": "SeatMode",
+    "type": "string"
+  },
+  "SeatQueryTurn": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The client asks what became of a turn (`query-turn-v1`).",
+    "properties": {
+      "query_turn": {
+        "$ref": "#/$defs/SeatId"
+      }
+    },
+    "required": [
+      "query_turn"
+    ],
+    "title": "SeatQueryTurn",
+    "type": "object"
+  },
+  "SeatQueued": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The turn waits behind `queued` others.",
+    "properties": {
+      "n": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "queued": {
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "turn": {
+        "$ref": "#/$defs/SeatId"
+      }
+    },
+    "required": [
+      "n",
+      "turn",
+      "queued"
+    ],
+    "title": "SeatQueued",
+    "type": "object"
+  },
+  "SeatReceiptBatch": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "SeatReceiptRow": {
+        "additionalProperties": false,
+        "description": "One receipt the desktop has not acknowledged (`receipt-export-v1`).\n\nA sender writes all ten keys, with `null` for what a state does not\nhave. `request_digest` is 64 lowercase hex characters: the 32 bytes by\nwhich the guest tells a repeated turn from a different one under the same\nid, opaque to the desktop. Times are milliseconds since the Unix epoch.\n\n| `state` | `reply_text` | `reply_file` | `error_code` | `terminal_at_ms` |\n|---|---|---|---|---|\n| `accepted` | `null` | `null` | `null` | `null` |\n| `completed` | text | name or `null` | `null` | time |\n| `failed` | `null` | `null` | code | time |\n| `cancelled` | `null` | `null` | `null` | time |\n\n`error_code` is any code of [`SeatTurnError`], as stored, whether or not\nthe connection has `errors-v2`.",
+        "properties": {
+          "accepted_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bot_id": {
+            "$ref": "#/$defs/SeatId"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SeatTurnError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "reply_file": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reply_text": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "request_digest": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/SeatReceiptState"
+          },
+          "terminal_at_ms": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "thread_id": {
+            "$ref": "#/$defs/SeatId"
+          },
+          "turn_id": {
+            "$ref": "#/$defs/SeatId"
+          }
+        },
+        "required": [
+          "bot_id",
+          "thread_id",
+          "turn_id",
+          "request_digest",
+          "state",
+          "accepted_at_ms"
+        ],
+        "type": "object"
+      },
+      "SeatReceiptState": {
+        "description": "The state of an exported receipt. There is no `unknown`: a row exists.",
+        "enum": [
+          "accepted",
+          "completed",
+          "failed",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "SeatTurnError": {
+        "description": "Why a turn ended without a reply. The first eight are the `seat/2` codes;\nthe last three need `errors-v2`.",
+        "oneOf": [
+          {
+            "enum": [
+              "provider",
+              "timeout",
+              "signin",
+              "interrupted",
+              "rate_limit",
+              "billing",
+              "overloaded",
+              "model_unavailable"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "capability_unverified",
+            "description": "The provider is not verified for this kind of work on the Pod.",
+            "type": "string"
+          },
+          {
+            "const": "executable_unverified",
+            "description": "The provider's program on the Pod is not the verified one.",
+            "type": "string"
+          },
+          {
+            "const": "authorization_unavailable",
+            "description": "What the turn needed to be allowed to act could not be had, so it was\nnot run.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The answer to `receipt-read1`: the rows from `offset` on.",
+    "properties": {
+      "offset": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "rows": {
+        "items": {
+          "$ref": "#/$defs/SeatReceiptRow"
+        },
+        "type": "array"
+      },
+      "transfer_id": {
+        "$ref": "#/$defs/SeatId"
+      }
+    },
+    "required": [
+      "transfer_id",
+      "offset",
+      "rows"
+    ],
+    "title": "SeatReceiptBatch",
+    "type": "object"
+  },
+  "SeatReceiptManifest": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The answer to `receipts1`: what the export holds.",
+    "properties": {
+      "total_count": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "total_sha256": {
+        "type": "string"
+      },
+      "transfer_id": {
+        "$ref": "#/$defs/SeatId"
+      },
+      "version": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "version",
+      "transfer_id",
+      "total_count",
+      "total_sha256"
+    ],
+    "title": "SeatReceiptManifest",
+    "type": "object"
+  },
+  "SeatReceiptRow": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "SeatReceiptState": {
+        "description": "The state of an exported receipt. There is no `unknown`: a row exists.",
+        "enum": [
+          "accepted",
+          "completed",
+          "failed",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "SeatTurnError": {
+        "description": "Why a turn ended without a reply. The first eight are the `seat/2` codes;\nthe last three need `errors-v2`.",
+        "oneOf": [
+          {
+            "enum": [
+              "provider",
+              "timeout",
+              "signin",
+              "interrupted",
+              "rate_limit",
+              "billing",
+              "overloaded",
+              "model_unavailable"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "capability_unverified",
+            "description": "The provider is not verified for this kind of work on the Pod.",
+            "type": "string"
+          },
+          {
+            "const": "executable_unverified",
+            "description": "The provider's program on the Pod is not the verified one.",
+            "type": "string"
+          },
+          {
+            "const": "authorization_unavailable",
+            "description": "What the turn needed to be allowed to act could not be had, so it was\nnot run.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "One receipt the desktop has not acknowledged (`receipt-export-v1`).\n\nA sender writes all ten keys, with `null` for what a state does not\nhave. `request_digest` is 64 lowercase hex characters: the 32 bytes by\nwhich the guest tells a repeated turn from a different one under the same\nid, opaque to the desktop. Times are milliseconds since the Unix epoch.\n\n| `state` | `reply_text` | `reply_file` | `error_code` | `terminal_at_ms` |\n|---|---|---|---|---|\n| `accepted` | `null` | `null` | `null` | `null` |\n| `completed` | text | name or `null` | `null` | time |\n| `failed` | `null` | `null` | code | time |\n| `cancelled` | `null` | `null` | `null` | time |\n\n`error_code` is any code of [`SeatTurnError`], as stored, whether or not\nthe connection has `errors-v2`.",
+    "properties": {
+      "accepted_at_ms": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "bot_id": {
+        "$ref": "#/$defs/SeatId"
+      },
+      "error_code": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SeatTurnError"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "reply_file": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "reply_text": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "request_digest": {
+        "type": "string"
+      },
+      "state": {
+        "$ref": "#/$defs/SeatReceiptState"
+      },
+      "terminal_at_ms": {
+        "default": null,
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "thread_id": {
+        "$ref": "#/$defs/SeatId"
+      },
+      "turn_id": {
+        "$ref": "#/$defs/SeatId"
+      }
+    },
+    "required": [
+      "bot_id",
+      "thread_id",
+      "turn_id",
+      "request_digest",
+      "state",
+      "accepted_at_ms"
+    ],
+    "title": "SeatReceiptRow",
+    "type": "object"
+  },
+  "SeatReceiptState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "The state of an exported receipt. There is no `unknown`: a row exists.",
+    "enum": [
+      "accepted",
+      "completed",
+      "failed",
+      "cancelled"
+    ],
+    "title": "SeatReceiptState",
+    "type": "string"
+  },
+  "SeatReply": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The turn ended with a reply. `file` is always present: `null`, or the\nname of the file that holds a reply too long to show whole.",
+    "properties": {
+      "file": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "n": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "reply": {
+        "type": "string"
+      },
+      "turn": {
+        "$ref": "#/$defs/SeatId"
+      }
+    },
+    "required": [
+      "n",
+      "turn",
+      "reply"
+    ],
+    "title": "SeatReply",
+    "type": "object"
+  },
+  "SeatStartupError": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Why the provider could not start, said in place of a hello.",
+    "enum": [
+      "signin",
+      "unconfirmed",
+      "initialize-failed",
+      "initialize-timeout",
+      "authenticate-failed",
+      "authenticate-timeout",
+      "session-failed",
+      "session-timeout",
+      "model-failed",
+      "model-timeout"
+    ],
+    "title": "SeatStartupError",
+    "type": "string"
+  },
+  "SeatStartupFailure": {
+    "$defs": {
+      "SeatStartupError": {
+        "description": "Why the provider could not start, said in place of a hello.",
+        "enum": [
+          "signin",
+          "unconfirmed",
+          "initialize-failed",
+          "initialize-timeout",
+          "authenticate-failed",
+          "authenticate-timeout",
+          "session-failed",
+          "session-timeout",
+          "model-failed",
+          "model-timeout"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The guest's first line when the provider could not start.",
+    "properties": {
+      "error": {
+        "$ref": "#/$defs/SeatStartupError"
+      }
+    },
+    "required": [
+      "error"
+    ],
+    "title": "SeatStartupFailure",
+    "type": "object"
+  },
+  "SeatTurnError": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Why a turn ended without a reply. The first eight are the `seat/2` codes;\nthe last three need `errors-v2`.",
+    "oneOf": [
+      {
+        "enum": [
+          "provider",
+          "timeout",
+          "signin",
+          "interrupted",
+          "rate_limit",
+          "billing",
+          "overloaded",
+          "model_unavailable"
+        ],
+        "type": "string"
+      },
+      {
+        "const": "capability_unverified",
+        "description": "The provider is not verified for this kind of work on the Pod.",
+        "type": "string"
+      },
+      {
+        "const": "executable_unverified",
+        "description": "The provider's program on the Pod is not the verified one.",
+        "type": "string"
+      },
+      {
+        "const": "authorization_unavailable",
+        "description": "What the turn needed to be allowed to act could not be had, so it was\nnot run.",
+        "type": "string"
+      }
+    ],
+    "title": "SeatTurnError"
+  },
+  "SeatTurnFailure": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "SeatTurnError": {
+        "description": "Why a turn ended without a reply. The first eight are the `seat/2` codes;\nthe last three need `errors-v2`.",
+        "oneOf": [
+          {
+            "enum": [
+              "provider",
+              "timeout",
+              "signin",
+              "interrupted",
+              "rate_limit",
+              "billing",
+              "overloaded",
+              "model_unavailable"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "capability_unverified",
+            "description": "The provider is not verified for this kind of work on the Pod.",
+            "type": "string"
+          },
+          {
+            "const": "executable_unverified",
+            "description": "The provider's program on the Pod is not the verified one.",
+            "type": "string"
+          },
+          {
+            "const": "authorization_unavailable",
+            "description": "What the turn needed to be allowed to act could not be had, so it was\nnot run.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The turn ended without a reply.",
+    "properties": {
+      "error": {
+        "$ref": "#/$defs/SeatTurnError"
+      },
+      "n": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "turn": {
+        "$ref": "#/$defs/SeatId"
+      }
+    },
+    "required": [
+      "n",
+      "turn",
+      "error"
+    ],
+    "title": "SeatTurnFailure",
+    "type": "object"
+  },
+  "SeatTurnState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "What the guest's receipt says about a turn.",
+    "oneOf": [
+      {
+        "enum": [
+          "completed",
+          "failed",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      {
+        "const": "unknown",
+        "description": "No receipt: the turn was never accepted.",
+        "type": "string"
+      },
+      {
+        "const": "accepted",
+        "description": "Accepted, and not ended yet.",
+        "type": "string"
+      }
+    ],
+    "title": "SeatTurnState"
+  },
+  "SeatTurnStatus": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "SeatTurnError": {
+        "description": "Why a turn ended without a reply. The first eight are the `seat/2` codes;\nthe last three need `errors-v2`.",
+        "oneOf": [
+          {
+            "enum": [
+              "provider",
+              "timeout",
+              "signin",
+              "interrupted",
+              "rate_limit",
+              "billing",
+              "overloaded",
+              "model_unavailable"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "capability_unverified",
+            "description": "The provider is not verified for this kind of work on the Pod.",
+            "type": "string"
+          },
+          {
+            "const": "executable_unverified",
+            "description": "The provider's program on the Pod is not the verified one.",
+            "type": "string"
+          },
+          {
+            "const": "authorization_unavailable",
+            "description": "What the turn needed to be allowed to act could not be had, so it was\nnot run.",
+            "type": "string"
+          }
+        ]
+      },
+      "SeatTurnState": {
+        "description": "What the guest's receipt says about a turn.",
+        "oneOf": [
+          {
+            "enum": [
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "No receipt: the turn was never accepted.",
+            "type": "string"
+          },
+          {
+            "const": "accepted",
+            "description": "Accepted, and not ended yet.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The answer to a [`SeatQueryTurn`].\n\n`reply` and `file` come only with `completed`, and `reply` is missing\nthere only when the result was acknowledged earlier and its text has\nsince been dropped. `error` comes with `failed` and only with it. A\n`cancelled` turn is one the client interrupted.",
+    "properties": {
+      "error": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SeatTurnError"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "file": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "reply": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "state": {
+        "$ref": "#/$defs/SeatTurnState"
+      },
+      "turn": {
+        "$ref": "#/$defs/SeatId"
+      }
+    },
+    "required": [
+      "turn",
+      "state"
+    ],
+    "title": "SeatTurnStatus",
+    "type": "object"
+  },
+  "SeatTurnStatusFrame": {
+    "$defs": {
+      "SeatId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "SeatTurnError": {
+        "description": "Why a turn ended without a reply. The first eight are the `seat/2` codes;\nthe last three need `errors-v2`.",
+        "oneOf": [
+          {
+            "enum": [
+              "provider",
+              "timeout",
+              "signin",
+              "interrupted",
+              "rate_limit",
+              "billing",
+              "overloaded",
+              "model_unavailable"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "capability_unverified",
+            "description": "The provider is not verified for this kind of work on the Pod.",
+            "type": "string"
+          },
+          {
+            "const": "executable_unverified",
+            "description": "The provider's program on the Pod is not the verified one.",
+            "type": "string"
+          },
+          {
+            "const": "authorization_unavailable",
+            "description": "What the turn needed to be allowed to act could not be had, so it was\nnot run.",
+            "type": "string"
+          }
+        ]
+      },
+      "SeatTurnState": {
+        "description": "What the guest's receipt says about a turn.",
+        "oneOf": [
+          {
+            "enum": [
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "No receipt: the turn was never accepted.",
+            "type": "string"
+          },
+          {
+            "const": "accepted",
+            "description": "Accepted, and not ended yet.",
+            "type": "string"
+          }
+        ]
+      },
+      "SeatTurnStatus": {
+        "additionalProperties": false,
+        "description": "The answer to a [`SeatQueryTurn`].\n\n`reply` and `file` come only with `completed`, and `reply` is missing\nthere only when the result was acknowledged earlier and its text has\nsince been dropped. `error` comes with `failed` and only with it. A\n`cancelled` turn is one the client interrupted.",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SeatTurnError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reply": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/$defs/SeatTurnState"
+          },
+          "turn": {
+            "$ref": "#/$defs/SeatId"
+          }
+        },
+        "required": [
+          "turn",
+          "state"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The frame that carries a [`SeatTurnStatus`].",
+    "properties": {
+      "turn_status": {
+        "$ref": "#/$defs/SeatTurnStatus"
+      }
+    },
+    "required": [
+      "turn_status"
+    ],
+    "title": "SeatTurnStatusFrame",
+    "type": "object"
+  },
   "SendPendingInputResult": {
     "$defs": {
       "AgentTurnId": {

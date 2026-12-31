@@ -10,10 +10,17 @@
 //! error codes are deliberately extensible tokens: an unknown capability is
 //! retained but not enabled unless both peers advertise it, and an unknown
 //! error code remains an error.
+//!
+//! [`cloud_seat`] is the frame contract of the carrier between a desktop and
+//! a hosted Bot's seat. It is here, under its own module path, because both
+//! ends can link this crate: it depends on serde, schemars and uuid and on
+//! nothing of the desktop app. Like the rest of the crate it is types,
+//! constants and checks, with no I/O.
 
 mod agent_commands;
 mod approval;
 mod attachment;
+pub mod cloud_seat;
 mod code;
 mod command;
 mod delegation;
