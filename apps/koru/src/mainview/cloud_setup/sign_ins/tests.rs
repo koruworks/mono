@@ -171,6 +171,20 @@ fn shared_accounts_count_only_the_bots_that_share_them() {
     assert_eq!(accounts[0].generation, 7);
     // Nothing but the alias the Pod gave an account can be printed of it.
     assert!(!format!("{:?}", accounts[0]).contains("work"));
+
+    // Muse's shared sign-in is named as people know it, and a Muse Bot that
+    // would start using it is asked about it like any other.
+    let muse = [account("a-4", "muse", "studio", 2, true, &[(a, false)])];
+    assert_eq!(
+        row(koru_i18n::Lang::En, &shared(&muse)[0]),
+        "Muse · studio · Bots: 1"
+    );
+    assert_eq!(
+        would_use(&muse, "muse", b).map(|found| found.account_alias.as_str()),
+        Some("studio")
+    );
+    assert!(would_use(&muse, "muse", a).is_none());
+    assert!(would_use(&muse, "grok", b).is_none());
 }
 
 #[test]

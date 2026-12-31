@@ -83,10 +83,17 @@ pub(crate) mod team_pause;
 pub(crate) mod trash;
 pub(crate) mod view;
 
+/// Whether a Bot that runs this agent can be moved to a Pod. Every other
+/// agent stays on this device and is told so in the Bot's menu.
 pub(crate) fn cloud_provider(provider: &str) -> bool {
     matches!(
         provider,
-        "agent-grok" | "agent-claude" | "agent-codex" | "agent-opencode" | "agent-antigravity"
+        "agent-grok"
+            | "agent-claude"
+            | "agent-codex"
+            | "agent-opencode"
+            | "agent-antigravity"
+            | "agent-muse"
     )
 }
 

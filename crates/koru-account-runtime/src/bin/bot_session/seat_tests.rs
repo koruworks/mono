@@ -760,6 +760,60 @@ fn the_guest_s_first_line_says_what_the_connection_can_do() {
 }
 
 #[test]
+fn a_muse_placement_accepts_only_a_guest_that_says_it_runs_muse() {
+    use route::{Greeting, read_greeting};
+    // A Muse move names its model, and the Pod answers with the same one.
+    let mut muse = route_info("muse");
+    muse.model = "fixture-model".into();
+    let hello = json!({ "model": "fixture-model", "provider": "muse" });
+    for v3 in [false, true] {
+        let Greeting::Hello { seat, chat_threads } = read_greeting(&hello, v3, &muse) else {
+            panic!("a Pod that runs Muse was refused");
+        };
+        let carrier = if v3 { "seat/3" } else { "seat/2" };
+        assert_eq!(seat.hello_line(), json!({ "carrier": carrier, "caps": [] }));
+        assert!(!chat_threads);
+
+        for (line, info) in [
+            // A guest that names no agent is one of the first agent there was.
+            (frame("hello_seat_2"), &muse),
+            // Another agent's guest, and Muse's guest for another agent's Bot.
+            (
+                json!({ "model": "fixture-model", "provider": "claude" }),
+                &muse,
+            ),
+            (hello.clone(), &route_info("grok")),
+            (hello.clone(), &route_info("claude")),
+            // Muse keeps one conversation on a Pod.
+            (
+                json!({ "model": "fixture-model", "provider": "muse", "chat_threads": true }),
+                &muse,
+            ),
+            // Another model than the one the move named.
+            (
+                json!({ "model": "another-model", "provider": "muse" }),
+                &muse,
+            ),
+        ] {
+            assert_eq!(read_greeting(&line, v3, info), Greeting::Refused, "{line}");
+        }
+    }
+    // With every capability a `seat/3` Pod can offer, it is the same hello.
+    let full = json!({
+        "model": "fixture-model",
+        "provider": "muse",
+        "caps": frame("hello_seat_3_every_capability")["caps"],
+    });
+    let Greeting::Hello { seat, .. } = read_greeting(&full, true, &muse) else {
+        panic!("a Pod that runs Muse was refused");
+    };
+    assert_eq!(
+        seat.hello_line(),
+        json!({ "carrier": "seat/3", "caps": entry("hello_seat_3_every_capability")["caps"] })
+    );
+}
+
+#[test]
 fn a_guest_s_frame_is_what_the_contract_says_for_the_seat_it_arrives_on() {
     const TURN_FRAMES: [&str; 6] = [
         "queued",

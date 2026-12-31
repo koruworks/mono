@@ -1049,3 +1049,152 @@ fn a_pod_that_sleeps_or_is_waking_is_listed_and_cannot_be_chosen() {
         .is_err()
     );
 }
+
+#[test]
+fn a_muse_bot_is_offered_a_pod_that_verified_muse_and_never_one_that_reports_nothing() {
+    use serde_json::json;
+    // A Muse move offers no tools from this PC, so the list of Pods opens
+    // right after the two modes.
+    const LIST: usize = PODS - 1;
+    let offer = "s1.test";
+    let modes = MoveModes::Both;
+    let dialog = || review_move("Musa", offer, modes, Some(("Home", "owner@example.com")));
+    let muse = Depends {
+        agent: "muse",
+        routines: false,
+        rooms: false,
+    };
+    let verified = || {
+        listed_pod(
+            1,
+            "Studio",
+            "online",
+            json!({ "muse": ["direct_chat"], "claude": ["direct_chat", "room", "routine"] }),
+        )
+    };
+    // A Pod from before Pods reported what they had verified: it says
+    // nothing, of Muse or of any other agent.
+    let silent = || {
+        let mut pod = listed_pod(2, "Annex", "online", json!({}));
+        pod.protocol_version = Some(3);
+        pod
+    };
+
+    // A Pod that has verified Muse can be chosen, and nothing is said of it.
+    let (offered, ids) = destinations(dialog(), vec![verified()], modes, Some(muse)).unwrap();
+    assert_eq!(ids, vec![Uuid::from_u128(1)]);
+    assert!(offered.confirm_enabled());
+    assert!(
+        !offered.description().contains("Not verified"),
+        "{}",
+        offered.description()
+    );
+
+    // The Pod that reports nothing is listed, says why, and cannot be
+    // chosen, so the move cannot be confirmed: the conversation and the
+    // Routines are read for sending only after that answer.
+    let (mut blocked, ids) = destinations(dialog(), vec![silent()], modes, Some(muse)).unwrap();
+    assert_eq!(ids, vec![Uuid::from_u128(2)]);
+    let said = blocked.description();
+    assert!(said.contains("Annex · Not verified"), "{said}");
+    assert!(
+        said.contains("This Bot’s agent isn’t verified for chat on Annex."),
+        "{said}"
+    );
+    assert!(!blocked.confirm_enabled() && blocked.review_destination().is_none());
+    assert!(blocked.activate_option(LIST));
+    assert!(!blocked.option_enabled(0) && !blocked.activate_option(0));
+    assert!(!blocked.confirm_enabled() && blocked.review_destination().is_none());
+
+    // Side by side, only the Pod that verified Muse can be chosen.
+    let (mut mixed, ids) =
+        destinations(dialog(), vec![verified(), silent()], modes, Some(muse)).unwrap();
+    assert!(mixed.activate_option(LIST));
+    let rows = pod_rows(&mixed);
+    assert!(rows[0].starts_with("Studio"), "{rows:?}");
+    assert!(!rows[0].contains("Not verified"), "{rows:?}");
+    assert!(rows[1].starts_with("Annex · Not verified"), "{rows:?}");
+    assert!(!mixed.option_enabled(1) && !mixed.activate_option(1));
+    assert!(mixed.activate_option(0) && mixed.confirm_enabled());
+    assert_eq!(ids[mixed.review_destination().unwrap()], Uuid::from_u128(1));
+
+    // A Muse Bot with Routines, or in a Room, needs those verified too.
+    let with_routines = Depends {
+        routines: true,
+        ..muse
+    };
+    let (routines, _) =
+        destinations(dialog(), vec![verified()], modes, Some(with_routines)).unwrap();
+    assert!(!routines.confirm_enabled());
+    assert!(
+        routines
+            .description()
+            .contains("its agent isn’t verified to run them on Studio"),
+        "{}",
+        routines.description()
+    );
+
+    // The same silent Pod is still offered to a Bot whose agent it could
+    // have been built with: for those it is asked when the session opens.
+    for agent in ["grok", "claude", "codex", "antigravity", "opencode"] {
+        let older = Depends { agent, ..muse };
+        let (asked, _) = destinations(dialog(), vec![silent()], modes, Some(older)).unwrap();
+        assert!(asked.confirm_enabled(), "{agent}");
+        assert!(!asked.description().contains("Not verified"), "{agent}");
+    }
+
+    // Moving several Bots to a chosen Pod stops at the Muse Bot the Pod
+    // has verified nothing for, and goes on to one it has.
+    let chosen = |pod: u128| {
+        batch_selection(
+            "s1.current",
+            &[verified(), silent()],
+            Uuid::from_u128(pod),
+            true,
+            modes,
+            Some(muse),
+        )
+    };
+    assert_eq!(
+        chosen(2),
+        Err(
+            "This Bot’s agent isn’t verified on that Pod right now, so the move didn’t start. Nothing was sent, and your Bot stayed on this device."
+        )
+    );
+    assert_eq!(chosen(1), Ok("s1.current.light".into()));
+}
+
+#[test]
+fn a_muse_move_names_muse_and_a_model_and_an_agent_that_cannot_move_names_nothing() {
+    let (mut bot, profile, mut snapshot) = fixture();
+    let muse = AiProviderId::parse("agent-muse").unwrap();
+    bot.config.model.provider = muse.clone();
+    snapshot.conversation.chat.current_model.provider = muse;
+
+    // "Default" is not a model a Muse move can name: the person is sent to
+    // the chat's model picker, as for Antigravity.
+    assert_eq!(
+        selector(&bot, profile, &snapshot, 0).err(),
+        Some(CHOOSE_MODEL)
+    );
+    snapshot.conversation.chat.current_model.requested_model = "model-a".into();
+    let scoped = selector(&bot, profile, &snapshot, 0).unwrap();
+    assert!(scoped.contains(".muse.6d6f64656c2d61."), "{scoped}");
+    let route = route_request(&bot, &scoped).unwrap();
+    assert_eq!(route.split('.').nth(3), Some("muse"));
+    // With Routines the same Bot asks for a Pod of the signed-in account.
+    let shared = route_request(&bot, &selector(&bot, profile, &snapshot, 2).unwrap()).unwrap();
+    assert!(shared.starts_with("s1.") && shared.split('.').nth(3) == Some("muse"));
+
+    // An agent that still cannot move never gets as far as a selection.
+    for provider in ["agent-kimi", "agent-devin", "agent-copilot", "agent-qwen"] {
+        let id = AiProviderId::parse(provider).unwrap();
+        bot.config.model.provider = id.clone();
+        snapshot.conversation.chat.current_model.provider = id;
+        assert_eq!(
+            selector(&bot, profile, &snapshot, 0).err(),
+            Some(CHANGED),
+            "{provider}"
+        );
+    }
+}

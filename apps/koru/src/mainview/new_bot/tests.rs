@@ -1033,12 +1033,25 @@ fn only_the_connected_bot_offers_move_local_until_confirmed_shutdown() {
     let (mut v, _) = on_bots();
     let bot = BotId::mint().as_uuid();
     assert!(v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
-    assert_eq!(v.cloud_menu_refusal(bot, "agent-grok"), None);
-    assert!(
-        v.cloud_menu_refusal(bot, "agent-kimi")
-            .unwrap()
-            .contains("does not yet support moving to a Pod")
-    );
+    // The six agents a Pod can run are offered the move.
+    for moves in [
+        "agent-grok",
+        "agent-claude",
+        "agent-codex",
+        "agent-antigravity",
+        "agent-opencode",
+        "agent-muse",
+    ] {
+        assert_eq!(v.cloud_menu_refusal(bot, moves), None, "{moves}");
+    }
+    // Every other agent is told why not, in the words it always was.
+    for stays in ["agent-kimi", "agent-devin", "agent-copilot", "agent-qwen"] {
+        assert_eq!(
+            v.cloud_menu_refusal(bot, stays),
+            Some("This provider does not yet support moving to a Pod."),
+            "{stays}"
+        );
+    }
     let (send, receiver) = std::sync::mpsc::channel();
     v.cloud_check = Some(Check::Startup {
         receiver,

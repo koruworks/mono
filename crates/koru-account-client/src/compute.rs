@@ -41,7 +41,7 @@ use koru_account_wire::cloud_plan::ReadUuid;
 pub const CONTRACT_FIXTURES: &str = include_str!("compute.fixtures.json");
 
 /// Every provider id the contract names, as the wire spells it.
-pub const PROVIDER_IDS: [&str; 5] = ["grok", "claude", "codex", "antigravity", "opencode"];
+pub const PROVIDER_IDS: [&str; 6] = ["grok", "claude", "codex", "antigravity", "opencode", "muse"];
 
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -335,9 +335,11 @@ pub struct Pod {
     #[serde(default)]
     pub disk_used_mb: Option<u32>,
     /// Provider id to the kinds of work verified for it. An empty object
-    /// means the Pod reported no restriction, which is what a protocol 3 Pod
-    /// does. Once any provider is listed the object is complete: a provider
-    /// left out, or one with an empty list, has nothing verified.
+    /// means the Pod reported nothing, which is what a protocol 3 Pod does:
+    /// that is no restriction for a provider such a Pod could have been
+    /// built with, and nothing verified for any provider added since (`muse`
+    /// is the first). Once any provider is listed the object is complete: a
+    /// provider left out, or one with an empty list, has nothing verified.
     #[serde(default)]
     pub verified_provider_capabilities: BTreeMap<String, Vec<PodProviderCapability>>,
     #[serde(default)]

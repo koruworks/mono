@@ -25,11 +25,17 @@ pub(super) fn can_move(provider: &str) -> bool {
 
 pub(super) fn runtime(provider: &str) -> Option<&str> {
     match provider.strip_prefix("agent-")? {
-        id @ ("codex" | "claude" | "opencode" | "grok" | "antigravity" | "kimi" | "devin") => {
-            Some(id)
-        }
+        id @ ("codex" | "claude" | "opencode" | "grok" | "antigravity" | "muse" | "kimi"
+        | "devin") => Some(id),
         _ => None,
     }
+}
+
+/// The agents that move only to a Pod of the signed-in account (`s1`), by the
+/// key a Pod names them with. A selection that would take one of them
+/// anywhere else (`m1`, `a1`) is refused before startup and before sign-in.
+pub(super) fn account_pod_only(agent: &str) -> bool {
+    matches!(agent, "opencode" | "antigravity" | "muse")
 }
 
 /// A local setup selector only. Never include chat history, prompts, credentials,
@@ -383,9 +389,9 @@ impl<'a> MoveSelection<'a> {
         if !matches!(target, "m1" | "a1" | "s1")
             || !matches!(
                 *provider,
-                "codex" | "claude" | "grok" | "opencode" | "antigravity"
+                "codex" | "claude" | "grok" | "opencode" | "antigravity" | "muse"
             )
-            || (matches!(*provider, "opencode" | "antigravity") && target != "s1")
+            || (account_pod_only(provider) && target != "s1")
             || scope.len() != 160
             || !hex(scope)
             || thread.len() != 32
@@ -426,7 +432,7 @@ impl<'a> MoveSelection<'a> {
         let Ok(owner) = uuid::Uuid::parse_str(&self.scope[..32]) else {
             return false;
         };
-        (!matches!(self.provider, "opencode" | "antigravity") || routes.account_pod())
+        (!account_pod_only(self.provider) || routes.account_pod())
             && routes.allows_move(bot, self.target)
             && routes.accepts_identity(owner, self.thread)
     }

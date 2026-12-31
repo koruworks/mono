@@ -518,6 +518,10 @@ async fn run() -> u8 {
         let Ok(protocol::ParsedRequest::Move(parsed)) = protocol::parse_request(selector) else {
             return 2;
         };
+        // `prepare` refuses the same before it starts this.
+        if !parsed.starts_on_its_route() {
+            return 2;
+        }
         let Ok(root) = resolve_root() else {
             return 2;
         };

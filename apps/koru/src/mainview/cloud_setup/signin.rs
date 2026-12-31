@@ -33,6 +33,7 @@ impl SignIn {
             "codex" => "codex",
             "antigravity" => "antigravity",
             "opencode" => "opencode",
+            "muse" => "muse",
             _ => "",
         }
     }
@@ -43,6 +44,7 @@ impl SignIn {
             "codex" => "Codex",
             "antigravity" => "Antigravity",
             "opencode" => "OpenCode",
+            "muse" => "Muse",
             _ => "provider",
         }
     }
@@ -119,6 +121,20 @@ fn device_deepseek_key() -> Option<String> {
     active_deepseek_key(output.stdout())
 }
 
+/// Whether a sign-in link a Pod sent for this agent may be shown: `https`
+/// only, with no port, user or fragment, and only at a host and path this
+/// build names for that agent.
+///
+/// **Muse has no row here and none in [`device_page`], on purpose.** On a
+/// Pod, `muse login` prints a page to open and a short code to type there.
+/// The one device sign-in of Muse's that can be read, its launcher
+/// script's own, takes both from Meta's answer to the device request
+/// (`verification_uri`, `verification_uri_complete`, `user_code`). The
+/// script names only where the program asks, never the page a person opens
+/// or the shape of the code, so neither is known to this build. Until one
+/// real sign-in on a Pod is captured and a row is added, every link and
+/// every code a Pod sends for Muse is dropped, and a Muse Bot moves only to
+/// a Pod where Muse is signed in already.
 fn allowed(kind: &str, text: &str) -> bool {
     if text.len() > 8192 || !text.bytes().all(|c| c.is_ascii_graphic() && c != b'\\') {
         return false;
@@ -155,6 +171,20 @@ fn device(value: &str) -> bool {
                 c.is_ascii_uppercase() || c.is_ascii_digit()
             }
         })
+}
+
+/// The page a person types a device code into, for the agents that sign in
+/// on a Pod with one. The address is this build's own and never one a Pod
+/// sent, so a Pod cannot put a real-looking code beside a page of its
+/// choosing. `integration` is the part of an OpenCode model before the `/`.
+///
+/// An agent with no page here is shown no code. Muse is one: see [`allowed`].
+fn device_page(provider: &str, integration: Option<&str>) -> Option<&'static str> {
+    match (provider, integration) {
+        ("codex", _) | ("opencode", Some("openai")) => Some("https://auth.openai.com/codex/device"),
+        ("opencode", Some("opencode")) => Some("https://opencode.ai/console/device"),
+        _ => None,
+    }
 }
 
 #[cfg(not(test))]
@@ -221,12 +251,8 @@ pub(super) fn run(
                 }
             } else if provider == "codex" || provider == "opencode" {
                 if let Some(code) = line.strip_prefix("KORU_DEVICE ").filter(|v| device(v)) {
-                    let address = match (provider.as_str(), integration.as_deref()) {
-                        ("codex", _) | ("opencode", Some("openai")) => {
-                            "https://auth.openai.com/codex/device"
-                        }
-                        ("opencode", Some("opencode")) => "https://opencode.ai/console/device",
-                        _ => continue,
+                    let Some(address) = device_page(&provider, integration.as_deref()) else {
+                        continue;
                     };
                     let _ = tx.try_send((address.to_owned(), Some(code.to_owned()), None));
                 }

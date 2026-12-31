@@ -10,7 +10,8 @@
 use serde::{Deserialize, Serialize};
 
 /// Every provider id a Pod can report, as the wire spells it.
-pub const POD_PROVIDER_IDS: [&str; 5] = ["grok", "claude", "codex", "antigravity", "opencode"];
+pub const POD_PROVIDER_IDS: [&str; 6] =
+    ["grok", "claude", "codex", "antigravity", "opencode", "muse"];
 
 /// Every refusal code the compute contract defines. A compute command that
 /// fails answers `AccountOperationResult::Failed` with one of these, or with

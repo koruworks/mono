@@ -915,6 +915,24 @@ fn rows_outside_the_contract_are_refused_whole() {
     };
     assert_eq!(list(serde_json::json!({})).unwrap().len(), 1);
     assert_eq!(list(serde_json::json!({"desktop": true})).unwrap().len(), 1);
+    // Every agent the contract names is read, the newest one included, and
+    // a Pod that says nothing of it has verified nothing for it.
+    let verified = |reported: serde_json::Value| {
+        list(serde_json::json!({ "verified_provider_capabilities": reported }))
+            .unwrap()
+            .remove(0)
+            .verified_provider_capabilities
+    };
+    let muse = verified(serde_json::json!({"muse": ["direct_chat", "routine"]}));
+    assert_eq!(
+        muse["muse"],
+        [
+            PodProviderCapability::DirectChat,
+            PodProviderCapability::Routine
+        ]
+    );
+    assert!(!verified(serde_json::json!({"claude": ["direct_chat"]})).contains_key("muse"));
+    assert!(verified(serde_json::json!({})).is_empty());
     for (change, error) in [
         // Only a Pod that is online, sleeping or waking has a desktop.
         (
@@ -1143,6 +1161,12 @@ fn provider_accounts_outside_the_contract_are_refused_whole() {
         .len(),
         2
     );
+    // Every agent the contract names may have an account on a Pod.
+    for provider in PROVIDER_IDS {
+        let listed = read(serde_json::json!([account(1, provider, "Account 1", &[5])])).unwrap();
+        assert_eq!(listed[0].provider, provider);
+    }
+    assert!(PROVIDER_IDS.contains(&"muse"));
     for bad in [
         // The same account twice, or one Bot on two accounts of a provider.
         serde_json::json!([
@@ -1173,4 +1197,26 @@ fn provider_accounts_outside_the_contract_are_refused_whole() {
             .unwrap_err(),
         ClientError::InvalidRequest
     );
+    // A disconnect for an agent the contract names is sent, naming it.
+    struct Disconnects;
+    impl Transport for Disconnects {
+        fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            let sent: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            assert!(PROVIDER_IDS.contains(&sent["provider"].as_str().unwrap()));
+            Ok(HttpResponse {
+                status: 200,
+                document_removal: false,
+                body: serde_json::to_vec(&serde_json::json!({"revocation_seq": 9})).unwrap(),
+            })
+        }
+    }
+    for provider in PROVIDER_IDS {
+        assert_eq!(
+            AccountClient::with_transport(Arc::new(Disconnects))
+                .disconnect_bot_provider(&auth, ReadUuid(id(1)), ReadUuid(id(2)), provider)
+                .unwrap(),
+            9,
+            "{provider}"
+        );
+    }
 }

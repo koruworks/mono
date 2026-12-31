@@ -20,7 +20,7 @@
     "authorization_unavailable",
     "usage_unavailable"
   ],
-  "provider_ids": ["grok", "claude", "codex", "antigravity", "opencode"],
+  "provider_ids": ["grok", "claude", "codex", "antigravity", "opencode", "muse"],
   "provider_capabilities": ["direct_chat", "room", "routine"],
   "pod_statuses": ["online", "held", "full", "offline", "unavailable", "sleeping", "waking"],
   "power_states": ["running", "quiescing", "sleeping", "waking"],

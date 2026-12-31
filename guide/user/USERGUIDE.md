@@ -8494,13 +8494,18 @@ provider needs it. If a move stops, completed bots keep their new location.
 Run the same action again to move the remaining bots.
 
 For OpenCode, pick an integration and a named model in the Bot's main
-chat. For Antigravity, pick a named model. If the Bot uses **Default**,
+chat. For Antigravity or Muse, pick a named model. If the Bot uses **Default**,
 the move opens the model picker. After choosing, select **Move to cloud**
 again. Complete the selected integration's sign-in in the move card.
 For DeepSeek, choose **Use DeepSeek connection from this device** to save
 your active local OpenCode API key for this Bot on the selected Pod. You
 can also copy a DeepSeek key and choose **Paste API key**.
 The Pod verifies the model before the Bot moves.
+
+A Muse Bot can move only to a Pod where Muse is already signed in. The
+move card doesn't show Muse's sign-in yet. If Muse isn't signed in on the
+Pod, the move stops and your Bot stays on this device. A Muse move offers
+no **Tools from this PC**.
 
 Open **Destination Pod** to choose where this Bot should run. Check the
 name, status, region and short ID. Pods marked **Offline**, **On hold**,

@@ -20,7 +20,11 @@ pub const REMOTE_PREFIX: &str = "a3700001";
 pub const MAX_TICKET_BYTES: usize = 2048;
 pub const MAX_TOOLS: usize = 64;
 pub const KNOWN_TOOLS: &[&str] = &["treg", "context7", "learn"];
-pub const PROVIDERS: &[&str] = &["grok", "claude", "codex", "antigravity", "opencode"];
+pub const PROVIDERS: &[&str] = &["grok", "claude", "codex", "antigravity", "opencode", "muse"];
+/// The agents that run only on a Pod of the signed-in account. A selector
+/// for one of them starts a move only as `s1.`; `apps/koru` refuses the same
+/// (`account_pod_only` in `cloud_setup.rs`) before it starts this helper.
+pub const ACCOUNT_POD_ONLY: &[&str] = &["antigravity", "opencode", "muse"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MovePrefix {
@@ -65,6 +69,19 @@ pub struct MoveSelector {
     pub info: RouteInfo,
     pub workspace: Uuid,
     pub profile: Uuid,
+}
+
+impl MoveSelector {
+    /// Whether this selector may start a move: an agent that runs only on a
+    /// Pod of the signed-in account is started there and nowhere else.
+    ///
+    /// This is asked where a move starts (`prepare` and `host`), never where
+    /// a selector is only read: sign-in and the carrier pass the canonical
+    /// `m1.` form of a move that was started as `s1.`.
+    pub fn starts_on_its_route(&self) -> bool {
+        self.prefix == MovePrefix::Shared
+            || !ACCOUNT_POD_ONLY.contains(&self.info.provider.as_str())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

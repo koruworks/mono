@@ -129,7 +129,7 @@ impl Ticket {
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             || !matches!(
                 ticket.provider.as_str(),
-                "grok" | "claude" | "codex" | "antigravity" | "opencode"
+                "grok" | "claude" | "codex" | "antigravity" | "opencode" | "muse"
             )
         {
             return Err(());

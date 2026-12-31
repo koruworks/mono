@@ -1032,6 +1032,137 @@ fn tickets_and_pool_sibling_validation_match_cloud_routes() {
 }
 
 #[test]
+fn a_muse_move_starts_only_on_a_pod_of_the_signed_in_account() {
+    use protocol::{ACCOUNT_POD_ONLY, MovePrefix, PROVIDERS, ParsedRequest, parse_request};
+
+    let read = |prefix: &str, provider: &str, suffix: &str| match parse_request(&sample_selector(
+        prefix, provider, "model-a", suffix,
+    )) {
+        Ok(ParsedRequest::Move(selector)) => selector,
+        other => panic!("{prefix} {provider}{suffix}: {other:?}"),
+    };
+
+    // Muse is one of the agents a move may name, on the signed-in account's
+    // route, in either mode.
+    assert!(PROVIDERS.contains(&"muse") && ACCOUNT_POD_ONLY.contains(&"muse"));
+    for suffix in ["", ".light"] {
+        let muse = read("s1", "muse", suffix);
+        assert_eq!(muse.prefix, MovePrefix::Shared);
+        assert_eq!(muse.info.provider, "muse");
+        assert_eq!(muse.info.model, "model-a");
+        assert_eq!(muse.light, !suffix.is_empty());
+        assert!(muse.canonical.starts_with("m1.") && muse.canonical.contains(".muse."));
+        assert!(muse.starts_on_its_route());
+    }
+
+    // Anywhere else the selector is still read, which sign-in and the
+    // carrier rely on, and no move is started from it.
+    for prefix in ["m1", "a1"] {
+        for provider in ACCOUNT_POD_ONLY {
+            assert!(
+                !read(prefix, provider, "").starts_on_its_route(),
+                "{prefix} {provider}"
+            );
+        }
+        // The three agents of the older preview start where they did.
+        for provider in ["grok", "claude", "codex"] {
+            assert!(
+                read(prefix, provider, "").starts_on_its_route(),
+                "{prefix} {provider}"
+            );
+        }
+    }
+    for provider in PROVIDERS {
+        assert!(read("s1", provider, "").starts_on_its_route(), "{provider}");
+    }
+
+    // `prepare` says nothing and starts nothing for a Muse move that names
+    // another route: the first thing a move it accepts says is "starting".
+    let dir = TempDir::new().unwrap();
+    let state = koru_agent_accounts::cloud_routes::state_dir(dir.path());
+    for prefix in ["m1", "a1"] {
+        let mut events = Vec::new();
+        let code = route::run_prepare(
+            dir.path(),
+            &state,
+            Path::new("unused"),
+            &sample_selector(prefix, "muse", "model-a", ""),
+            |event| events.push(event.to_owned()),
+        );
+        assert_eq!(code, 2, "{prefix}");
+        assert!(events.is_empty(), "{prefix}: {events:?}");
+    }
+    assert!(!state.exists());
+}
+
+#[test]
+fn a_muse_ticket_is_read_and_an_agent_this_build_does_not_know_is_refused() {
+    use protocol::{ActiveTicket, ParsedRequest, parse_request};
+
+    let ticket = |provider: &str| ActiveTicket {
+        bot: "4".repeat(32),
+        owner: "1".repeat(32),
+        thread: "6".repeat(32),
+        model: "model-a".into(),
+        provider: provider.into(),
+        port: 41234,
+        key: protocol::mint_remote_key(),
+        remote: true,
+        chat_models: true,
+        chat_threads: false,
+        light: true,
+        treg: false,
+    };
+    let decode = |ticket: &ActiveTicket| {
+        let raw = protocol::canonical_json_bytes(&ticket.to_value()).unwrap();
+        ActiveTicket::decode(&raw, Some(&ticket.bot))
+    };
+
+    let muse = ticket("muse");
+    assert_eq!(decode(&muse).unwrap(), muse);
+    // Muse keeps one conversation on a Pod: a ticket that says otherwise is
+    // not one this helper wrote.
+    assert!(
+        decode(&ActiveTicket {
+            chat_threads: true,
+            ..ticket("muse")
+        })
+        .is_err()
+    );
+
+    // This is what a helper built before an agent was added makes of it: the
+    // selector and the ticket are each refused with a reason, and nothing
+    // is started. Muse was that agent for every helper before this one.
+    for unknown in ["other", "kimi", "devin", "Muse", "muse2", ""] {
+        assert_eq!(
+            parse_request(&sample_selector("s1", unknown, "model-a", "")),
+            Err("invalid move selector fields".into()),
+            "{unknown}"
+        );
+        assert_eq!(
+            decode(&ticket(unknown)),
+            Err("invalid active ticket".into()),
+            "{unknown}"
+        );
+        let mut events = Vec::new();
+        let dir = TempDir::new().unwrap();
+        let code = route::run_prepare(
+            dir.path(),
+            &koru_agent_accounts::cloud_routes::state_dir(dir.path()),
+            Path::new("unused"),
+            &sample_selector("s1", unknown, "model-a", ""),
+            |event| events.push(event.to_owned()),
+        );
+        assert_eq!(code, 2, "{unknown}");
+        assert!(events.is_empty(), "{unknown}: {events:?}");
+    }
+    assert!(matches!(
+        parse_request(&sample_selector("s1", "muse", "model-a", "")),
+        Ok(ParsedRequest::Move(_))
+    ));
+}
+
+#[test]
 fn exclusive_lock_coordinates_with_std_shared_lock() {
     let dir = TempDir::new().unwrap();
     let lock_path = dir.path().join("vm-test.lock");

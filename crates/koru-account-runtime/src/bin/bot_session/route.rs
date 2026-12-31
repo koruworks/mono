@@ -12,11 +12,11 @@
 use super::{
     carrier::{Computer, PoolCarrier, viewer_identity},
     protocol::{
-        ActiveTicket, ControlKind, ExclusiveLock, MAX_TICKET_BYTES, MovePrefix, MoveSelector,
-        ParsedRequest, REMOTE_PREFIX, RouteInfo, StartingTicket, atomic_write,
-        canonical_json_bytes, is_lower_hex, is_nonzero_uuid_hex, mint_remote_key,
-        parse_canonical_move, parse_request, proof_for, random_bytes, read_optional_bounded,
-        sha256_hex, valid_model, validate_siblings, verify_proof,
+        ActiveTicket, ControlKind, ExclusiveLock, MAX_TICKET_BYTES, MoveSelector, ParsedRequest,
+        REMOTE_PREFIX, RouteInfo, StartingTicket, atomic_write, canonical_json_bytes, is_lower_hex,
+        is_nonzero_uuid_hex, mint_remote_key, parse_canonical_move, parse_request, proof_for,
+        random_bytes, read_optional_bounded, sha256_hex, valid_model, validate_siblings,
+        verify_proof,
     },
     routines::{Handoff, Scope, open_ro, pack, snapshot, with_immediate_tx},
     seat::{
@@ -2918,10 +2918,8 @@ pub fn run_prepare(
             2
         }
         ParsedRequest::Move(sel) => {
-            if !matches!(
-                sel.prefix,
-                MovePrefix::Shared | MovePrefix::Host | MovePrefix::Local
-            ) {
+            // Refused before anything is started or said.
+            if !sel.starts_on_its_route() {
                 return 2;
             }
             emit("starting");

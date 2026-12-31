@@ -220,3 +220,32 @@ fn bots_show_wherever_agents_are_on_whatever_ai_and_agent_views_say() {
         });
     }
 }
+
+/// New Bot's cloud choice and a Bot's **Move to cloud** both ask this, by
+/// the provider id a Bot keeps.
+#[test]
+fn a_bot_moves_to_the_cloud_only_with_an_agent_a_pod_can_run() {
+    for provider in [
+        "agent-grok",
+        "agent-claude",
+        "agent-codex",
+        "agent-opencode",
+        "agent-antigravity",
+        "agent-muse",
+    ] {
+        assert!(cloud_provider(provider), "{provider}");
+    }
+    for provider in [
+        "agent-kimi",
+        "agent-devin",
+        "agent-copilot",
+        "agent-qwen",
+        "agent-gemini",
+        "agent-",
+        "muse",
+        "grok",
+        "",
+    ] {
+        assert!(!cloud_provider(provider), "{provider}");
+    }
+}

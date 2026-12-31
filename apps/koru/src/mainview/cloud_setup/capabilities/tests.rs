@@ -64,6 +64,50 @@ fn a_pod_that_reports_nothing_is_asked_when_the_session_is_opened() {
 }
 
 #[test]
+fn a_pod_that_reports_nothing_has_verified_nothing_for_an_agent_added_since() {
+    let silent = pod(&[]);
+    let older = BotPod {
+        protocol_version: Some(3),
+        ..pod(&[])
+    };
+    // The five agents such a Pod could have been built with are asked.
+    assert_eq!(
+        BEFORE_REPORTS,
+        ["grok", "claude", "codex", "antigravity", "opencode"]
+    );
+    for agent in BEFORE_REPORTS {
+        for listed in [&silent, &older] {
+            assert_eq!(missing(listed, bot(agent, true, true)), None, "{agent}");
+        }
+    }
+    // Muse came after: such a Pod cannot run it, whatever the Bot needs,
+    // and the reason is the one chat always gave.
+    for (routines, rooms) in [(false, false), (true, false), (false, true), (true, true)] {
+        for listed in [&silent, &older] {
+            assert_eq!(
+                missing(listed, bot("muse", routines, rooms)),
+                Some(DirectChat)
+            );
+        }
+    }
+    assert_eq!(explanation(DirectChat), Key::CloudMoveUnverifiedChat);
+
+    // A Pod that reports is taken at its word for Muse as for any agent.
+    let chat_only = pod(&[("muse", &[DirectChat])]);
+    assert_eq!(missing(&chat_only, bot("muse", false, false)), None);
+    assert_eq!(missing(&chat_only, bot("muse", true, false)), Some(Routine));
+    assert_eq!(missing(&chat_only, bot("muse", false, true)), Some(Room));
+    let everything = pod(&[("muse", &[DirectChat, Room, Routine])]);
+    assert_eq!(missing(&everything, bot("muse", true, true)), None);
+    // One that reports for other agents and not for Muse has not verified it.
+    let others = pod(&[("grok", &[DirectChat, Room, Routine])]);
+    assert_eq!(
+        missing(&others, bot("muse", false, false)),
+        Some(DirectChat)
+    );
+}
+
+#[test]
 fn each_reason_has_its_own_sentence_naming_the_pod() {
     for (capability, key) in [
         (DirectChat, Key::CloudMoveUnverifiedChat),

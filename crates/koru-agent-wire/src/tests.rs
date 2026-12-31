@@ -1887,6 +1887,6 @@ fn pod_provider_wake_and_claim_commands_round_trip_and_redact_debug() {
     assert_eq!(json(&PodWakeStatus::Running), r#""running""#);
     assert_eq!(
         POD_PROVIDER_IDS,
-        ["grok", "claude", "codex", "antigravity", "opencode"]
+        ["grok", "claude", "codex", "antigravity", "opencode", "muse"]
     );
 }

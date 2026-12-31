@@ -45,6 +45,49 @@ fn independent_chat_needs_a_matching_private_conversation_and_an_isolated_guest(
 }
 
 #[test]
+fn a_muse_placement_is_read_and_one_for_an_agent_this_build_does_not_know_is_not() {
+    let bot = Uuid::from_bytes([1; 16]);
+    let ticket = |provider: &str, extra: serde_json::Value| {
+        let mut placed = json!({
+            "owner": Uuid::from_bytes([0x11; 16]), "bot": bot,
+            "thread": Uuid::from_bytes([2; 16]),
+            "provider": provider, "model": "model-a", "port": 32145,
+            "key": format!("a3700001{}", "a".repeat(56)),
+            "remote": true, "chat_models": true, "light": true
+        });
+        for (name, value) in extra.as_object().unwrap() {
+            placed[name] = value.clone();
+        }
+        Ticket::decode(bot, &serde_json::to_vec(&placed).unwrap())
+    };
+
+    // Every agent a Pod can run is a placement, Muse with the rest.
+    for provider in ["grok", "claude", "codex", "antigravity", "opencode", "muse"] {
+        let placed = ticket(provider, json!({})).unwrap();
+        assert!(placed.provider == provider && placed.remote && placed.chat_models);
+    }
+
+    // Muse keeps the one conversation it was moved with: no other private
+    // chat of the Bot is sent to the Pod, and a ticket that says it keeps
+    // several is not a ticket.
+    let muse = ticket("muse", json!({})).unwrap();
+    assert!(!muse.independent_chats());
+    let side = Uuid::new_v4();
+    let binding = Some(Conversation::Private(muse.owner, muse.thread));
+    assert!(muse.owner_chat(muse.bot, muse.thread, None));
+    assert!(!muse.owner_chat(muse.bot, side, binding));
+    assert!(ticket("muse", json!({ "chat_threads": true })).is_err());
+    assert!(ticket("antigravity", json!({ "chat_threads": true })).is_ok());
+
+    // An engine built before an agent was added reads its placement as no
+    // placement, an error the turn reports, and never as another agent's.
+    // Muse was that agent for every engine before this one.
+    for unknown in ["other", "kimi", "devin", "Muse", "muse2", ""] {
+        assert!(ticket(unknown, json!({})).is_err(), "{unknown}");
+    }
+}
+
+#[test]
 fn cloud_chat_accepts_bound_starting_siblings_but_never_dials_them() {
     let live = route(1, 2, &format!("a3700001{}", "a".repeat(56)));
     let pending = |n, owner, thread| {

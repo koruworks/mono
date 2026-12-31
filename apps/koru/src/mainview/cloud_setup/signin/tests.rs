@@ -187,3 +187,79 @@ fn browser_challenges_are_bound_to_the_selected_provider() {
     assert!(valid_code("antigravity", "4/abcdefghijklmnopqr"));
     assert!(!valid_code("claude", "4/abcdefghijklmnopqr"));
 }
+
+#[test]
+fn a_device_code_is_shown_only_beside_a_page_this_build_names() {
+    assert_eq!(
+        device_page("codex", None),
+        Some("https://auth.openai.com/codex/device")
+    );
+    assert_eq!(
+        device_page("codex", Some("anything")),
+        device_page("codex", None)
+    );
+    assert_eq!(
+        device_page("opencode", Some("openai")),
+        device_page("codex", None)
+    );
+    assert_eq!(
+        device_page("opencode", Some("opencode")),
+        Some("https://opencode.ai/console/device")
+    );
+    // An integration with no page, and the agents that sign in by a link.
+    assert_eq!(device_page("opencode", Some("deepseek")), None);
+    assert_eq!(device_page("opencode", None), None);
+    for by_link in ["grok", "claude", "antigravity"] {
+        assert_eq!(device_page(by_link, None), None, "{by_link}");
+    }
+}
+
+/// Muse's sign-in page and code come from Meta's answer to a device
+/// request, and neither is written in its launcher: until one real sign-in
+/// on a Pod is captured, nothing a Pod sends for Muse is shown.
+#[test]
+fn every_muse_sign_in_link_and_code_is_refused_until_one_is_captured() {
+    // The launcher names only where the program itself asks (the first two
+    // below). The page a person opens is whatever Meta's answer says, so
+    // no guess at it is allowed, on that host or on any other.
+    for link in [
+        "https://auth.meta.com/oidc/device/authorization/?user_code=ABCD-EFGH",
+        "https://auth.meta.com/oidc/device/token/",
+        "https://auth.meta.com/device?user_code=ABCD-EFGH",
+        "https://auth.meta.com/?x",
+        "https://www.meta.ai/device?code=ABCD-EFGH",
+        "https://api.meta.ai/muse-code/channels/stable?x",
+        "https://www.facebook.com/device?user_code=ABCD-EFGH",
+        // What the other agents' sign-ins are allowed is not Muse's.
+        "https://cursor.com/api/auth/login?state=example",
+        "https://claude.ai/oauth/authorize?state=test",
+        "https://accounts.google.com/o/oauth2/v2/auth?state=test",
+        "https://auth.openai.com/codex/device",
+    ] {
+        assert!(!allowed("muse", link), "{link}");
+    }
+    // A code is shown only beside a page, and Muse has none.
+    assert_eq!(device_page("muse", None), None);
+    assert_eq!(device_page("muse", Some("meta")), None);
+    // Nothing is pasted back to a Pod for Muse.
+    let long = "a".repeat(40);
+    for pasted in ["ABCD-EFGH", "4/abcdefghijklmnopqr", long.as_str()] {
+        assert!(!valid_code("muse", pasted), "{pasted}");
+    }
+
+    // It is named and wears its own mark wherever a sign-in is shown.
+    let (answers, _) = mpsc::channel();
+    let muse = SignIn {
+        provider: "muse".into(),
+        url: String::new(),
+        device: None,
+        key_for: None,
+        device_key_failed: false,
+        answers,
+        opened: false,
+        deadline: std::time::Instant::now(),
+    };
+    assert_eq!(muse.provider_name(), "Muse");
+    assert_eq!(muse.profile_key(), "muse");
+    assert!(koru_draw::brand::for_profile(muse.profile_key()).is_some());
+}

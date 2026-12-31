@@ -175,6 +175,7 @@ fn agent_name(agent: &str) -> &str {
         "codex" => "Codex",
         "antigravity" => "Antigravity",
         "opencode" => "OpenCode",
+        "muse" => "Muse",
         "kimi" => "Kimi",
         "devin" => "Devin",
         other => other,

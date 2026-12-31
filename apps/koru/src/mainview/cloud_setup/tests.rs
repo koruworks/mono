@@ -143,6 +143,101 @@ fn shared_signin_keeps_the_whole_move_identity_without_tools_or_a_legacy_retry()
 }
 
 #[test]
+fn an_agent_of_the_signed_in_account_s_pods_moves_nowhere_else() {
+    let scope = "1".repeat(160);
+    let rest = |agent: &str| {
+        format!(
+            "{}.{scope}.{agent}.6d6f64656c2d61.{}.2.0",
+            "6".repeat(32),
+            "a".repeat(64)
+        )
+    };
+    for agent in ["muse", "antigravity", "opencode"] {
+        assert!(account_pod_only(agent), "{agent}");
+        let rest = rest(agent);
+        // To a Pod of the signed-in account, Light or Desktop, with the
+        // sign-in asked of that Pod.
+        for selector in [format!("s1.{rest}"), format!("s1.{rest}.light")] {
+            let selected = MoveSelection::parse(&selector).unwrap();
+            assert_eq!(selected.provider, agent);
+            assert_eq!(selected.model_name().as_deref(), Some("model-a"));
+            assert_eq!(selected.signin(), ("signin-shared", format!("m1.{rest}")));
+            // Only when this window has such a Pod.
+            assert!(selected.admitted(&Routes::account_pod_fixture()), "{agent}");
+            assert!(!selected.admitted(&Routes::default()), "{agent}");
+            assert!(
+                !selected.admitted(&Routes::shared_fixture(uuid::Uuid::new_v4(), &[])),
+                "{agent}"
+            );
+        }
+        // Never to the computer of the older preview, by either name.
+        for target in ["m1", "a1"] {
+            assert!(
+                MoveSelection::parse(&format!("{target}.{rest}")).is_none(),
+                "{target} {agent}"
+            );
+        }
+    }
+    // The three older agents keep every route they had, the shared computer
+    // that is no Pod of the account included.
+    for agent in ["grok", "claude", "codex"] {
+        assert!(!account_pod_only(agent), "{agent}");
+        for target in ["m1", "a1", "s1"] {
+            assert!(
+                MoveSelection::parse(&format!("{target}.{}", rest(agent))).is_some(),
+                "{target} {agent}"
+            );
+        }
+        let shared = format!("s1.{}", rest(agent));
+        assert!(
+            MoveSelection::parse(&shared)
+                .unwrap()
+                .admitted(&Routes::shared_fixture(uuid::Uuid::new_v4(), &[])),
+            "{agent}"
+        );
+    }
+    // An agent that cannot move has no selection at all.
+    for agent in ["kimi", "devin", "copilot", "qwen", "gemini", "other"] {
+        assert!(!account_pod_only(agent), "{agent}");
+        for target in ["m1", "a1", "s1"] {
+            assert!(
+                MoveSelection::parse(&format!("{target}.{}", rest(agent))).is_none(),
+                "{target} {agent}"
+            );
+        }
+    }
+}
+
+#[test]
+fn muse_can_move_and_the_agents_that_cannot_still_cannot() {
+    for provider in [
+        "agent-grok",
+        "agent-claude",
+        "agent-codex",
+        "agent-antigravity",
+        "agent-opencode",
+        "agent-muse",
+    ] {
+        assert!(can_move(provider), "{provider}");
+        // The key a Pod, a selector and a ticket name the agent with.
+        assert_eq!(runtime(provider), provider.strip_prefix("agent-"));
+    }
+    assert_eq!(runtime("agent-muse"), Some("muse"));
+    for provider in [
+        "agent-kimi",
+        "agent-devin",
+        "agent-copilot",
+        "agent-qwen",
+        "agent-gemini",
+        "muse",
+        "openai",
+        "",
+    ] {
+        assert!(!can_move(provider), "{provider}");
+    }
+}
+
+#[test]
 fn check_selection_is_scoped_to_home_and_hashes_model_and_revision() {
     let mut bot = crate::bots::tests::bot(BotId::mint(), WorkspaceId::new(), "private", false);
     let profile = uuid::Uuid::new_v4();

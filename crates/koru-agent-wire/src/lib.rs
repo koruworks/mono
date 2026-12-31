@@ -1375,9 +1375,11 @@ pub struct BotPod {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_used_mb: Option<u32>,
     /// Provider id to the kinds of work verified for it. Empty means the Pod
-    /// reported no restriction, which is what a protocol 3 Pod does. Once any
-    /// provider is listed the map is complete: a provider left out, or one
-    /// with an empty list, has nothing verified.
+    /// reported nothing, which is what a protocol 3 Pod does: that is no
+    /// restriction for a provider such a Pod could have been built with, and
+    /// nothing verified for any provider added since (`muse` is the first).
+    /// Once any provider is listed the map is complete: a provider left out,
+    /// or one with an empty list, has nothing verified.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub verified_provider_capabilities: BTreeMap<String, Vec<PodProviderCapability>>,
     /// The plan the Pod runs at now.

@@ -242,7 +242,10 @@ fn selector(bot: &Bot, profile: Uuid, s: &thread::Snapshot, routines: usize) -> 
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         }))
-        || (kind == "antigravity" && model == "default")
+        // A move of one of these names a model, never "default". No Pod has
+        // run Muse yet, so nothing shows one starting it without a named
+        // model: it takes the stricter of the existing rules until one does.
+        || (matches!(kind, "antigravity" | "muse") && model == "default")
     {
         return Err(CHOOSE_MODEL);
     }
@@ -911,11 +914,7 @@ impl MainView {
                             .any(|member| member.bot_id == bot)
                     }),
                 });
-                if matches!(
-                    super::runtime(p.selected.config.model.provider.as_str()),
-                    Some("antigravity" | "opencode")
-                ) && (local_vm || !routes.account_pod())
-                {
+                if super::account_pod_only(&agent) && (local_vm || !routes.account_pod()) {
                     return self.open_cloud_setup(Err("Choose an account Pod for this provider."));
                 }
                 let allow_local = !selection.starts_with("s1.")
