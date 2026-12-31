@@ -15283,6 +15283,49 @@ fn a_peer_editing_around_a_picker_re_anchors_it_in_both_hosts() {
     scenario(&mut window, &mut window_ws, "in a window");
 }
 
+/// **A new list named in `/task_list` is asked for, in both hosts.**
+///
+/// The editor takes the typed command out and leaves the list to the shell, so
+/// a host that does not pass the request on loses it without a word: the
+/// command is gone and no list exists. A tab did exactly that, because
+/// [`Leaf`] had no answer of its own and the trait's default is `None`.
+#[test]
+fn a_new_list_from_slash_task_list_is_asked_for_in_both_hosts() {
+    fn scenario<H: AdoptHost + View>(host: &mut H, w: &mut Workspace, host_name: &str) {
+        fn typed<H: AdoptHost>(host: &mut H, ws: &mut WorkspaceDoc, text: &str) {
+            for ch in text.chars() {
+                let ch = ch.to_string();
+                host.press(ws, Key::Character(ch.clone().into()), Some(&ch));
+            }
+            host.press(ws, Key::Named(winit::keyboard::NamedKey::Enter), None);
+        }
+        let row = host.body_rows()[0];
+        open_a_picker(host, &mut w.ws, row);
+        typed(host, &mut w.ws, "task_list");
+        typed(host, &mut w.ws, "Wedding");
+        // The swatches: Enter takes the suggested one.
+        typed(host, &mut w.ws, "");
+
+        assert!(!host.overlay_open(), "{host_name}: the picker is done");
+        let (rows, name, color) = View::take_wants_join_new_list(host)
+            .unwrap_or_else(|| panic!("{host_name}: nobody was asked to make the list"));
+        assert_eq!(rows, vec![row], "{host_name}: the row that joins it");
+        assert_eq!(name, "Wedding", "{host_name}");
+        assert!(color.is_some(), "{host_name}: with the suggested colour");
+        assert_eq!(
+            View::take_wants_join_new_list(host),
+            None,
+            "{host_name}: asked once"
+        );
+    }
+
+    let (mut tab, mut tab_ws) = in_a_tab(&["order the cake"]);
+    scenario(&mut tab, &mut tab_ws, "in a tab");
+
+    let (mut window, mut window_ws) = in_a_window(&["order the cake"]);
+    scenario(&mut window, &mut window_ws, "in a window");
+}
+
 /// **Re-anchoring is not a licence to reflow.**
 ///
 /// `Editing::reflow` is the O(rows) call the whole responsiveness section of

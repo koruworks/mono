@@ -1456,6 +1456,7 @@ impl View for FrondView {
             fn take_wants_copy_diagram(&mut self) -> Option<koru_workspace_host::CopyDiagram>;
             fn zoom_key(&mut self, intent: koru_workspace_host::ZoomIntent) -> bool;
             fn take_wants_create_tag(&mut self) -> Option<(Vec<NodeId>, String)>;
+            fn take_wants_join_new_list(&mut self) -> Option<(Vec<NodeId>, String, Option<String>)>;
             fn take_wants_workspace_word(&mut self) -> Option<(String, String)>;
             fn take_wants_save_reading(&mut self) -> Option<String>;
             fn take_wants_reading_offers(&mut self) -> Option<String>;
@@ -1506,12 +1507,6 @@ impl View for FrondView {
         self.slots
             .shown_mut()
             .is_some_and(crate::leaf::Leaf::take_wants_stay_focused)
-    }
-
-    /// Asked of the document itself: `Leaf` does not pass this one on.
-    fn take_wants_join_new_list(&mut self) -> Option<(Vec<NodeId>, String, Option<String>)> {
-        let crate::leaf::Leaf::Document(document) = self.slots.shown_mut()?;
-        View::take_wants_join_new_list(document)
     }
 
     fn ime_target(&self) -> Option<koru_workspace_host::ImeTarget> {

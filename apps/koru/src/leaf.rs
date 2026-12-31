@@ -1112,6 +1112,12 @@ impl View for Leaf {
         }
     }
 
+    fn take_wants_join_new_list(&mut self) -> Option<(Vec<NodeId>, String, Option<String>)> {
+        match self {
+            Self::Document(d) => View::take_wants_join_new_list(d),
+        }
+    }
+
     fn take_wants_workspace_word(&mut self) -> Option<(String, String)> {
         match self {
             Self::Document(d) => View::take_wants_workspace_word(d),
