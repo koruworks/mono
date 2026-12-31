@@ -163,7 +163,7 @@
 //! | consumer | `{"committed":<offset + rows>}` | It has durably stored every row before that offset. The helper then acknowledges the batch to the seat and reads the next. |
 //! | helper | `{"verified":"<total_sha256>"}` | Every row was handed over, their digest is the manifest's, and the Bot's Routines are ready to come home. |
 //! | consumer | `{"fenced":"<total_sha256>"}` | Every batch and the replay fence are committed. |
-//! | helper | `{"released":true}` | Last line. The seat has let go of the receipts and of the Bot, whose Routines are held on this computer; the ticket disappears once the Bot is home. |
+//! | helper | `{"released":true}` | Last line. The seat has let go of the receipts, and the Bot's Routines are held on this computer. The helper now closes the Bot's seat as `return` always has, and the ticket disappears once the Bot is home. |
 //! | helper | `{"aborted":"<reason>"}` | Last line, in place of any line above. The Bot carries on in the cloud. |
 //!
 //! The rows of a transfer are not to be trusted before `verified`: the
