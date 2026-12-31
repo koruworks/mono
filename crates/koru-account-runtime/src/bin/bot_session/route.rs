@@ -3,6 +3,11 @@
 //! local HMAC loopback server for `koru-bots-engine` (`preview.rs`), chat turn
 //! relay with tool approvals, routine scheduling intent parser, and clean
 //! return / offline closed-receipt recovery.
+//!
+//! The frames to and from a hosted Bot are read with the seat carrier
+//! contract's types, on `seat/3` and on `seat/2`. What the loopback server
+//! tells its consumers, purpose by purpose and line by line, is written down
+//! in `seat.rs`; that text is the interface a consumer is written against.
 
 use super::{
     carrier::{Computer, PoolCarrier, viewer_identity},
@@ -14,7 +19,17 @@ use super::{
         sha256_hex, valid_model, validate_siblings, verify_proof,
     },
     routines::{Handoff, Scope, open_ro, pack, snapshot, with_immediate_tx},
+    seat::{
+        Abort, GuestFrame, PURPOSE_CHAT, PURPOSE_RETURN_RECEIPTS, ReceiptConsumer, Refusal, Seat,
+        export_receipts, guest_frame, turn_request_digest, unsupported_line, write_line,
+    },
     tools::{SelectedTools, ToolCallError, tool_error},
+};
+use koru_network_iroh::bot_session::SeatCarrier;
+use koru_session_protocol::cloud_seat::{
+    SEAT_MAX_ACTIVITY_FRAMES, SEAT_MAX_LINE_BYTES, SEAT_QUERY_TURN_INTERVAL_MS, SeatAckTurn,
+    SeatCapability, SeatHello, SeatId, SeatQueryTurn, SeatStartupFailure, SeatTurnState,
+    SeatTurnStatus, SeatTurnStatusFrame,
 };
 use serde_json::{Value, json};
 use std::{
@@ -38,28 +53,52 @@ use uuid::Uuid;
 
 const BOOT_BUDGET: Duration = Duration::from_secs(240);
 const RECONNECT_BACKOFF_SECS: &[u64] = &[3, 8, 15, 30, 60];
-const TURN_ERRORS: &[&str] = &[
-    "provider",
-    "timeout",
-    "signin",
-    "interrupted",
-    "rate_limit",
-    "billing",
-    "overloaded",
-    "model_unavailable",
-];
-const STARTUP_ERRORS: &[&str] = &[
-    "signin",
-    "unconfirmed",
-    "initialize-failed",
-    "initialize-timeout",
-    "authenticate-failed",
-    "authenticate-timeout",
-    "session-failed",
-    "session-timeout",
-    "model-failed",
-    "model-timeout",
-];
+/// The most frames of a turn that are not activity. Activity has its own
+/// allowance on top, [`SEAT_MAX_ACTIVITY_FRAMES`].
+const MAX_TURN_FRAMES: usize = 2177;
+/// How long a guest has to answer `query_turn`, which it answers at once.
+const QUERY_TURN_WAIT: Duration = Duration::from_secs(20);
+
+/// What the guest's first chat line makes of a connection.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Greeting {
+    /// The provider started: what the connection negotiated, and whether
+    /// the Bot keeps more than one conversation.
+    Hello { seat: Seat, chat_threads: bool },
+    /// The provider could not start, with the contract's word for why.
+    StartupFailure(String),
+    /// Not a first line this placement accepts.
+    Refused,
+}
+
+/// Read the guest's first chat line for a connection made under `seat/3`
+/// (`v3`) or `seat/2`, for the Bot `info` places.
+pub(crate) fn read_greeting(line: &Value, v3: bool, info: &RouteInfo) -> Greeting {
+    if let Ok(SeatStartupFailure { error }) = serde_json::from_value(line.clone()) {
+        return match serde_json::to_value(error) {
+            Ok(Value::String(word)) => Greeting::StartupFailure(word),
+            _ => Greeting::Refused,
+        };
+    }
+    let Ok(hello) = serde_json::from_value::<SeatHello>(line.clone()) else {
+        return Greeting::Refused;
+    };
+    let provider = info.provider.as_str();
+    if hello.validate(v3).is_err()
+        // Only these two providers keep more than one conversation.
+        || (hello.chat_threads && !matches!(provider, "grok" | "antigravity"))
+        || hello.provider.as_deref().unwrap_or("grok") != provider
+        || !valid_model(provider, &hello.model)
+        || hello.model == "offline"
+        || (info.model != "default" && info.model != hello.model)
+    {
+        return Greeting::Refused;
+    }
+    Greeting::Hello {
+        seat: Seat::negotiated(v3, &hello),
+        chat_threads: hello.chat_threads,
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Owner chat routine intent parser (port of route.py:284-377)
@@ -775,6 +814,8 @@ struct SessionState<
     key: String,
     revision: i64,
     chat_threads: bool,
+    /// What this connection to the seat negotiated.
+    seat: Seat,
     computer: Arc<Computer<W>>,
     chat_tx: Mutex<CW>,
     chat_rx: Mutex<tokio::io::BufReader<CR>>,
@@ -784,18 +825,38 @@ struct SessionState<
     mutable: Mutex<SessionMutable>,
     done_notify: Notify,
     done_flag: std::sync::atomic::AtomicBool,
+    abandoned_notify: Notify,
+    abandoned_flag: std::sync::atomic::AtomicBool,
 }
 
 struct SessionMutable {
     n: u64,
     turns: HashSet<String>,
     superseded: HashSet<String>,
+    /// The turns this helper holds: taken from a consumer and not ended,
+    /// whether they wait for the seat or are in flight on it.
+    pending: HashSet<String>,
+    /// When the seat was last asked about a turn, for the turns asked
+    /// about within the last interval.
+    queried: Vec<(String, Instant)>,
     owner_turn: Option<String>,
     interrupt_sent: bool,
     active: bool,
     stopping: bool,
     failed: bool,
     issued: Option<ActiveTicket>,
+}
+
+/// A turn request that is well-formed, with the parts the helper reads.
+struct TurnRequest<'a> {
+    packet: &'a Value,
+    turn: &'a str,
+    text: &'a str,
+    history: &'a [Value],
+    supersedes: Option<&'a str>,
+    peer: bool,
+    /// The turn's `request_digest`, for a consumer that is told it.
+    digest: Option<String>,
 }
 
 impl<W, CW, CR> SessionState<W, CW, CR>
@@ -824,7 +885,52 @@ where
         }
     }
 
-    async fn send_interrupt(&self, old: &str) -> Result<(), String> {
+    /// Give this connection to the seat up, so that the host makes a new
+    /// one, where the seat can be asked what became of a turn. A seat that
+    /// cannot be asked gains nothing from it: there the connection is kept
+    /// until it ends by itself, as it always was.
+    fn abandon_connection(&self) {
+        if self.seat.has(SeatCapability::QueryTurnV1) {
+            self.abandoned_flag
+                .store(true, std::sync::atomic::Ordering::Release);
+            self.abandoned_notify.notify_waiters();
+        }
+    }
+
+    async fn wait_abandoned(&self) {
+        loop {
+            let notified = self.abandoned_notify.notified();
+            if self
+                .abandoned_flag
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// The chat stream can no longer be read in step: serve no more turns
+    /// on this connection. The request that found out gives the connection
+    /// up once it has answered its consumer.
+    async fn fail(&self) {
+        self.mutable.lock().await.failed = true;
+    }
+
+    /// Give a failed connection up, unless the Bot is moving home over it.
+    /// That move goes by the request channel, which a chat stream that fell
+    /// out of step does not touch, and a connection given up in the middle
+    /// of it would leave the move half made.
+    async fn give_up_if_failed(&self) {
+        let m = self.mutable.lock().await;
+        if m.failed && !m.stopping {
+            self.abandon_connection();
+        }
+    }
+
+    /// Note that `old` is to stop, and tell the seat when it is the turn in
+    /// flight. `Ok(true)` when the seat was told.
+    async fn send_interrupt(&self, old: &str) -> Result<bool, String> {
         let parsed = Uuid::parse_str(old).map_err(|_| "bad interrupt uuid")?;
         if parsed.to_string() != old {
             return Err("non-canonical interrupt uuid".into());
@@ -839,14 +945,15 @@ where
                 None
             }
         };
-        if let Some(frame) = maybe_frame {
-            let mut bytes = serde_json::to_vec(&frame).map_err(|_| "interrupt encode")?;
-            bytes.push(b'\n');
-            let mut tx = self.chat_tx.lock().await;
-            tx.write_all(&bytes).await.map_err(|_| "interrupt write")?;
-            tx.flush().await.map_err(|_| "interrupt flush")?;
-        }
-        Ok(())
+        let Some(frame) = maybe_frame else {
+            return Ok(false);
+        };
+        let mut bytes = serde_json::to_vec(&frame).map_err(|_| "interrupt encode")?;
+        bytes.push(b'\n');
+        let mut tx = self.chat_tx.lock().await;
+        tx.write_all(&bytes).await.map_err(|_| "interrupt write")?;
+        tx.flush().await.map_err(|_| "interrupt flush")?;
+        Ok(true)
     }
 
     async fn handle_client(self: Arc<Self>, stream: AsyncTcpStream) {
@@ -890,6 +997,8 @@ where
             };
             if check(b"return") {
                 Some("return")
+            } else if check(PURPOSE_RETURN_RECEIPTS) {
+                Some("return-receipts")
             } else if check(b"light") || check(b"desktop") {
                 // Pool mode does not support live mode switching.
                 None
@@ -901,6 +1010,8 @@ where
                 Some("routine")
             } else if check(b"worker") {
                 Some("worker")
+            } else if check(PURPOSE_CHAT) {
+                Some("chat")
             } else {
                 None
             }
@@ -912,61 +1023,8 @@ where
         };
 
         match purpose {
-            "return" => {
-                {
-                    let mut m = self.mutable.lock().await;
-                    if m.active || self.is_done() {
-                        if m.active && !self.is_done() {
-                            let _ = writer.write_all(&[0x03]).await;
-                            let _ = writer.flush().await;
-                        }
-                        return;
-                    }
-                    m.stopping = true;
-                }
-                let stop_ok = match self.computer.rpc(b"stop?").await {
-                    Ok(reply) if reply == b"idle" => true,
-                    Ok(reply) if reply == b"busy" => {
-                        let _ = writer.write_all(&[0x03]).await;
-                        let _ = writer.flush().await;
-                        self.mutable.lock().await.stopping = false;
-                        return;
-                    }
-                    _ => false,
-                };
-                if !stop_ok {
-                    self.mutable.lock().await.stopping = false;
-                    return;
-                }
-                let issued_val = match self.mutable.lock().await.issued.as_ref() {
-                    Some(t) => t.to_value(),
-                    None => {
-                        self.mutable.lock().await.stopping = false;
-                        return;
-                    }
-                };
-                let take_result = {
-                    let handoff = self.handoff.lock().await;
-                    let comp = Arc::clone(&self.computer);
-                    handoff
-                        .take(
-                            |cmd| {
-                                let comp = Arc::clone(&comp);
-                                async move { comp.rpc(&cmd).await }
-                            },
-                            &issued_val,
-                        )
-                        .await
-                };
-                if take_result.is_err() {
-                    let _ = self.computer.rpc(b"continue1").await;
-                    self.mutable.lock().await.stopping = false;
-                    return;
-                }
-                let _ = writer.write_all(&[0x02]).await;
-                let _ = writer.flush().await;
-                self.signal_done();
-            }
+            "return" => self.serve_return(reader, &mut writer, false).await,
+            "return-receipts" => self.serve_return(reader, &mut writer, true).await,
             "preview" => {
                 Arc::clone(&self.computer).watch(reader, writer).await;
             }
@@ -1008,210 +1066,592 @@ where
                     let _ = writer.flush().await;
                 }
             }
-            "worker" => {
-                if self.is_done() || self.mutable.lock().await.failed {
-                    return;
-                }
-                if writer.write_all(&[0x01]).await.is_err() || writer.flush().await.is_err() {
-                    return;
-                }
-                let mut buf_reader = tokio::io::BufReader::new(reader);
-                let packet = match timeout(Duration::from_secs(35), async {
-                    let mut line = Vec::new();
-                    let n = (&mut buf_reader)
-                        .take(65_538)
-                        .read_until(b'\n', &mut line)
-                        .await
-                        .ok()?;
-                    if n == 0 || !line.ends_with(b"\n") || line.len() > 65_537 {
-                        return None;
-                    }
-                    let val: Value = serde_json::from_slice(&line).ok()?;
-                    Some((line.len(), val))
-                })
-                .await
-                {
-                    Ok(Some(v)) => v,
-                    _ => return,
-                };
-
-                let (line_len, packet) = packet;
-                let Some(obj) = packet.as_object() else {
-                    return;
-                };
-                if obj.len() == 1
-                    && let Some(old) = obj.get("interrupt").and_then(|v| v.as_str())
-                    && line_len <= 128
-                {
-                    if self.send_interrupt(old).await.is_ok() {
-                        let _ = writer.write_all(&[0x01]).await;
-                        let _ = writer.flush().await;
-                    }
-                    return;
-                }
-
-                let peer = obj.len() == 4
-                    && obj.get("peer") == Some(&Value::Bool(true))
-                    && obj.contains_key("text")
-                    && obj.contains_key("history")
-                    && obj.contains_key("turn");
-
-                if let Some(thread_val) = obj.get("chat_thread") {
-                    let Some(ts) = thread_val.as_str() else {
-                        return;
-                    };
-                    let Ok(tu) = Uuid::parse_str(ts) else {
-                        return;
-                    };
-                    if !self.chat_threads
-                        || obj.contains_key("peer")
-                        || !obj.contains_key("chat_model")
-                        || tu.to_string() != ts
-                        || tu.is_nil()
-                        || tu.simple().to_string() == self.info.thread
-                    {
-                        return;
-                    }
-                }
-                if let Some(model_val) = obj.get("chat_model") {
-                    let Some(ms) = model_val.as_str() else {
-                        return;
-                    };
-                    if obj.contains_key("peer")
-                        || !valid_model(&self.info.provider, ms)
-                        || ms.starts_with('-')
-                    {
-                        return;
-                    }
-                }
-                if let Some(sup_val) = obj.get("supersedes") {
-                    let Some(old) = sup_val.as_str() else {
-                        return;
-                    };
-                    let Ok(ou) = Uuid::parse_str(old) else {
-                        return;
-                    };
-                    if ou.to_string() != old
-                        || Some(old) == obj.get("turn").and_then(|v| v.as_str())
-                    {
-                        return;
-                    }
-                }
-
-                let allowed_non_peer = obj.keys().all(|k| {
-                    matches!(
-                        k.as_str(),
-                        "text" | "history" | "turn" | "supersedes" | "chat_model" | "chat_thread"
-                    )
-                }) && obj.contains_key("text")
-                    && obj.contains_key("history")
-                    && obj.contains_key("turn");
-                let Some(text) = obj.get("text").and_then(|v| v.as_str()) else {
-                    return;
-                };
-                let Some(history) = obj.get("history").and_then(|v| v.as_array()) else {
-                    return;
-                };
-                let Some(turn_str) = obj.get("turn").and_then(|v| v.as_str()) else {
-                    return;
-                };
-                let Ok(turn_uuid) = Uuid::parse_str(turn_str) else {
-                    return;
-                };
-                if (!peer && !allowed_non_peer)
-                    || (peer && !history.is_empty())
-                    || text.is_empty()
-                    || text.chars().count() > 16_000
-                    || self.is_done()
-                    || turn_uuid.to_string() != turn_str
-                {
-                    return;
-                }
-                {
-                    let mut m = self.mutable.lock().await;
-                    if !m.turns.insert(turn_str.to_owned()) {
-                        return;
-                    }
-                }
-                if let Some(old) = obj.get("supersedes").and_then(|v| v.as_str())
-                    && self.send_interrupt(old).await.is_err()
-                {
-                    return;
-                }
-
-                let Ok(_worker_guard) =
-                    timeout(Duration::from_secs(90), self.worker_lock.lock()).await
-                else {
-                    return;
-                };
-                {
-                    let mut m = self.mutable.lock().await;
-                    m.active = true;
-                    if (!peer && m.superseded.contains(turn_str))
-                        || m.stopping
-                        || m.failed
-                        || self.is_done()
-                    {
-                        m.active = false;
-                        return;
-                    }
-                }
-
-                if !peer {
-                    let intent = routine_intent(text, history);
-                    if intent != RoutineIntent::NotRoutine {
-                        let reply = schedule_routine(
-                            &self.computer,
-                            &self.info,
-                            self.revision,
-                            intent,
-                            turn_str,
-                        )
-                        .await;
-                        for frame in [json!({ "delta": reply }), json!({ "complete": reply })] {
-                            if let Ok(mut b) = serde_json::to_vec(&frame) {
-                                b.push(b'\n');
-                                let _ = writer.write_all(&b).await;
-                            }
-                        }
-                        let _ = writer.flush().await;
-                        self.mutable.lock().await.active = false;
-                        return;
-                    }
-                }
-
-                let current_n = {
-                    let mut m = self.mutable.lock().await;
-                    m.n += 1;
-                    m.owner_turn = if peer {
-                        None
-                    } else {
-                        Some(turn_str.to_owned())
-                    };
-                    m.interrupt_sent = false;
-                    m.n
-                };
-
-                let turn_budget = Duration::from_secs(if peer { 225 } else { 305 });
-                let ok = matches!(
-                    timeout(
-                        turn_budget,
-                        self.exchange(current_n, &packet, peer, &mut writer, &mut buf_reader)
-                    )
-                    .await,
-                    Ok(Ok(()))
-                );
-                {
-                    let mut m = self.mutable.lock().await;
-                    if !ok {
-                        m.failed = true;
-                    }
-                    m.owner_turn = None;
-                    m.active = false;
-                }
-            }
+            "worker" => self.serve_worker(reader, writer, false).await,
+            "chat" => self.serve_worker(reader, writer, true).await,
             _ => {}
         }
+    }
+
+    /// Move the Bot home. `receipts` is whether the consumer takes the
+    /// seat's receipts (`return-receipts`) or only waits for one byte
+    /// (`return`).
+    async fn serve_return(
+        &self,
+        reader: tokio::net::tcp::OwnedReadHalf,
+        writer: &mut tokio::net::tcp::OwnedWriteHalf,
+        receipts: bool,
+    ) {
+        {
+            let mut m = self.mutable.lock().await;
+            if m.active || self.is_done() {
+                if m.active && !self.is_done() {
+                    let _ = writer.write_all(&[0x03]).await;
+                    let _ = writer.flush().await;
+                }
+                return;
+            }
+            m.stopping = true;
+        }
+        let mut reader = tokio::io::BufReader::new(reader);
+        if receipts {
+            let greeted = writer.write_all(&[0x01]).await.is_ok()
+                && write_line(writer, &self.seat.hello_line()).await;
+            if !greeted {
+                self.mutable.lock().await.stopping = false;
+                return;
+            }
+        }
+        match self.bring_home(&mut reader, writer, receipts).await {
+            Ok(()) => {
+                if receipts {
+                    let _ = write_line(writer, &json!({ "released": true })).await;
+                } else {
+                    let _ = writer.write_all(&[0x02]).await;
+                    let _ = writer.flush().await;
+                }
+                self.signal_done();
+            }
+            Err(abort) => {
+                if receipts {
+                    let _ = write_line(writer, &abort.line()).await;
+                } else if abort == Abort::Busy {
+                    let _ = writer.write_all(&[0x03]).await;
+                    let _ = writer.flush().await;
+                }
+                self.mutable.lock().await.stopping = false;
+                // The Bot stays, on a chat stream that may have failed
+                // while it was being moved.
+                self.give_up_if_failed().await;
+            }
+        }
+    }
+
+    /// Stop the Bot and take home what the seat holds. When that fails
+    /// after the Bot stopped, tell it to carry on.
+    async fn bring_home<R: AsyncRead + Unpin>(
+        &self,
+        reader: &mut tokio::io::BufReader<R>,
+        writer: &mut tokio::net::tcp::OwnedWriteHalf,
+        receipts: bool,
+    ) -> Result<(), Abort> {
+        match self.computer.rpc(b"stop?").await {
+            Ok(reply) if reply == b"idle" => {}
+            Ok(reply) if reply == b"busy" => return Err(Abort::Busy),
+            _ => return Err(Abort::Stop),
+        }
+        let issued = self
+            .mutable
+            .lock()
+            .await
+            .issued
+            .as_ref()
+            .map(ActiveTicket::to_value)
+            .ok_or(Abort::Stop)?;
+        let outcome = self.take_home(reader, writer, receipts, &issued).await;
+        if outcome.is_err() {
+            let _ = self.computer.rpc(b"continue1").await;
+        }
+        outcome
+    }
+
+    async fn take_home<R: AsyncRead + Unpin>(
+        &self,
+        reader: &mut tokio::io::BufReader<R>,
+        writer: &mut tokio::net::tcp::OwnedWriteHalf,
+        receipts: bool,
+        issued: &Value,
+    ) -> Result<(), Abort> {
+        let rpc = || {
+            let comp = Arc::clone(&self.computer);
+            move |cmd: Vec<u8>| {
+                let comp = Arc::clone(&comp);
+                async move { comp.rpc(&cmd).await }
+            }
+        };
+        let handoff = self.handoff.lock().await;
+        if !self.seat.has(SeatCapability::ReceiptExportV1) {
+            // A seat that exports no receipts: the move every helper made.
+            if receipts && !write_line(writer, &json!({ "manifest": null })).await {
+                return Err(Abort::Consumer);
+            }
+            return handoff
+                .take(rpc(), issued)
+                .await
+                .map_err(|_| Abort::Routines);
+        }
+        // The seat is asked to let go last. Before it, every row is with
+        // the consumer and the Routines are proven to restore here, and the
+        // consumer has committed the rows and the fence; only after it are
+        // the Routines written down. So until the seat answers `released`
+        // nothing has changed there, and nothing on this disk says the Bot
+        // is coming home.
+        let mut consumer = receipts.then_some(ReceiptConsumer { reader, writer });
+        let export = export_receipts(rpc(), consumer.as_mut()).await?;
+        let package = handoff.fetch(rpc()).await.map_err(|_| Abort::Routines)?;
+        if let Some(consumer) = consumer.as_mut() {
+            export.fence(consumer).await?;
+        }
+        export.release(rpc()).await?;
+        handoff.keep(issued, &package).map_err(|_| Abort::Routines)
+    }
+
+    /// Serve one request of the engine: a turn, a stop and, for a consumer
+    /// that knows the seat (`aware`, the `chat` purpose), a turn query or an
+    /// acknowledgement. Without `aware` this is the `worker` purpose, whose
+    /// bytes are what they always were: a request that is not served gets no
+    /// line.
+    async fn serve_worker(
+        &self,
+        reader: tokio::net::tcp::OwnedReadHalf,
+        mut writer: tokio::net::tcp::OwnedWriteHalf,
+        aware: bool,
+    ) {
+        if self.is_done() || self.mutable.lock().await.failed {
+            return;
+        }
+        if writer.write_all(&[0x01]).await.is_err() || writer.flush().await.is_err() {
+            return;
+        }
+        if aware && !write_line(&mut writer, &self.seat.hello_line()).await {
+            return;
+        }
+        let mut buf_reader = tokio::io::BufReader::new(reader);
+        let line = match timeout(Duration::from_secs(35), async {
+            let mut line = Vec::new();
+            let n = (&mut buf_reader)
+                .take(65_538)
+                .read_until(b'\n', &mut line)
+                .await
+                .ok()?;
+            if n == 0 || !line.ends_with(b"\n") || line.len() > 65_537 {
+                return None;
+            }
+            Some(line)
+        })
+        .await
+        {
+            Ok(Some(line)) => line,
+            _ => return,
+        };
+        let refusal = match serde_json::from_slice::<Value>(&line) {
+            Ok(packet) => {
+                self.serve_request(&packet, line.len(), aware, &mut writer, &mut buf_reader)
+                    .await
+            }
+            Err(_) => Some(Refusal::Invalid),
+        };
+        if aware && let Some(reason) = refusal {
+            let _ = write_line(&mut writer, &reason.line()).await;
+        }
+        // Last, so that the consumer has its answer before the connections
+        // of this session are closed.
+        self.give_up_if_failed().await;
+    }
+
+    /// Serve the request `packet`. `Some` when it was not served, which a
+    /// consumer of the `chat` purpose is told and one of `worker` is not.
+    async fn serve_request<R: AsyncRead + Unpin>(
+        &self,
+        packet: &Value,
+        line_len: usize,
+        aware: bool,
+        writer: &mut tokio::net::tcp::OwnedWriteHalf,
+        reader: &mut tokio::io::BufReader<R>,
+    ) -> Option<Refusal> {
+        const INVALID: Option<Refusal> = Some(Refusal::Invalid);
+        let Some(obj) = packet.as_object() else {
+            return INVALID;
+        };
+        if obj.len() == 1
+            && let Some(old) = obj.get("interrupt").and_then(|v| v.as_str())
+            && line_len <= 128
+        {
+            if aware && old.parse::<SeatId>().is_err() {
+                return INVALID;
+            }
+            let Ok(sent) = self.send_interrupt(old).await else {
+                return Some(Refusal::Unavailable);
+            };
+            if aware {
+                let word = if sent { "sent" } else { "noted" };
+                let _ = write_line(writer, &json!({ "interrupt": word })).await;
+            } else {
+                let _ = writer.write_all(&[0x01]).await;
+                let _ = writer.flush().await;
+            }
+            return None;
+        }
+        if aware && obj.len() == 1 {
+            if let Some(turn) = obj.get("query_turn").and_then(|v| v.as_str()) {
+                return self.serve_query(turn, writer).await;
+            }
+            if let Some(turn) = obj.get("ack_turn").and_then(|v| v.as_str()) {
+                return self.serve_ack(turn, writer).await;
+            }
+        }
+
+        let peer = obj.len() == 4
+            && obj.get("peer") == Some(&Value::Bool(true))
+            && obj.contains_key("text")
+            && obj.contains_key("history")
+            && obj.contains_key("turn");
+
+        if let Some(thread_val) = obj.get("chat_thread") {
+            let Some(ts) = thread_val.as_str() else {
+                return INVALID;
+            };
+            let Ok(tu) = Uuid::parse_str(ts) else {
+                return INVALID;
+            };
+            if !self.chat_threads
+                || obj.contains_key("peer")
+                || !obj.contains_key("chat_model")
+                || tu.to_string() != ts
+                || tu.is_nil()
+                || tu.simple().to_string() == self.info.thread
+            {
+                return INVALID;
+            }
+        }
+        if let Some(model_val) = obj.get("chat_model") {
+            let Some(ms) = model_val.as_str() else {
+                return INVALID;
+            };
+            if obj.contains_key("peer")
+                || !valid_model(&self.info.provider, ms)
+                || ms.starts_with('-')
+            {
+                return INVALID;
+            }
+        }
+        let supersedes = match obj.get("supersedes") {
+            None => None,
+            Some(sup_val) => {
+                let Some(old) = sup_val.as_str() else {
+                    return INVALID;
+                };
+                let Ok(ou) = Uuid::parse_str(old) else {
+                    return INVALID;
+                };
+                if ou.to_string() != old || Some(old) == obj.get("turn").and_then(|v| v.as_str()) {
+                    return INVALID;
+                }
+                Some(old)
+            }
+        };
+
+        let allowed_non_peer = obj.keys().all(|k| {
+            matches!(
+                k.as_str(),
+                "text" | "history" | "turn" | "supersedes" | "chat_model" | "chat_thread"
+            )
+        }) && obj.contains_key("text")
+            && obj.contains_key("history")
+            && obj.contains_key("turn");
+        let Some(text) = obj.get("text").and_then(|v| v.as_str()) else {
+            return INVALID;
+        };
+        let Some(history) = obj.get("history").and_then(|v| v.as_array()) else {
+            return INVALID;
+        };
+        let Some(turn) = obj.get("turn").and_then(|v| v.as_str()) else {
+            return INVALID;
+        };
+        let Ok(turn_uuid) = Uuid::parse_str(turn) else {
+            return INVALID;
+        };
+        if (!peer && !allowed_non_peer)
+            || (peer && !history.is_empty())
+            || text.is_empty()
+            || text.chars().count() > 16_000
+            || turn_uuid.to_string() != turn
+        {
+            return INVALID;
+        }
+        if self.is_done() {
+            return Some(Refusal::Unavailable);
+        }
+        // The digest names the turn in the seat's receipts. It is worked
+        // out before the turn takes an id here, so a request the contract
+        // does not allow is turned down having changed nothing.
+        let digest = match (aware, turn_request_digest(obj)) {
+            (false, _) => None,
+            (true, Some(digest)) => Some(digest),
+            (true, None) => return INVALID,
+        };
+        {
+            let mut m = self.mutable.lock().await;
+            if !m.turns.insert(turn.to_owned()) {
+                return Some(Refusal::Duplicate);
+            }
+            m.pending.insert(turn.to_owned());
+        }
+        let request = TurnRequest {
+            packet,
+            turn,
+            text,
+            history,
+            supersedes,
+            peer,
+            digest,
+        };
+        let refusal = self.run_turn(&request, aware, writer, reader).await;
+        let mut m = self.mutable.lock().await;
+        m.pending.remove(turn);
+        // A turn turned down as unavailable never reached the seat. A
+        // consumer that is told so may send it again, so its id is given
+        // back; one that is told nothing finds it taken, as it always did.
+        if aware && refusal == Some(Refusal::Unavailable) {
+            m.turns.remove(turn);
+        }
+        refusal
+    }
+
+    /// Run a turn whose id is taken: wait for the seat, send the turn, pass
+    /// on what comes back.
+    async fn run_turn<R: AsyncRead + Unpin>(
+        &self,
+        request: &TurnRequest<'_>,
+        aware: bool,
+        writer: &mut tokio::net::tcp::OwnedWriteHalf,
+        reader: &mut tokio::io::BufReader<R>,
+    ) -> Option<Refusal> {
+        let TurnRequest {
+            packet,
+            turn,
+            text,
+            history,
+            supersedes,
+            peer,
+            ref digest,
+        } = *request;
+        if let Some(old) = supersedes
+            && self.send_interrupt(old).await.is_err()
+        {
+            return Some(Refusal::Unavailable);
+        }
+
+        let Ok(_worker_guard) = timeout(Duration::from_secs(90), self.worker_lock.lock()).await
+        else {
+            return Some(Refusal::Unavailable);
+        };
+        {
+            let mut m = self.mutable.lock().await;
+            m.active = true;
+            let refusal = if !peer && m.superseded.contains(turn) {
+                Some(Refusal::Interrupted)
+            } else if m.stopping || m.failed || self.is_done() {
+                Some(Refusal::Unavailable)
+            } else {
+                None
+            };
+            if refusal.is_some() {
+                m.active = false;
+                return refusal;
+            }
+        }
+
+        if !peer {
+            let intent = routine_intent(text, history);
+            if intent != RoutineIntent::NotRoutine {
+                let reply =
+                    schedule_routine(&self.computer, &self.info, self.revision, intent, turn).await;
+                let complete = if aware {
+                    json!({ "complete": reply, "file": null })
+                } else {
+                    json!({ "complete": reply })
+                };
+                for frame in [json!({ "delta": reply }), complete] {
+                    if let Ok(mut b) = serde_json::to_vec(&frame) {
+                        b.push(b'\n');
+                        let _ = writer.write_all(&b).await;
+                    }
+                }
+                let _ = writer.flush().await;
+                self.mutable.lock().await.active = false;
+                return None;
+            }
+        }
+
+        // The consumer is told the digest before the seat is told the turn,
+        // so no line of the turn can reach it ahead of the digest.
+        if let Some(digest) = digest
+            && !write_line(writer, &json!({ "request_digest": digest })).await
+        {
+            self.mutable.lock().await.active = false;
+            return Some(Refusal::Unavailable);
+        }
+
+        let current_n = {
+            let mut m = self.mutable.lock().await;
+            m.n += 1;
+            m.owner_turn = if peer { None } else { Some(turn.to_owned()) };
+            m.interrupt_sent = false;
+            m.n
+        };
+
+        let turn_budget = Duration::from_secs(if peer { 225 } else { 305 });
+        let ok = matches!(
+            timeout(
+                turn_budget,
+                self.exchange(current_n, packet, peer, aware, writer, reader)
+            )
+            .await,
+            Ok(Ok(()))
+        );
+        {
+            let mut m = self.mutable.lock().await;
+            if !ok {
+                m.failed = true;
+            }
+            m.owner_turn = None;
+            m.active = false;
+        }
+        None
+    }
+
+    /// Answer what became of a turn (`query-turn-v1`).
+    async fn serve_query(
+        &self,
+        turn: &str,
+        writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    ) -> Option<Refusal> {
+        let Ok(id) = turn.parse::<SeatId>() else {
+            return Some(Refusal::Invalid);
+        };
+        if !self.seat.has(SeatCapability::QueryTurnV1) {
+            let _ = write_line(writer, &unsupported_line()).await;
+            return None;
+        }
+        // A turn this helper still holds is waiting for the seat or in
+        // flight on it, and the seat is not asked while a turn is in flight.
+        if self.mutable.lock().await.pending.contains(turn) {
+            let held = SeatTurnStatusFrame {
+                turn_status: SeatTurnStatus {
+                    turn: id,
+                    state: SeatTurnState::Accepted,
+                    reply: None,
+                    file: None,
+                    error: None,
+                },
+            };
+            if let Ok(line) = serde_json::to_value(&held) {
+                let _ = write_line(writer, &line).await;
+            }
+            return None;
+        }
+        let Ok(_worker_guard) = timeout(Duration::from_secs(90), self.worker_lock.lock()).await
+        else {
+            return Some(Refusal::Unavailable);
+        };
+        let interval = Duration::from_millis(SEAT_QUERY_TURN_INTERVAL_MS);
+        let wait = {
+            let mut m = self.mutable.lock().await;
+            if m.stopping || m.failed || self.is_done() {
+                return Some(Refusal::Unavailable);
+            }
+            m.queried.retain(|(_, at)| at.elapsed() < interval);
+            m.queried
+                .iter()
+                .find(|(asked, _)| asked == turn)
+                .map_or(Duration::ZERO, |(_, at)| {
+                    interval.saturating_sub(at.elapsed())
+                })
+        };
+        tokio::time::sleep(wait).await;
+        let Ok(frame) = self.query_seat(id).await else {
+            // What the stream holds now cannot be told, so nothing more is
+            // read from it.
+            self.fail().await;
+            return Some(Refusal::Unavailable);
+        };
+        {
+            let mut m = self.mutable.lock().await;
+            m.queried.retain(|(asked, _)| asked != turn);
+            m.queried.push((turn.to_owned(), Instant::now()));
+            if frame.turn_status.state == SeatTurnState::Unknown {
+                // The seat never accepted it: the same turn may come again.
+                m.turns.remove(turn);
+            }
+        }
+        if let Ok(line) = serde_json::to_value(&frame) {
+            let _ = write_line(writer, &line).await;
+        }
+        None
+    }
+
+    /// Ask the seat about a turn and read its one answer. No turn is in
+    /// flight: the caller holds the worker lock.
+    async fn query_seat(&self, turn: SeatId) -> Result<SeatTurnStatusFrame, String> {
+        let mut bytes =
+            serde_json::to_vec(&SeatQueryTurn { query_turn: turn }).map_err(|_| "query encode")?;
+        bytes.push(b'\n');
+        {
+            let mut tx = self.chat_tx.lock().await;
+            tx.write_all(&bytes).await.map_err(|_| "query write")?;
+            tx.flush().await.map_err(|_| "query flush")?;
+        }
+        let line = timeout(QUERY_TURN_WAIT, async {
+            let mut rx = self.chat_rx.lock().await;
+            let mut buf = Vec::new();
+            let count = (&mut *rx)
+                .take(SEAT_MAX_LINE_BYTES as u64 + 1)
+                .read_until(b'\n', &mut buf)
+                .await
+                .map_err(|_| "guest chat read failed")?;
+            if count == 0 || !buf.ends_with(b"\n") {
+                return Err("guest chat EOF");
+            }
+            Ok(buf)
+        })
+        .await
+        .map_err(|_| "turn status timed out")??;
+        let frame: SeatTurnStatusFrame =
+            serde_json::from_slice(&line).map_err(|_| "bad turn status")?;
+        frame
+            .turn_status
+            .validate(self.seat.has(SeatCapability::ErrorsV2))
+            .map_err(|_| "invalid turn status")?;
+        if frame.turn_status.turn != turn {
+            return Err("turn status for another turn".into());
+        }
+        Ok(frame)
+    }
+
+    /// Pass on the consumer's word that it has durably stored a turn's
+    /// result. Nothing else makes this helper write `ack_turn`.
+    async fn serve_ack(
+        &self,
+        turn: &str,
+        writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    ) -> Option<Refusal> {
+        let Ok(id) = turn.parse::<SeatId>() else {
+            return Some(Refusal::Invalid);
+        };
+        if !self.seat.has(SeatCapability::QueryTurnV1) {
+            let _ = write_line(writer, &unsupported_line()).await;
+            return None;
+        }
+        {
+            let m = self.mutable.lock().await;
+            if m.stopping || m.failed || self.is_done() {
+                return Some(Refusal::Unavailable);
+            }
+        }
+        let Ok(mut bytes) = serde_json::to_vec(&SeatAckTurn { ack_turn: id }) else {
+            return Some(Refusal::Invalid);
+        };
+        bytes.push(b'\n');
+        let written = {
+            let mut tx = self.chat_tx.lock().await;
+            tx.write_all(&bytes).await.is_ok() && tx.flush().await.is_ok()
+        };
+        if !written {
+            self.fail().await;
+            return Some(Refusal::Unavailable);
+        }
+        let _ = write_line(writer, &json!({ "ack_turn": "forwarded" })).await;
+        None
     }
 
     async fn send_treg_reply(
@@ -1235,11 +1675,17 @@ where
         Ok(())
     }
 
+    /// Send a turn to the seat and pass on what comes back, to its last
+    /// frame. `aware` is whether the consumer knows the seat (the `chat`
+    /// purpose): it is then told what the Bot is doing, the newer error
+    /// codes and the reply's file, none of which the `worker` purpose's
+    /// lines have a place for.
     async fn exchange<R: AsyncRead + Unpin>(
         &self,
         n: u64,
         packet: &Value,
         peer: bool,
+        aware: bool,
         writer: &mut tokio::net::tcp::OwnedWriteHalf,
         reader: &mut tokio::io::BufReader<R>,
     ) -> Result<(), String> {
@@ -1266,13 +1712,17 @@ where
         let mut review_budget = Duration::from_secs(120);
         let mut queued_frames = 0usize;
         let mut writer_alive = true;
+        // Activity has an allowance of its own, over and above the frames
+        // a turn always had.
+        let mut frames = 0usize;
+        let mut activity_frames = 0usize;
 
-        for _ in 0..2177 {
+        while frames < MAX_TURN_FRAMES {
             let line = {
                 let mut rx = self.chat_rx.lock().await;
                 let mut buf = Vec::new();
                 let count = (&mut *rx)
-                    .take(262_145)
+                    .take(SEAT_MAX_LINE_BYTES as u64 + 1)
                     .read_until(b'\n', &mut buf)
                     .await
                     .map_err(|_| "guest chat read failed")?;
@@ -1288,297 +1738,263 @@ where
             {
                 return Err("turn mismatch".into());
             }
-
-            let mut rpc_call: Option<(String, String, Value)> = None;
-            let mut approval_obj: Option<(String, String)> = None;
-
-            if obj.len() == 3 && obj.contains_key("treg") {
-                let Some(ref tools_arc) = grant else {
-                    return Err("unexpected treg frame".into());
-                };
-                let rpc = obj["treg"].as_object().ok_or("bad treg payload")?;
-                if rpc.len() != 3
-                    || !rpc.contains_key("nonce")
-                    || !rpc.contains_key("name")
-                    || !rpc.contains_key("args")
-                {
-                    return Err("bad treg fields".into());
-                }
-                let nonce = rpc["nonce"].as_str().ok_or("bad treg nonce")?.to_owned();
-                let name = rpc["name"].as_str().ok_or("bad treg name")?.to_owned();
-                let args = rpc["args"].clone();
-
-                if self.mutable.lock().await.interrupt_sent {
-                    continue;
-                }
-                if name == "tools/list" && args == json!({}) {
-                    let list = tools_arc.lock().await.tools_list();
-                    self.send_treg_reply(n, &turn, &nonce, json!({ "tools": list }))
-                        .await?;
-                    continue;
-                }
-                if treg_blocked {
-                    self.send_treg_reply(
-                        n,
-                        &turn,
-                        &nonce,
-                        tool_error("No more connected tool calls in this turn."),
-                    )
-                    .await?;
-                    continue;
-                }
-                let label = {
-                    let guard = tools_arc.lock().await;
-                    guard.label(&name, &args)
-                };
-                let Ok(label) = label else {
-                    self.send_treg_reply(
-                        n,
-                        &turn,
-                        &nonce,
-                        tool_error(
-                            "Unsupported request. Use a specific endpoint_id for call or call_id for call_result.",
-                        ),
-                    )
-                    .await?;
-                    continue;
-                };
-                rpc_call = Some((nonce.clone(), name, args));
-                approval_obj = Some((nonce, label));
-            } else if obj.len() == 3 && obj.contains_key("approval") {
-                let req = obj["approval"].as_object().ok_or("bad approval payload")?;
-                if req.len() != 2 {
-                    return Err("bad approval fields".into());
-                }
-                let nonce = req
-                    .get("nonce")
-                    .and_then(|v| v.as_str())
-                    .ok_or("missing approval nonce")?
-                    .to_owned();
-                let tool = req
-                    .get("tool")
-                    .and_then(|v| v.as_str())
-                    .ok_or("missing approval tool")?
-                    .to_owned();
-                approval_obj = Some((nonce, tool));
+            let frame = guest_frame(&self.seat, obj)?;
+            if !matches!(frame, GuestFrame::Activity(_)) {
+                frames += 1;
             }
 
-            if let Some((nonce, tool)) = approval_obj {
-                let nonce_ok = Uuid::parse_str(&nonce).is_ok_and(|u| u.to_string() == nonce);
-                let tool_ok = (1..=160).contains(&tool.len())
-                    && tool
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_.:/ -".contains(&b));
-                if peer || reviews.len() >= 12 || !nonce_ok || reviews.contains(&nonce) || !tool_ok
-                {
-                    return Err("invalid approval request".into());
-                }
-                if rpc_call.is_none() && self.info.provider != "grok" {
-                    let native_ok = matches!(self.info.provider.as_str(), "codex" | "claude")
-                        && tool.strip_prefix("Provider.").is_some_and(|rest| {
-                            (1..=150).contains(&rest.len())
-                                && rest
-                                    .bytes()
-                                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-                        });
-                    if !native_ok {
-                        return Err("disallowed provider approval tool".into());
+            let mut rpc_call: Option<(String, String, Value)> = None;
+            let approval_obj: (String, String) = match frame {
+                GuestFrame::Tool => {
+                    let Some(ref tools_arc) = grant else {
+                        return Err("unexpected treg frame".into());
+                    };
+                    let rpc = obj["treg"].as_object().ok_or("bad treg payload")?;
+                    if rpc.len() != 3
+                        || !rpc.contains_key("nonce")
+                        || !rpc.contains_key("name")
+                        || !rpc.contains_key("args")
+                    {
+                        return Err("bad treg fields".into());
                     }
+                    let nonce = rpc["nonce"].as_str().ok_or("bad treg nonce")?.to_owned();
+                    let name = rpc["name"].as_str().ok_or("bad treg name")?.to_owned();
+                    let args = rpc["args"].clone();
+
+                    if self.mutable.lock().await.interrupt_sent {
+                        continue;
+                    }
+                    if name == "tools/list" && args == json!({}) {
+                        let list = tools_arc.lock().await.tools_list();
+                        self.send_treg_reply(n, &turn, &nonce, json!({ "tools": list }))
+                            .await?;
+                        continue;
+                    }
+                    if treg_blocked {
+                        self.send_treg_reply(
+                            n,
+                            &turn,
+                            &nonce,
+                            tool_error("No more connected tool calls in this turn."),
+                        )
+                        .await?;
+                        continue;
+                    }
+                    let label = {
+                        let guard = tools_arc.lock().await;
+                        guard.label(&name, &args)
+                    };
+                    let Ok(label) = label else {
+                        self.send_treg_reply(
+                            n,
+                            &turn,
+                            &nonce,
+                            tool_error(
+                                "Unsupported request. Use a specific endpoint_id for call or call_id for call_result.",
+                            ),
+                        )
+                        .await?;
+                        continue;
+                    };
+                    rpc_call = Some((nonce.clone(), name, args));
+                    (nonce, label)
                 }
-                reviews.insert(nonce.clone());
-                if self.mutable.lock().await.interrupt_sent {
+                GuestFrame::Approval(prompt) => {
+                    (prompt.approval.nonce.to_string(), prompt.approval.tool)
+                }
+                GuestFrame::Queued(queued) => {
+                    if queued_frames >= 128 {
+                        return Err("queued limit exceeded".into());
+                    }
+                    queued_frames += 1;
+                    if writer_alive
+                        && !write_line(writer, &json!({ "queued": queued.queued })).await
+                    {
+                        writer_alive = false;
+                    }
                     continue;
                 }
-                let mut allow = false;
-                let started = Instant::now();
-                if writer_alive && review_budget >= Duration::from_secs(65) {
-                    let prompt_frame = json!({ "approval": { "nonce": nonce, "tool": tool } });
-                    if let Ok(mut b) = serde_json::to_vec(&prompt_frame) {
-                        b.push(b'\n');
-                        if writer.write_all(&b).await.is_ok() && writer.flush().await.is_ok() {
-                            let mut ans_line = Vec::new();
-                            if let Ok(Ok(count)) = timeout(
-                                Duration::from_secs(65),
-                                (&mut *reader).take(257).read_until(b'\n', &mut ans_line),
-                            )
-                            .await
-                                && count > 0
-                                && ans_line.ends_with(b"\n")
-                                && ans_line.len() <= 256
-                                && let Ok(answer) = serde_json::from_slice::<Value>(&ans_line)
-                            {
-                                let expected =
-                                    json!({ "turn": turn, "nonce": nonce, "allow": true });
-                                allow = answer == expected;
-                            }
+                GuestFrame::Activity(activity) => {
+                    activity_frames += 1;
+                    if activity_frames > SEAT_MAX_ACTIVITY_FRAMES {
+                        return Err("activity frame limit exceeded".into());
+                    }
+                    // A label this build does not know is dropped, and so is
+                    // every label for a consumer that never heard of them.
+                    if aware
+                        && writer_alive
+                        && let Some(known) = activity.known()
+                        && !write_line(writer, &json!({ "activity": known.as_str() })).await
+                    {
+                        writer_alive = false;
+                    }
+                    continue;
+                }
+                GuestFrame::Failure(failure) => {
+                    // The older lines have no word for the newer codes.
+                    let code = if aware {
+                        failure.error
+                    } else {
+                        failure.error.legacy()
+                    };
+                    if writer_alive {
+                        let _ = write_line(writer, &json!({ "error": code.as_str() })).await;
+                    }
+                    return Ok(());
+                }
+                GuestFrame::Delta(delta) => {
+                    let chunk = delta.delta;
+                    if reply.chars().count() + chunk.chars().count() > 16_384 {
+                        return Err("invalid delta length".into());
+                    }
+                    reply.push_str(&chunk);
+                    if writer_alive && !write_line(writer, &json!({ "delta": chunk })).await {
+                        writer_alive = false;
+                    }
+                    continue;
+                }
+                GuestFrame::Reply(done) => {
+                    if done.reply != reply {
+                        return Err("unexpected guest chat frame".into());
+                    }
+                    if writer_alive {
+                        let complete = if aware {
+                            json!({ "complete": reply, "file": done.file })
                         } else {
-                            writer_alive = false;
+                            json!({ "complete": reply })
+                        };
+                        let _ = write_line(writer, &complete).await;
+                    }
+                    return Ok(());
+                }
+            };
+
+            let (nonce, tool) = approval_obj;
+            let nonce_ok = Uuid::parse_str(&nonce).is_ok_and(|u| u.to_string() == nonce);
+            let tool_ok = (1..=160).contains(&tool.len())
+                && tool
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.:/ -".contains(&b));
+            if peer || reviews.len() >= 12 || !nonce_ok || reviews.contains(&nonce) || !tool_ok {
+                return Err("invalid approval request".into());
+            }
+            if rpc_call.is_none() && self.info.provider != "grok" {
+                let native_ok = matches!(self.info.provider.as_str(), "codex" | "claude")
+                    && tool.strip_prefix("Provider.").is_some_and(|rest| {
+                        (1..=150).contains(&rest.len())
+                            && rest
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+                    });
+                if !native_ok {
+                    return Err("disallowed provider approval tool".into());
+                }
+            }
+            reviews.insert(nonce.clone());
+            if self.mutable.lock().await.interrupt_sent {
+                continue;
+            }
+            let mut allow = false;
+            let started = Instant::now();
+            if writer_alive && review_budget >= Duration::from_secs(65) {
+                let prompt_frame = json!({ "approval": { "nonce": nonce, "tool": tool } });
+                if let Ok(mut b) = serde_json::to_vec(&prompt_frame) {
+                    b.push(b'\n');
+                    if writer.write_all(&b).await.is_ok() && writer.flush().await.is_ok() {
+                        let mut ans_line = Vec::new();
+                        if let Ok(Ok(count)) = timeout(
+                            Duration::from_secs(65),
+                            (&mut *reader).take(257).read_until(b'\n', &mut ans_line),
+                        )
+                        .await
+                            && count > 0
+                            && ans_line.ends_with(b"\n")
+                            && ans_line.len() <= 256
+                            && let Ok(answer) = serde_json::from_slice::<Value>(&ans_line)
+                        {
+                            let expected = json!({ "turn": turn, "nonce": nonce, "allow": true });
+                            allow = answer == expected;
+                        }
+                    } else {
+                        writer_alive = false;
+                    }
+                }
+            }
+            review_budget = review_budget.saturating_sub(started.elapsed());
+            if self.mutable.lock().await.interrupt_sent {
+                continue;
+            }
+            if let Some((rpc_nonce, rpc_name, mut rpc_args)) = rpc_call {
+                let mut result = tool_error("Koru did not approve this call. Do not retry it.");
+                let stopping = self.mutable.lock().await.stopping;
+                if allow && !stopping && writer_alive {
+                    if rpc_name == "treg__call"
+                        && let Some(map) = rpc_args.as_object_mut()
+                    {
+                        map.remove("idempotency_key");
+                        if let Ok(key_bytes) =
+                            canonical_json_bytes(&json!([&turn, Value::Object(map.clone())]))
+                        {
+                            map.insert(
+                                "idempotency_key".into(),
+                                Value::String(sha256_hex(&key_bytes)),
+                            );
                         }
                     }
-                }
-                review_budget = review_budget.saturating_sub(started.elapsed());
-                if self.mutable.lock().await.interrupt_sent {
-                    continue;
-                }
-                if let Some((rpc_nonce, rpc_name, mut rpc_args)) = rpc_call {
-                    let mut result = tool_error("Koru did not approve this call. Do not retry it.");
-                    let stopping = self.mutable.lock().await.stopping;
-                    if allow && !stopping && writer_alive {
-                        if rpc_name == "treg__call"
-                            && let Some(map) = rpc_args.as_object_mut()
-                        {
-                            map.remove("idempotency_key");
-                            if let Ok(key_bytes) =
-                                canonical_json_bytes(&json!([&turn, Value::Object(map.clone())]))
-                            {
-                                map.insert(
-                                    "idempotency_key".into(),
-                                    Value::String(sha256_hex(&key_bytes)),
+                    if let Some(ref tools_arc) = grant {
+                        let tools_clone = Arc::clone(tools_arc);
+                        let name_clone = rpc_name.clone();
+                        let args_clone = rpc_args.clone();
+                        let wait_secs = if rpc_name.starts_with("koru__") {
+                            44
+                        } else {
+                            25
+                        };
+                        let call_res = timeout(
+                            Duration::from_secs(wait_secs),
+                            tokio::task::spawn_blocking(move || {
+                                let mut guard = tools_clone.blocking_lock();
+                                guard.call(&name_clone, &args_clone)
+                            }),
+                        )
+                        .await;
+                        match call_res {
+                            Ok(Ok(Ok(val))) => result = val,
+                            Ok(Ok(Err(ToolCallError::RolledBack(msg)))) => {
+                                if !self.mutable.lock().await.interrupt_sent {
+                                    self.send_treg_reply(n, &turn, &rpc_nonce, tool_error(&msg))
+                                        .await?;
+                                }
+                                continue;
+                            }
+                            _ => {
+                                result = tool_error(
+                                    "The tool could not confirm the result. It may have run. Do not retry.",
                                 );
                             }
                         }
-                        if let Some(ref tools_arc) = grant {
-                            let tools_clone = Arc::clone(tools_arc);
-                            let name_clone = rpc_name.clone();
-                            let args_clone = rpc_args.clone();
-                            let wait_secs = if rpc_name.starts_with("koru__") {
-                                44
-                            } else {
-                                25
-                            };
-                            let call_res = timeout(
-                                Duration::from_secs(wait_secs),
-                                tokio::task::spawn_blocking(move || {
-                                    let mut guard = tools_clone.blocking_lock();
-                                    guard.call(&name_clone, &args_clone)
-                                }),
-                            )
-                            .await;
-                            match call_res {
-                                Ok(Ok(Ok(val))) => result = val,
-                                Ok(Ok(Err(ToolCallError::RolledBack(msg)))) => {
-                                    if !self.mutable.lock().await.interrupt_sent {
-                                        self.send_treg_reply(
-                                            n,
-                                            &turn,
-                                            &rpc_nonce,
-                                            tool_error(&msg),
-                                        )
-                                        .await?;
-                                    }
-                                    continue;
-                                }
-                                _ => {
-                                    result = tool_error(
-                                        "The tool could not confirm the result. It may have run. Do not retry.",
-                                    );
-                                }
-                            }
-                        }
                     }
-                    treg_blocked = result
-                        .get("isError")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    if !self.mutable.lock().await.interrupt_sent {
-                        self.send_treg_reply(n, &turn, &rpc_nonce, result).await?;
-                    }
-                    continue;
                 }
-                let decision = json!({
-                    "n": n,
-                    "turn": turn,
-                    "nonce": nonce,
-                    "allow": allow,
-                });
-                let mut bytes = serde_json::to_vec(&decision).map_err(|_| "decision encode")?;
-                bytes.push(b'\n');
-                let mut tx = self.chat_tx.lock().await;
-                tx.write_all(&bytes).await.map_err(|_| "decision write")?;
-                tx.flush().await.map_err(|_| "decision flush")?;
-                continue;
-            }
-
-            if obj.len() == 3 && obj.contains_key("queued") {
-                let Some(pos) = obj["queued"].as_u64() else {
-                    return Err("bad queued pos".into());
-                };
-                if pos > 1000 || queued_frames >= 128 {
-                    return Err("queued limit exceeded".into());
-                }
-                queued_frames += 1;
-                if writer_alive {
-                    let mut b = serde_json::to_vec(&json!({ "queued": pos }))
-                        .map_err(|_| "queued encode")?;
-                    b.push(b'\n');
-                    if writer.write_all(&b).await.is_err() || writer.flush().await.is_err() {
-                        writer_alive = false;
-                    }
+                treg_blocked = result
+                    .get("isError")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !self.mutable.lock().await.interrupt_sent {
+                    self.send_treg_reply(n, &turn, &rpc_nonce, result).await?;
                 }
                 continue;
             }
-
-            if obj.len() == 3
-                && let Some(err_str) = obj.get("error").and_then(|v| v.as_str())
-                && TURN_ERRORS.contains(&err_str)
-            {
-                if writer_alive {
-                    let mut b = serde_json::to_vec(&json!({ "error": err_str }))
-                        .map_err(|_| "error encode")?;
-                    b.push(b'\n');
-                    let _ = writer.write_all(&b).await;
-                    let _ = writer.flush().await;
-                }
-                return Ok(());
-            }
-
-            if obj.len() == 3 && obj.contains_key("delta") {
-                let Some(chunk) = obj["delta"].as_str() else {
-                    return Err("bad delta".into());
-                };
-                if chunk.is_empty() || reply.chars().count() + chunk.chars().count() > 16_384 {
-                    return Err("invalid delta length".into());
-                }
-                reply.push_str(chunk);
-                if writer_alive {
-                    let mut b = serde_json::to_vec(&json!({ "delta": chunk }))
-                        .map_err(|_| "delta encode")?;
-                    b.push(b'\n');
-                    if writer.write_all(&b).await.is_err() || writer.flush().await.is_err() {
-                        writer_alive = false;
-                    }
-                }
-                continue;
-            }
-
-            if obj.len() == 4
-                && obj.contains_key("reply")
-                && obj.contains_key("file")
-                && obj["reply"].as_str() == Some(reply.as_str())
-                && !reply.trim().is_empty()
-            {
-                let file_ok = match &obj["file"] {
-                    Value::Null => true,
-                    Value::String(s) => s
-                        .strip_prefix("reply-")
-                        .and_then(|r| r.strip_suffix(".txt"))
-                        .is_some_and(|hex| hex.len() == 12 && is_lower_hex(hex)),
-                    _ => false,
-                };
-                if !file_ok {
-                    return Err("invalid reply file".into());
-                }
-                if writer_alive {
-                    let mut b = serde_json::to_vec(&json!({ "complete": reply }))
-                        .map_err(|_| "complete encode")?;
-                    b.push(b'\n');
-                    let _ = writer.write_all(&b).await;
-                    let _ = writer.flush().await;
-                }
-                return Ok(());
-            }
-
-            return Err("unexpected guest chat frame".into());
+            let decision = json!({
+                "n": n,
+                "turn": turn,
+                "nonce": nonce,
+                "allow": allow,
+            });
+            let mut bytes = serde_json::to_vec(&decision).map_err(|_| "decision encode")?;
+            bytes.push(b'\n');
+            let mut tx = self.chat_tx.lock().await;
+            tx.write_all(&bytes).await.map_err(|_| "decision write")?;
+            tx.flush().await.map_err(|_| "decision flush")?;
         }
         Err("turn frame limit exceeded".into())
     }
@@ -1827,6 +2243,7 @@ async fn run_one_connection(
         disp_rx,
         chat_tx,
         chat_rx,
+        seat: carrier,
         shutdown,
     }) = PoolCarrier::connect(
         ctx.selector.canonical.clone(),
@@ -1871,55 +2288,28 @@ async fn run_one_connection(
         }
     };
 
-    let Some(mut hello_obj) = hello_line.as_object().cloned() else {
-        pump.abort();
-        heartbeat.abort();
-        shutdown.abort(&computer).await;
-        return (false, handoff);
-    };
-
-    // Check explicit provider startup error -> clean shutdown before enabling clock.
-    if hello_obj.len() == 1
-        && let Some(err_str) = hello_obj.get("error").and_then(|v| v.as_str())
-        && STARTUP_ERRORS.contains(&err_str)
-    {
-        ctx.startup_failure = Some(err_str.to_owned());
-        ctx.stopping = true;
-        let closed = shutdown
-            .finish_remote(&computer, chat_tx, pump, heartbeat)
-            .await;
-        return (closed, handoff);
-    }
-
-    let provider = ctx.selector.info.provider.as_str();
-    let chat_threads = matches!(provider, "grok" | "antigravity")
-        && hello_obj.get("chat_threads") == Some(&Value::Bool(true));
-    if chat_threads {
-        hello_obj.remove("chat_threads");
-    }
-    let hello_provider = hello_obj
-        .get("provider")
-        .and_then(|v| v.as_str())
-        .unwrap_or("grok");
-    let keys_ok = (hello_obj.len() == 1 && hello_obj.contains_key("model"))
-        || (hello_obj.len() == 2
-            && hello_obj.contains_key("model")
-            && hello_obj.contains_key("provider"));
-    let hello_model = hello_obj
-        .get("model")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if !keys_ok
-        || hello_provider != provider
-        || !valid_model(provider, hello_model)
-        || hello_model == "offline"
-        || (ctx.selector.info.model != "default" && ctx.selector.info.model != hello_model)
-    {
-        pump.abort();
-        heartbeat.abort();
-        shutdown.abort(&computer).await;
-        return (false, handoff);
-    }
+    // What the hello may say depends on the carrier the host picked: a
+    // list of capabilities belongs to `seat/3` alone.
+    let (seat, chat_threads) =
+        match read_greeting(&hello_line, carrier == SeatCarrier::V3, &ctx.selector.info) {
+            Greeting::Hello { seat, chat_threads } => (seat, chat_threads),
+            // An explicit provider startup error: clean shutdown before the
+            // clock is enabled.
+            Greeting::StartupFailure(reason) => {
+                ctx.startup_failure = Some(reason);
+                ctx.stopping = true;
+                let closed = shutdown
+                    .finish_remote(&computer, chat_tx, pump, heartbeat)
+                    .await;
+                return (closed, handoff);
+            }
+            Greeting::Refused => {
+                pump.abort();
+                heartbeat.abort();
+                shutdown.abort(&computer).await;
+                return (false, handoff);
+            }
+        };
 
     // 2. Routine handoff (`begin1`/`part1`/`stage1`/`activate1` or `resume1`) + `route1`.
     let mut handoff = handoff;
@@ -2047,6 +2437,7 @@ async fn run_one_connection(
         key: ctx.key.clone(),
         revision: ctx.revision,
         chat_threads,
+        seat,
         computer: Arc::clone(&computer),
         chat_tx: Mutex::new(chat_tx),
         chat_rx: Mutex::new(chat_rx_buf),
@@ -2057,6 +2448,8 @@ async fn run_one_connection(
             n: 0,
             turns: std::mem::take(&mut ctx.turns),
             superseded: std::mem::take(&mut ctx.superseded),
+            pending: HashSet::new(),
+            queried: Vec::new(),
             owner_turn: None,
             interrupt_sent: false,
             active: false,
@@ -2066,6 +2459,8 @@ async fn run_one_connection(
         }),
         done_notify: Notify::new(),
         done_flag: std::sync::atomic::AtomicBool::new(false),
+        abandoned_notify: Notify::new(),
+        abandoned_flag: std::sync::atomic::AtomicBool::new(false),
     });
 
     let mut client_tasks: JoinSet<()> = JoinSet::new();
@@ -2075,6 +2470,7 @@ async fn run_one_connection(
     let clean_stop = loop {
         tokio::select! {
             _ = session.wait_done() => break true,
+            _ = session.wait_abandoned() => break false,
             _ = &mut pump => break false,
             _ = &mut heartbeat => break false,
             accept = listener.accept() => {
@@ -2566,7 +2962,48 @@ pub fn finish_offline_closed_handoff(root: &Path, state_dir: &Path, bot_hex: &st
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn spawn_test_session<W, CW, CR>(
+    info: RouteInfo,
+    light: bool,
+    key: String,
+    revision: i64,
+    computer: Arc<Computer<W>>,
+    chat_tx: CW,
+    chat_rx: CR,
+    handoff: Handoff,
+    ticket_path: PathBuf,
+) -> (ActiveTicket, tokio::task::JoinHandle<bool>)
+where
+    W: AsyncWrite + Unpin + Send + 'static,
+    CW: AsyncWrite + Unpin + Send + 'static,
+    CR: AsyncRead + Unpin + Send + 'static,
+{
+    spawn_test_session_on(
+        Seat::legacy(),
+        0,
+        info,
+        light,
+        key,
+        revision,
+        computer,
+        chat_tx,
+        chat_rx,
+        handoff,
+        ticket_path,
+    )
+    .await
+}
+
+/// A session past its hello, on a connection that negotiated `seat` and has
+/// carried `turns_before` turns. The handle resolves when the session ends:
+/// `true` when the Bot is moving home, `false` when the connection was given
+/// up.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn spawn_test_session_on<W, CW, CR>(
+    seat: Seat,
+    turns_before: u64,
     info: RouteInfo,
     light: bool,
     key: String,
@@ -2607,6 +3044,7 @@ where
         key,
         revision,
         chat_threads: false,
+        seat,
         computer,
         chat_tx: Mutex::new(chat_tx),
         chat_rx: Mutex::new(tokio::io::BufReader::new(chat_rx)),
@@ -2614,9 +3052,11 @@ where
         tools: None,
         worker_lock: Mutex::new(()),
         mutable: Mutex::new(SessionMutable {
-            n: 0,
+            n: turns_before,
             turns: HashSet::new(),
             superseded: HashSet::new(),
+            pending: HashSet::new(),
+            queried: Vec::new(),
             owner_turn: None,
             interrupt_sent: false,
             active: false,
@@ -2626,6 +3066,8 @@ where
         }),
         done_notify: Notify::new(),
         done_flag: std::sync::atomic::AtomicBool::new(false),
+        abandoned_notify: Notify::new(),
+        abandoned_flag: std::sync::atomic::AtomicBool::new(false),
     });
 
     let handle = tokio::spawn(async move {
@@ -2633,6 +3075,7 @@ where
         loop {
             tokio::select! {
                 _ = session.wait_done() => break,
+                _ = session.wait_abandoned() => break,
                 res = listener.accept() => {
                     if let Ok((stream, _)) = res {
                         let s = Arc::clone(&session);

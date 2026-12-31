@@ -16,6 +16,7 @@ bot-session = [
     "dep:koru-agent-accounts",
     "dep:koru-channel",
     "dep:koru-ipc",
+    "dep:koru-session-protocol",
     "dep:reqwest",
     "dep:toml",
     "tokio/io-std",
@@ -35,6 +36,9 @@ iroh = { workspace = true, optional = true }
 koru-agent-accounts = { path = "../koru-agent-accounts", optional = true }
 koru-channel = { path = "../koru-channel", optional = true }
 koru-ipc = { path = "../koru-ipc", optional = true }
+# The seat carrier contract (`cloud_seat`): the frames the helper exchanges
+# with a hosted Bot. Types and checks only.
+koru-session-protocol = { path = "../koru-session-protocol", optional = true }
 reqwest = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 koru-account-client = { path = "../koru-account-client" }

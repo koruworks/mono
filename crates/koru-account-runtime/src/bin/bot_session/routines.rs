@@ -1065,7 +1065,21 @@ impl Handoff {
     /// Pull the exported routine package from the idle guest (`export1`/`read1`),
     /// dry-run restore against `engine.db` inside a rolled-back transaction, and
     /// persist `phase = "incoming"` before releasing the guest.
-    pub async fn take<F, Fut>(&self, mut rpc: F, ticket: &Value) -> Result<(), String>
+    pub async fn take<F, Fut>(&self, rpc: F, ticket: &Value) -> Result<(), String>
+    where
+        F: FnMut(Vec<u8>) -> Fut,
+        Fut: Future<Output = Result<Vec<u8>, String>>,
+    {
+        let blob = self.fetch(rpc).await?;
+        self.keep(ticket, &blob)
+    }
+
+    /// The first half of [`Handoff::take`]: pull the package and prove that
+    /// it restores, writing nothing. A move home that also brings the seat's
+    /// receipts does this before it lets the seat release them, and
+    /// [`Handoff::keep`] after, so that nothing on disk says the Bot is
+    /// coming home while the seat can still refuse.
+    pub async fn fetch<F, Fut>(&self, mut rpc: F) -> Result<Vec<u8>, String>
     where
         F: FnMut(Vec<u8>) -> Fut,
         Fut: Future<Output = Result<Vec<u8>, String>>,
@@ -1102,8 +1116,13 @@ impl Handoff {
             check(snapshot(&tx, &self.scope)? == data)?;
             tx.rollback().map_err(|_| err("ROLLBACK failed"))?;
         }
-        self.save("incoming", ticket, &blob)?;
-        Ok(())
+        Ok(blob)
+    }
+
+    /// The second half of [`Handoff::take`]: persist the fetched package as
+    /// `phase = "incoming"`.
+    pub fn keep(&self, ticket: &Value, blob: &[u8]) -> Result<(), String> {
+        self.save("incoming", ticket, blob)
     }
 
     pub fn mark_closed(&self, ticket: &Value) -> Result<(), String> {

@@ -5358,6 +5358,7 @@ dependencies = [
  "koru-oauth-credentials",
  "koru-oauth-loopback",
  "koru-pairing",
+ "koru-session-protocol",
  "koru-sqlite",
  "koru-store-core",
  "koru-store-wire",

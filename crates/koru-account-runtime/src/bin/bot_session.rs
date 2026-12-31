@@ -11,6 +11,8 @@ mod protocol;
 mod route;
 #[path = "bot_session/routines.rs"]
 mod routines;
+#[path = "bot_session/seat.rs"]
+mod seat;
 #[path = "bot_session/tools.rs"]
 mod tools;
 
@@ -89,14 +91,36 @@ fn is_incompatible_helper_line(line: &str) -> bool {
         .is_some_and(|(expected, actual)| number(expected) && number(actual))
 }
 
+/// A session open the account service answered with a reason.
+#[derive(Debug)]
+struct SessionRefused {
+    /// The reason, as the Agent's wire names it.
+    code: &'static str,
+}
+
+impl std::fmt::Display for SessionRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the session was not admitted: {}", self.code)
+    }
+}
+
+impl std::error::Error for SessionRefused {}
+
 /// The request and the peer of an admitted session. Every other answer to a
-/// session open is a reason, and leaves this helper nothing to dial.
+/// session open is a reason, and leaves this helper nothing to dial; the
+/// error names the reason.
 fn admitted(result: AccountOperationResult) -> io::Result<(String, String)> {
     match result {
         AccountOperationResult::BotSession {
             request,
             outcome: BotSessionOutcome::Admitted { peer },
         } => Ok((request, peer)),
+        AccountOperationResult::BotSession { outcome, .. } => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            SessionRefused {
+                code: outcome.code(),
+            },
+        )),
         _ => Err(denied()),
     }
 }

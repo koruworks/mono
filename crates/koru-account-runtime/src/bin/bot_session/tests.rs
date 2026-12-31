@@ -455,11 +455,15 @@ fn only_an_admitted_session_is_a_peer_to_dial() {
         Outcome::BindingChanged,
         Outcome::Unavailable,
     ] {
+        let code = outcome.code();
         let result = AccountOperationResult::BotSession {
             request: "request".into(),
             outcome,
         };
-        assert!(admitted(result).is_err());
+        // The reason is not lost on the way: the error names it.
+        let error = admitted(result).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().ends_with(&format!(": {code}")), "{error}");
     }
     let (request, peer) = admitted(AccountOperationResult::BotSession {
         request: "request".into(),
@@ -1368,6 +1372,20 @@ fn viewer_identity_and_rpc_timeouts_match_computer_py() {
         carrier::rpc_timeout(2, b"read1 0", None),
         Duration::from_secs(20)
     );
+    // The four requests of the receipt export wait as long as the Routine
+    // transfer they run beside.
+    for request in [
+        "receipts1",
+        "receipt-read1 00000000-0000-4000-8000-0000000000d7 64",
+        "receipt-ack1 00000000-0000-4000-8000-0000000000d7 68",
+        "receipt-done1 00000000-0000-4000-8000-0000000000d7 57e676357a7e27b944e1e0073b562a9654becda47fa40febe3fdbad1af6311b4",
+    ] {
+        assert_eq!(
+            carrier::rpc_timeout(2, request.as_bytes(), None),
+            Duration::from_secs(20),
+            "{request}"
+        );
+    }
     assert_eq!(
         carrier::rpc_timeout(2, b"fixture-recycle", None),
         Duration::from_secs(12)
@@ -1900,3 +1918,10 @@ fn detached_child_does_not_hold_parent_stdout_pipe_open() {
         .stderr(Stdio::null())
         .status();
 }
+
+// ---------------------------------------------------------------------------
+// 7. The seat carrier against a guest that replays the contract's fixtures
+// ---------------------------------------------------------------------------
+
+#[path = "seat_tests.rs"]
+mod seat_carrier;

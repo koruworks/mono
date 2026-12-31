@@ -4,9 +4,12 @@
 //!
 //! Replaces both `cloud_peer.exe` and `computer.py` in-process while staying
 //! byte-for-byte wire-compatible with live Koru Cloud Pods:
-//! - Outer QUIC (`koru/compute/seat/2`) via `koru_network_iroh::bot_session::Dialer`
-//!   + `Carrier::forward` (which awaits the authenticated `b"closed"` uni-stream
-//!   receipt on clean shutdown).
+//! - Outer QUIC (`koru/compute/seat/3`, or `koru/compute/seat/2` when that is
+//!   all the host speaks) via `koru_network_iroh::bot_session::Dialer` and
+//!   `Carrier::forward` (which awaits the authenticated `b"closed"` uni-stream
+//!   receipt on clean shutdown). Which of the two the host picked travels
+//!   with the carrier as [`PoolCarrier::seat`]; the streams inside are the
+//!   same for both.
 //! - Inner QUIC (`koru/local-computer-preview/1`) tunneled as 2-byte big-endian
 //!   length-prefixed UDP datagrams over the outer bi-stream, carrying:
 //!   - bi-stream 1: control challenge/echo + ping
@@ -15,15 +18,15 @@
 //!   - bi-stream 3: `b"C"` prefix followed by newline-delimited chat JSONL.
 
 use super::{
-    Operation, authorize,
+    Operation, admitted, authorize,
     protocol::{hex_encode, random_bytes},
 };
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode,
     endpoint::{Connection, PortmapperConfig, RecvStream, SendStream, presets},
 };
-use koru_agent_wire::{AccountOperationResult, BotSessionIntent, BotSessionOutcome};
-use koru_network_iroh::bot_session::Dialer;
+use koru_agent_wire::BotSessionIntent;
+use koru_network_iroh::bot_session::{Dialer, SeatCarrier};
 use std::{
     io,
     net::{Ipv4Addr, SocketAddr},
@@ -79,9 +82,22 @@ pub fn rpc_timeout(serial: u64, data: &[u8], boot_remaining: Option<Duration>) -
         return boot_remaining.unwrap_or(Duration::from_secs(8));
     }
     let verb = data.split(|&b| b == b' ').next().unwrap_or(data);
+    // The four requests of the receipt export wait as long as the Routine
+    // transfer's: the guest reads rows from disk, and on the last one lets
+    // go of them.
     if matches!(
         verb,
-        b"stop?" | b"part1" | b"stage1" | b"activate1" | b"export1" | b"read1" | b"continue1"
+        b"stop?"
+            | b"part1"
+            | b"stage1"
+            | b"activate1"
+            | b"export1"
+            | b"read1"
+            | b"continue1"
+            | b"receipts1"
+            | b"receipt-read1"
+            | b"receipt-ack1"
+            | b"receipt-done1"
     ) {
         return Duration::from_secs(20);
     }
@@ -716,11 +732,14 @@ pub struct PoolCarrier {
     pub disp_rx: RecvStream,
     pub chat_tx: SendStream,
     pub chat_rx: RecvStream,
+    /// The seat carrier the host picked, which decides what the guest's
+    /// first chat line may say.
+    pub seat: SeatCarrier,
     pub shutdown: PoolShutdown,
 }
 
 impl PoolCarrier {
-    /// Dial the Koru Cloud Pod over `koru/compute/seat/2`, tunnel the inner
+    /// Dial the Koru Cloud Pod over the seat carrier, tunnel the inner
     /// `koru/local-computer-preview/1` QUIC session in-process, verify the
     /// 8-byte VNC/LightVM1 greeting, and return the live carrier.
     pub async fn connect(
@@ -759,27 +778,25 @@ impl PoolCarrier {
         let client_key = dialer.public_key();
         let selector_auth = selector.clone();
         let auth_wait = remaining()?.min(Duration::from_secs(30));
-        let AccountOperationResult::BotSession {
-            request,
-            outcome: BotSessionOutcome::Admitted { peer },
-        } = timeout(
-            auth_wait,
-            tokio::task::spawn_blocking(move || {
-                authorize(Operation::Connect {
-                    intent,
-                    desktop,
-                    selector: selector_auth,
-                    client: client_key,
-                    pod_id: None,
-                })
-            }),
-        )
-        .await
-        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
-        .map_err(|_| io::Error::other("authorize task failed"))??
-        else {
-            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
-        };
+        // Any answer but an admission is a reason, kept by name in the
+        // error, and leaves nothing to dial.
+        let (request, peer) = admitted(
+            timeout(
+                auth_wait,
+                tokio::task::spawn_blocking(move || {
+                    authorize(Operation::Connect {
+                        intent,
+                        desktop,
+                        selector: selector_auth,
+                        client: client_key,
+                        pod_id: None,
+                    })
+                }),
+            )
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+            .map_err(|_| io::Error::other("authorize task failed"))??,
+        )?;
 
         let outer = timeout(
             remaining()?,
@@ -787,6 +804,7 @@ impl PoolCarrier {
         )
         .await
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        let seat = outer.seat();
 
         let (mut to_outer_w, to_outer_r) = tokio::io::duplex(262_144);
         let (from_outer_w, mut from_outer_r) = tokio::io::duplex(262_144);
@@ -908,6 +926,7 @@ impl PoolCarrier {
                     disp_rx,
                     chat_tx,
                     chat_rx,
+                    seat,
                     shutdown: PoolShutdown {
                         echo,
                         inner_conn,
