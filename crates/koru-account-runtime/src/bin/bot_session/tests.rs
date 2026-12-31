@@ -477,6 +477,345 @@ fn only_an_admitted_session_is_a_peer_to_dial() {
 }
 
 // ---------------------------------------------------------------------------
+// 1c. Which protocol a session open names, and a Pod that is not running
+// ---------------------------------------------------------------------------
+
+/// One request of this helper, as the Agent receives it.
+fn asked(id: u64, command: AccountCommand) -> Vec<u8> {
+    frame::encode(
+        FRAME_VERSION,
+        &FromShell::Request {
+            id,
+            body: Request::Account {
+                command,
+                expected_owner_scope: (id == 2 || id == 4).then_some(3),
+            },
+        },
+    )
+    .unwrap()
+}
+
+/// Everything this helper writes for a session open that asked the listing
+/// `pages` times first, with the open naming `protocol`.
+fn open_written(operation: &Operation, after: &[Option<&str>], protocol: Option<u32>) -> Vec<u8> {
+    let Operation::Connect {
+        intent,
+        desktop,
+        selector,
+        client,
+        pod_id,
+    } = operation
+    else {
+        panic!("a session open");
+    };
+    let mut written = frame::encode(
+        FRAME_VERSION,
+        &ShellHello {
+            product: "koru-bot-session".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            protocol_version: PROTOCOL_VERSION,
+        },
+    )
+    .unwrap();
+    written.extend(asked(1, AccountCommand::Status));
+    for after in after {
+        written.extend(asked(
+            4,
+            AccountCommand::ListBotPods {
+                account: "account".into(),
+                after: after.map(str::to_owned),
+            },
+        ));
+    }
+    written.extend(asked(
+        2,
+        AccountCommand::OpenBotSession {
+            account: "account".into(),
+            intent: *intent,
+            desktop: *desktop,
+            selector: selector.clone(),
+            client: client.clone(),
+            pod_id: pod_id.clone(),
+            protocol,
+            wake: false,
+            wake_reason: None,
+            chat_claim_id: None,
+        },
+    ));
+    written.extend(asked(3, AccountCommand::Status));
+    written
+}
+
+/// What an Agent answers a session open with, having first answered each
+/// listing in `listings`.
+fn agent_answers(listings: Vec<AccountOperationResult>) -> Vec<u8> {
+    let status = |id| FromAgent::Response {
+        id,
+        body: Response::Account {
+            state: AccountState {
+                active_scope: 3,
+                active_account_id: Some("account".into()),
+                stage: AccountStage::SignedIn,
+                ..Default::default()
+            },
+        },
+    };
+    let mut frames = vec![status(1)];
+    for (index, result) in listings.into_iter().enumerate() {
+        let generation = 20 + index as u64;
+        frames.push(FromAgent::Response {
+            id: 4,
+            body: Response::AccountQueued {
+                owner_scope: 3,
+                generation,
+            },
+        });
+        frames.push(FromAgent::Push {
+            body: Push::AccountResult {
+                owner_scope: 3,
+                generation,
+                result,
+            },
+        });
+    }
+    frames.push(FromAgent::Response {
+        id: 2,
+        body: Response::AccountQueued {
+            owner_scope: 3,
+            generation: 7,
+        },
+    });
+    frames.push(FromAgent::Push {
+        body: Push::AccountResult {
+            owner_scope: 3,
+            generation: 7,
+            result: AccountOperationResult::BotSession {
+                request: "request".into(),
+                outcome: BotSessionOutcome::Admitted {
+                    peer: "peer".into(),
+                },
+            },
+        },
+    });
+    frames.push(status(3));
+    let mut stream = frame::encode(
+        FRAME_VERSION,
+        &AgentGreeting::Welcome(Box::new(AgentWelcome {
+            agent_version: "fixture".into(),
+            protocol_version: PROTOCOL_VERSION,
+            device_id: "device".into(),
+            instance_id: "boot".into(),
+            sync: Default::default(),
+        })),
+    )
+    .unwrap();
+    for message in frames {
+        stream.extend(frame::encode(FRAME_VERSION, &message).unwrap());
+    }
+    stream
+}
+
+const POD: &str = "00000000-0000-4000-8000-000000000001";
+
+fn listed(id: &str, bots: &[String], protocol_version: Option<u32>) -> koru_agent_wire::BotPod {
+    koru_agent_wire::BotPod {
+        id: id.into(),
+        bots: bots.to_vec(),
+        status: "online".into(),
+        protocol_version,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_session_open_names_protocol_4_only_for_a_pod_the_listing_says_speaks_it() {
+    let named = Operation::Connect {
+        intent: BotSessionIntent::Login,
+        desktop: false,
+        selector: "m1.fixture".into(),
+        client: "a".repeat(64),
+        pod_id: Some(POD.into()),
+    };
+    for (reported, sent) in [
+        (Some(4), Some(4)),
+        // A protocol 3 Pod and a Pod whose service reports no version get
+        // the request they always got.
+        (Some(3), None),
+        (None, None),
+        // A number this helper does not know is not protocol 4 either.
+        (Some(5), None),
+    ] {
+        let mut written = Vec::new();
+        let pods = vec![listed(POD, &[], reported)];
+        let answer = agent_answers(vec![AccountOperationResult::BotPods { pods }]);
+        assert!(exchange(&answer[..], &mut written, clone_of(&named)).is_ok());
+        assert_eq!(written, open_written(&named, &[None], sent), "{reported:?}");
+    }
+
+    // A listing that does not hold the Pod, and one that could not be read,
+    // say nothing about it: the open is the one every service answers.
+    for listing in [
+        AccountOperationResult::BotPods {
+            pods: vec![listed("00000000-0000-4000-8000-000000000002", &[], Some(4))],
+        },
+        AccountOperationResult::Cancelled,
+    ] {
+        let mut written = Vec::new();
+        let answer = agent_answers(vec![listing]);
+        assert!(exchange(&answer[..], &mut written, clone_of(&named)).is_ok());
+        assert_eq!(written, open_written(&named, &[None], None));
+    }
+}
+
+#[test]
+fn an_open_that_names_no_pod_asks_about_the_pod_that_hosts_the_bot() {
+    use protocol::{ParsedRequest, parse_request};
+    let selector = sample_selector("m1", "claude", "default", "");
+    let ParsedRequest::Move(parsed) = parse_request(&selector).unwrap() else {
+        panic!("a move selector");
+    };
+    let bot = Uuid::parse_str(&parsed.info.bot).unwrap().to_string();
+    let rejoining = Operation::Connect {
+        intent: BotSessionIntent::Rejoin,
+        desktop: false,
+        selector,
+        client: "a".repeat(64),
+        pod_id: None,
+    };
+
+    // The Bot lives on a protocol 4 Pod: the open says so.
+    let mut written = Vec::new();
+    let pods = vec![
+        listed("00000000-0000-4000-8000-000000000002", &[], Some(3)),
+        listed(POD, std::slice::from_ref(&bot), Some(4)),
+    ];
+    let answer = agent_answers(vec![AccountOperationResult::BotPods { pods }]);
+    assert!(exchange(&answer[..], &mut written, clone_of(&rejoining)).is_ok());
+    assert_eq!(written, open_written(&rejoining, &[None], Some(4)));
+
+    // It lives on a protocol 3 Pod, or on none yet (a first move, where the
+    // service picks the Pod): today's request, byte for byte.
+    for pods in [
+        vec![listed(POD, std::slice::from_ref(&bot), Some(3))],
+        vec![listed(POD, &[], Some(4))],
+        Vec::new(),
+    ] {
+        let mut written = Vec::new();
+        let answer = agent_answers(vec![AccountOperationResult::BotPods { pods }]);
+        assert!(exchange(&answer[..], &mut written, clone_of(&rejoining)).is_ok());
+        assert_eq!(written, open_written(&rejoining, &[None], None));
+    }
+
+    // A full page that does not hold the Bot is followed by the next one.
+    let page: Vec<_> = (0..64)
+        .map(|n| {
+            listed(
+                &format!("00000000-0000-4000-8000-0000000001{n:02x}"),
+                &[],
+                Some(3),
+            )
+        })
+        .collect();
+    let last = page.last().unwrap().id.clone();
+    let mut written = Vec::new();
+    let answer = agent_answers(vec![
+        AccountOperationResult::BotPods { pods: page },
+        AccountOperationResult::BotPods {
+            pods: vec![listed(POD, std::slice::from_ref(&bot), Some(4))],
+        },
+    ]);
+    assert!(exchange(&answer[..], &mut written, clone_of(&rejoining)).is_ok());
+    assert_eq!(
+        written,
+        open_written(&rejoining, &[None, Some(&last)], Some(4))
+    );
+
+    // A selector that names no Bot asks nothing first, as before.
+    let mut written = Vec::new();
+    let answer = agent_answers(Vec::new());
+    assert!(exchange(&answer[..], &mut written, rejoin()).is_ok());
+    assert_eq!(written, open_written(&rejoin(), &[], None));
+}
+
+fn clone_of(operation: &Operation) -> Operation {
+    match operation {
+        Operation::Connect {
+            intent,
+            desktop,
+            selector,
+            client,
+            pod_id,
+        } => Operation::Connect {
+            intent: *intent,
+            desktop: *desktop,
+            selector: selector.clone(),
+            client: client.clone(),
+            pod_id: pod_id.clone(),
+        },
+        Operation::List { expected, after } => Operation::List {
+            expected: expected.clone(),
+            after: after.clone(),
+        },
+    }
+}
+
+#[test]
+fn a_pod_that_sleeps_or_is_waking_is_told_apart_from_every_other_refusal() {
+    let refused = |outcome| {
+        admitted(AccountOperationResult::BotSession {
+            request: "request".into(),
+            outcome,
+        })
+        .unwrap_err()
+    };
+    assert_eq!(
+        pod_resting(&refused(BotSessionOutcome::Sleeping)),
+        Some("sleeping")
+    );
+    assert_eq!(
+        pod_resting(&refused(BotSessionOutcome::Waking)),
+        Some("waking")
+    );
+    // Every other answer keeps the host's reconnect schedule as it was. An
+    // account asked too often reads `unavailable`, which is one of them.
+    for outcome in [
+        BotSessionOutcome::InUse,
+        BotSessionOutcome::Held,
+        BotSessionOutcome::Capacity,
+        BotSessionOutcome::Conflict,
+        BotSessionOutcome::WakeFailed,
+        BotSessionOutcome::CapabilityUnverified,
+        BotSessionOutcome::ExecutableUnverified,
+        BotSessionOutcome::BindingChanged,
+        BotSessionOutcome::Unavailable,
+    ] {
+        assert_eq!(pod_resting(&refused(outcome)), None);
+    }
+    assert_eq!(pod_resting(&denied()), None);
+    assert_eq!(pod_resting(&io::Error::from(io::ErrorKind::TimedOut)), None);
+
+    // The host says which answer it got, in its line and in its exit code,
+    // and neither collides with a code that already means something else.
+    assert_eq!(route::map_host_status_event("sleeping"), Some(8));
+    assert_eq!(route::map_host_status_event("waking"), Some(9));
+    assert_eq!(route::resting_exit("sleeping"), 8);
+    assert_eq!(route::resting_exit("waking"), 9);
+    for event in [
+        "ready",
+        "busy",
+        "held",
+        "unavailable",
+        "integration",
+        "provider-start",
+        "model-failed",
+        "model-timeout",
+    ] {
+        let code = route::map_host_status_event(event).unwrap();
+        assert!(code != 8 && code != 9, "{event}");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 2. Protocol: selector parsing, HMAC proofs, tickets, siblings, file locks
 // ---------------------------------------------------------------------------
 

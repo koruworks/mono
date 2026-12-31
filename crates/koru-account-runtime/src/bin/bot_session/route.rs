@@ -2023,6 +2023,8 @@ struct HostContext {
     stopping: bool,
     busy: bool,
     needs_signin: bool,
+    /// The session open was answered `sleeping` or `waking`: which one.
+    resting: Option<&'static str>,
     startup_failure: Option<String>,
     turns: HashSet<String>,
     superseded: HashSet<String>,
@@ -2061,6 +2063,7 @@ impl HostContext {
             stopping: false,
             busy: false,
             needs_signin: false,
+            resting: None,
             startup_failure: None,
             turns: HashSet::new(),
             superseded: HashSet::new(),
@@ -2238,14 +2241,14 @@ async fn run_one_connection(
 ) -> (bool, Handoff) {
     let boot_deadline = Instant::now() + BOOT_BUDGET;
     let title = viewer_identity(&ctx.bot_name, ctx.bot_avatar);
-    let Ok(PoolCarrier {
+    let PoolCarrier {
         computer,
         disp_rx,
         chat_tx,
         chat_rx,
         seat: carrier,
         shutdown,
-    }) = PoolCarrier::connect(
+    } = match PoolCarrier::connect(
         ctx.selector.canonical.clone(),
         ctx.selector.light,
         ctx.rejoining,
@@ -2254,8 +2257,14 @@ async fn run_one_connection(
         boot_deadline,
     )
     .await
-    else {
-        return (false, handoff);
+    {
+        Ok(carrier) => carrier,
+        Err(error) => {
+            // A Pod that sleeps or is on its way up is not a broken
+            // connection: trying again would only spend session opens.
+            ctx.resting = super::pod_resting(&error);
+            return (false, handoff);
+        }
     };
 
     let pump = tokio::spawn(Arc::clone(&computer).pump(disp_rx));
@@ -2612,6 +2621,7 @@ pub async fn run_host(
             || ctx.stopping
             || ctx.startup_failure.is_some()
             || ctx.needs_signin
+            || ctx.resting.is_some()
         {
             break session_ok;
         }
@@ -2646,7 +2656,18 @@ pub async fn run_host(
         }
     };
 
-    let code = if ctx.issued.is_some() && !ctx.ready {
+    let code = if let Some(outcome) = ctx.resting {
+        // A Bot that was moving for the first time stays on this device:
+        // nothing was admitted, so the reservation is let go. A Bot that
+        // already lives on that Pod keeps its placement and is attached
+        // again once the Pod runs.
+        if ctx.issued.is_none() && ctx.release(&mut handoff).is_err() {
+            2
+        } else {
+            emit_final(outcome);
+            resting_exit(outcome)
+        }
+    } else if ctx.issued.is_some() && !ctx.ready {
         2
     } else if ok && ctx.ready && ctx.stopping {
         if let Some(ref issued) = ctx.issued
@@ -2695,10 +2716,21 @@ pub async fn run_host(
         2
     };
 
-    if ctx.installed && !ctx.ready {
+    if ctx.installed && !ctx.ready && ctx.resting.is_none() {
         emit_final("held");
     }
     code
+}
+
+/// The exit code of a host that stopped attaching because its Pod sleeps
+/// (8) or is on its way up (9). Koru reads it to wait for the Pod listing
+/// to say the Pod runs, instead of starting the host again.
+pub(crate) const fn resting_exit(outcome: &str) -> u8 {
+    if matches!(outcome.as_bytes(), b"waking") {
+        9
+    } else {
+        8
+    }
 }
 
 /// Entry point for `koru-bot-session rejoin-pool <bot_hex>`.
@@ -2760,6 +2792,7 @@ pub fn map_host_status_event(event: &str) -> Option<u8> {
         "unavailable" => Some(3),
         "integration" => Some(6),
         "provider-start" | "model-failed" | "model-timeout" => Some(7),
+        "sleeping" | "waking" => Some(resting_exit(event)),
         _ => None,
     }
 }

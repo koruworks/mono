@@ -106,6 +106,17 @@ impl std::fmt::Display for SessionRefused {
 
 impl std::error::Error for SessionRefused {}
 
+/// Which of the two answers that mean "this Pod is not running now" a failed
+/// session open carried, if either: `sleeping` or `waking`.
+///
+/// Nothing here wakes a Pod, so asking again changes nothing and spends one
+/// of the few session opens an account has. A host that reads this stops
+/// attaching and says which answer it got.
+pub(crate) fn pod_resting(error: &io::Error) -> Option<&'static str> {
+    let refused = error.get_ref()?.downcast_ref::<SessionRefused>()?;
+    matches!(refused.code, "sleeping" | "waking").then_some(refused.code)
+}
+
 /// The request and the peer of an admitted session. Every other answer to a
 /// session open is a reason, and leaves this helper nothing to dial; the
 /// error names the reason.
@@ -197,9 +208,54 @@ fn exchange(
         return Err(incompatible(welcome.protocol_version));
     }
     send(&mut w, AccountCommand::Status, None, 1)?;
-    let mut current = None;
+    let mut current: Option<(u64, String)> = None;
     let mut generation = None;
     let mut answer = None;
+    // The listing asked before a session is opened, to learn which protocol
+    // the Pod being opened speaks: its generation, and the pages read. That
+    // Pod is the one the caller named, or else the one that hosts the Bot
+    // the selector is for. A Bot no Pod hosts yet has none to ask about.
+    let mut probe = None;
+    let mut pages = 0u8;
+    let hosted = match &operation {
+        Operation::Connect {
+            pod_id: None,
+            selector,
+            ..
+        } => match protocol::parse_request(selector) {
+            Ok(protocol::ParsedRequest::Move(parsed)) => {
+                uuid::Uuid::parse_str(&parsed.info.bot).ok()
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    // The session open. `protocol` is 4 only for a Pod whose listing says it
+    // speaks protocol 4. A protocol 3 Pod, a listing with no version, a Pod
+    // the listing does not hold and an open with no Pod named all send the
+    // request every service already answers, byte for byte. Nothing here
+    // wakes a Pod or claims a chat.
+    let open = |account: &str, protocol: Option<u32>| match &operation {
+        Operation::Connect {
+            intent,
+            desktop,
+            selector,
+            client,
+            pod_id,
+        } => Ok(AccountCommand::OpenBotSession {
+            account: account.to_owned(),
+            intent: *intent,
+            desktop: *desktop,
+            selector: selector.clone(),
+            client: client.clone(),
+            pod_id: pod_id.clone(),
+            protocol,
+            wake: false,
+            wake_reason: None,
+            chat_claim_id: None,
+        }),
+        Operation::List { .. } => Err(denied()),
+    };
     for _ in 0..128 {
         match receive::<FromAgent>(&mut r)? {
             FromAgent::Response {
@@ -208,43 +264,86 @@ fn exchange(
             } if current.is_none() && state.stage == AccountStage::SignedIn => {
                 let account = state.active_account_id.ok_or_else(denied)?;
                 current = Some((state.active_scope, account.clone()));
-                send(
-                    &mut w,
-                    match &operation {
-                        Operation::List { expected, after }
-                            if Some(expected) == current.as_ref() =>
-                        {
+                let (command, id) = match &operation {
+                    Operation::List { expected, after } if Some(expected) == current.as_ref() => (
+                        AccountCommand::ListBotPods {
+                            account,
+                            after: after.clone(),
+                        },
+                        2,
+                    ),
+                    // The listing is a read. It costs no session open.
+                    Operation::Connect { pod_id, .. } if pod_id.is_some() || hosted.is_some() => (
+                        AccountCommand::ListBotPods {
+                            account,
+                            after: None,
+                        },
+                        4,
+                    ),
+                    Operation::Connect { .. } => (open(&account, None)?, 2),
+                    _ => return Err(denied()),
+                };
+                send(&mut w, command, Some(state.active_scope), id)?;
+            }
+            FromAgent::Response {
+                id: 4,
+                body:
+                    Response::AccountQueued {
+                        owner_scope,
+                        generation: g,
+                    },
+            } if current.as_ref().map(|v| v.0) == Some(owner_scope)
+                && probe.is_none()
+                && generation.is_none() =>
+            {
+                probe = Some(g);
+            }
+            FromAgent::Push {
+                body:
+                    Push::AccountResult {
+                        owner_scope,
+                        generation: g,
+                        result,
+                    },
+            } if probe == Some(g) && current.as_ref().map(|v| v.0) == Some(owner_scope) => {
+                probe = None;
+                let (scope, account) = current.clone().ok_or_else(denied)?;
+                let Operation::Connect { pod_id: named, .. } = &operation else {
+                    return Err(denied());
+                };
+                // A listing that failed says nothing about the Pod.
+                let pods = match result {
+                    AccountOperationResult::BotPods { pods } => pods,
+                    _ => Vec::new(),
+                };
+                let found = pods.iter().find(|pod| match named {
+                    Some(id) => &pod.id == id,
+                    None => pod
+                        .bots
+                        .iter()
+                        .any(|bot| hosted.is_some() && uuid::Uuid::parse_str(bot).ok() == hosted),
+                });
+                let (command, id) = match (found, pods.last()) {
+                    (Some(pod), _) => (
+                        open(
+                            &account,
+                            pod.protocol_version.filter(|version| *version == 4),
+                        )?,
+                        2,
+                    ),
+                    (None, Some(last)) if pods.len() >= 64 && pages < 8 => {
+                        pages += 1;
+                        (
                             AccountCommand::ListBotPods {
                                 account,
-                                after: after.clone(),
-                            }
-                        }
-                        Operation::Connect {
-                            intent,
-                            desktop,
-                            selector,
-                            client,
-                            pod_id,
-                        } => AccountCommand::OpenBotSession {
-                            account,
-                            intent: *intent,
-                            desktop: *desktop,
-                            selector: selector.clone(),
-                            client: client.clone(),
-                            pod_id: pod_id.clone(),
-                            // The protocol 4 additions stay unset until a
-                            // caller wakes a Pod or claims a chat: this is
-                            // the request every service already answers.
-                            protocol: None,
-                            wake: false,
-                            wake_reason: None,
-                            chat_claim_id: None,
-                        },
-                        _ => return Err(denied()),
-                    },
-                    Some(state.active_scope),
-                    2,
-                )?;
+                                after: Some(last.id.clone()),
+                            },
+                            4,
+                        )
+                    }
+                    (None, _) => (open(&account, None)?, 2),
+                };
+                send(&mut w, command, Some(scope), id)?;
             }
             FromAgent::Response {
                 id: 2,
