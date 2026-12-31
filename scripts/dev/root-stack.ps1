@@ -122,8 +122,7 @@ function Get-FileSha256([string] $Path) {
     }
 }
 
-function Install-BotSessionHelper([string] $Source, [string] $Directory) {
-    $target = Join-Path $Directory 'koru-bot-session.exe'
+function Remove-RetiredBotSessionHelpers([string] $Directory) {
     # A live connection can keep its previous image mapped across rebuilds.
     # Retire only our own backups, retrying locked ones on the next launch.
     foreach ($file in Get-ChildItem -LiteralPath $Directory -File -Filter 'koru-bot-session.exe.*.old') {
@@ -131,6 +130,37 @@ function Install-BotSessionHelper([string] $Source, [string] $Directory) {
             Remove-Item -LiteralPath $file.FullName -ErrorAction SilentlyContinue
         }
     }
+}
+
+function Move-LiveBotSessionHelperAside([string] $Directory) {
+    # **A Bot in the cloud outlives the window and the Agent on purpose.** Its
+    # resident `koru-bot-session host` stays connected after both have stopped,
+    # and a root that is not isolated runs the helper straight from the build
+    # directory. Cargo removes the old image before it places the new one, and
+    # Windows refuses to remove an image that is running, so once the helper's
+    # source changed every launch ended in "failed to remove file ... Access is
+    # denied" until the Bots were moved home. Windows does allow renaming a
+    # running image: move it aside, and the connected Bots keep the helper they
+    # started while Cargo places the new one beside it.
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container)) { return }
+    Remove-RetiredBotSessionHelpers $Directory
+    $target = Join-Path $Directory 'koru-bot-session.exe'
+    if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { return }
+    try {
+        # Asking for the file to ourselves is refused exactly when it is running.
+        [IO.File]::Open($target, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None).Dispose()
+        return
+    } catch {
+        # Running. A file we cannot open for another reason cannot be replaced
+        # either, and the rename below then says why.
+    }
+    [IO.File]::Move($target, "$target.$([Guid]::NewGuid().ToString('N')).old")
+    Write-Host "[Koru] a Bot in the cloud is using the Bot session helper; it keeps the one it started"
+}
+
+function Install-BotSessionHelper([string] $Source, [string] $Directory) {
+    $target = Join-Path $Directory 'koru-bot-session.exe'
+    Remove-RetiredBotSessionHelpers $Directory
     $installed = Test-Path -LiteralPath $target -PathType Leaf
     if ($installed -and (Get-FileSha256 $Source) -eq (Get-FileSha256 $target)) {
         return
@@ -416,6 +446,7 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "the root stack did not build (close any Koru window using this debug binary and retry)"
         }
+        Move-LiveBotSessionHelperAside $buildBin
         & cargo build --target-dir (Split-Path -Parent $buildBin) -p koru-account-runtime --features bot-session --bin koru-bot-session
         if ($LASTEXITCODE -ne 0) {
             throw "The Bot session helper did not build."

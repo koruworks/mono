@@ -192,6 +192,34 @@ class RootArguments(unittest.TestCase):
         self.assertIn("koru-bot-session", self.calls("cargo")[-1])
         self.assertEqual((out / "koru-bot-session.exe").read_bytes(), b"new")
 
+    def test_default_root_rebuilds_the_helper_while_a_cloud_bot_runs_it(self):
+        # The default root runs the helper from the build directory itself. A
+        # Bot in the cloud keeps one alive after the window and the Agent stop,
+        # and Cargo cannot remove an image that is running.
+        build = self.repo / "target/debug"
+        build.mkdir(parents=True)
+        helper = build / "koru-bot-session.exe"
+        # sort waits on stdin and lets us prove the old process survives.
+        shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/sort.exe", helper)
+        with subprocess.Popen([str(helper)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              creationflags=subprocess.CREATE_NO_WINDOW) as live:
+            try:
+                self.assert_ok(self.run_launcher("root"))
+                # Out of Cargo's way by the time it ran, and still running.
+                self.assertFalse(helper.exists())
+                self.assertEqual(len(list(build.glob("koru-bot-session.exe.*.old"))), 1)
+                self.assertIn("koru-bot-session", self.calls("cargo")[-1])
+                self.assertIsNone(live.poll())
+            finally:
+                output, _ = live.communicate(b"live\r\n", timeout=5)
+        self.assertEqual(output.strip(), b"live")
+        # Nothing runs it now: the next launch retires what was moved aside
+        # and leaves a helper nobody is using where Cargo put it.
+        helper.write_bytes(b"new")
+        self.assert_ok(self.run_launcher("root"))
+        self.assertEqual(list(build.glob("koru-bot-session.exe.*")), [])
+        self.assertEqual(helper.read_bytes(), b"new")
+
     def test_spaces_metacharacters_and_trailing_slash_in_either_order(self):
         path = str(self.repo / "data !&%TEST_BRANCH%^ space") + "\\"
         self.env["CARGO_TARGET_DIR"] = "custom target"
