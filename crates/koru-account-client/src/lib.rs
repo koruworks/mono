@@ -284,6 +284,7 @@ pub struct AccountClient {
     browser_origin: Option<String>,
     diagnostics: Arc<diagnostics::Diagnostics>,
     regional_credentials: Option<koru_account_session::RegionalCredentialPolicy>,
+    pod_list_form: Arc<compute::PodListForm>,
 }
 
 impl AccountClient {
@@ -293,6 +294,7 @@ impl AccountClient {
             browser_origin: None,
             diagnostics: Arc::default(),
             regional_credentials: None,
+            pod_list_form: Arc::default(),
         })
     }
 
@@ -302,6 +304,7 @@ impl AccountClient {
             browser_origin: None,
             diagnostics: Arc::default(),
             regional_credentials: None,
+            pod_list_form: Arc::default(),
         }
     }
 

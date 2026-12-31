@@ -10,7 +10,8 @@
 //! - **Listing.** `POST /v1/account/compute/pods?capacity=1&power=1` takes
 //!   the body the listing always took. A service that does not know
 //!   `power=1` answers `400`; [`AccountClient::bot_pods`] then asks with
-//!   `?capacity=1`, then with no query, then without `assignments`. A row is
+//!   `?capacity=1`, then with no query, then without `assignments`, and for
+//!   the next ten minutes begins with the form that was answered. A row is
 //!   the capacity row plus the fields of [`Pod`] from `protocol_version` on,
 //!   and `status` may also be `sleeping` or `waking`.
 //! - **Session open.** `POST /v1/account/compute/sessions/{request}` may add
@@ -465,45 +466,125 @@ fn is_bad_request<T>(result: &Result<T, ClientError>) -> bool {
     )
 }
 
+/// The forms of the Pod list request, newest first: the path, and whether
+/// the body asks for `assignments`. Each asks for less than the one before
+/// it, and a service that does not know what was asked answers 400 Bad
+/// Request: `power=1` is protocol 4, `capacity=1` the capacity telemetry
+/// before it (both need `inventory: true`), older services reject any query
+/// string, and the oldest reject `assignments`.
+const POD_LIST_FORMS: [(&str, bool); 4] = [
+    ("/v1/account/compute/pods?capacity=1&power=1", true),
+    ("/v1/account/compute/pods?capacity=1", true),
+    ("/v1/account/compute/pods", true),
+    ("/v1/account/compute/pods", false),
+];
+
+/// How long the form a service last accepted is asked first. A service is
+/// upgraded while the app runs, so after this long the newest form is asked
+/// again.
+const POD_LIST_FORM_KEPT: Duration = Duration::from_secs(600);
+
+/// **The Pod list form the service last accepted**, so a read of the list
+/// does not begin with a request the service is known to refuse. Without it
+/// every read from a service one protocol behind cost a refused request
+/// first (33 of 33 reads in the first hands-on test, 2026-12-31).
+///
+/// Every clone of a client shares it. It lives in memory only, and holds
+/// nothing while the service takes the newest form.
+#[derive(Debug)]
+pub(crate) struct PodListForm {
+    kept: Duration,
+    accepted: std::sync::Mutex<Option<(usize, std::time::Instant)>>,
+}
+
+impl Default for PodListForm {
+    fn default() -> Self {
+        Self {
+            kept: POD_LIST_FORM_KEPT,
+            accepted: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl PodListForm {
+    fn held(&self) -> std::sync::MutexGuard<'_, Option<(usize, std::time::Instant)>> {
+        self.accepted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The form to ask first: the one last accepted while that is recent,
+    /// otherwise the newest.
+    fn first(&self) -> usize {
+        let mut held = self.held();
+        match *held {
+            Some((form, since)) if since.elapsed() < self.kept => form,
+            _ => {
+                *held = None;
+                0
+            }
+        }
+    }
+
+    /// The service answered this form. The time is that of the first answer:
+    /// a list that is read often must still come back to the newest form.
+    fn accepted(&self, form: usize) {
+        let mut held = self.held();
+        if form == 0 {
+            *held = None;
+        } else if held.map(|(known, _)| known) != Some(form) {
+            *held = Some((form, std::time::Instant::now()));
+        }
+    }
+
+    fn forget(&self) {
+        *self.held() = None;
+    }
+}
+
 impl AccountClient {
+    /// A client that keeps an accepted Pod list form for `kept` instead of
+    /// the ten minutes a real one does.
+    #[cfg(test)]
+    fn keeping_pod_list_form_for(mut self, kept: Duration) -> Self {
+        self.pod_list_form = Arc::new(PodListForm {
+            kept,
+            accepted: std::sync::Mutex::new(None),
+        });
+        self
+    }
+
     pub fn bot_pods(
         &self,
         authorization: &AccountAuthorization<'_>,
         after: Option<ReadUuid>,
     ) -> Result<Vec<Pod>, ClientError> {
-        let page = |path: &str, body: serde_json::Value| {
+        let ask = |form: usize| -> Result<Vec<Pod>, ClientError> {
+            let (path, assignments) = POD_LIST_FORMS[form];
+            let body = if assignments {
+                serde_json::json!({"after": after, "inventory": true, "assignments": true})
+            } else {
+                serde_json::json!({"after": after, "inventory": true})
+            };
             self.send_json_at(RouteId::CreateProfile, path.into(), &body, authorization)
         };
-        let with_assignments = serde_json::json!({
-            "after": after, "inventory": true, "assignments": true
-        });
-        // Each step asks for less, and a service that does not know what was
-        // asked answers 400 Bad Request: `power=1` is protocol 4, `capacity=1`
-        // the capacity telemetry before it (both need `inventory: true`),
-        // older services reject any query string, and the oldest reject
-        // `assignments`. Fall back cleanly across every boundary during a
-        // rolling upgrade.
-        let mut pods: Result<Vec<Pod>, ClientError> = page(
-            "/v1/account/compute/pods?capacity=1&power=1",
-            with_assignments.clone(),
-        );
-        for (path, body) in [
-            (
-                "/v1/account/compute/pods?capacity=1",
-                with_assignments.clone(),
-            ),
-            ("/v1/account/compute/pods", with_assignments),
-            (
-                "/v1/account/compute/pods",
-                serde_json::json!({"after": after, "inventory": true}),
-            ),
-        ] {
-            if !is_bad_request(&pods) {
-                break;
-            }
-            pods = page(path, body);
+        // Begin with the form this service last took, then fall back
+        // cleanly across every boundary during a rolling upgrade.
+        let mut form = self.pod_list_form.first();
+        let mut pods = ask(form);
+        if form > 0 && is_bad_request(&pods) {
+            // The service no longer takes what it took, so it changed while
+            // the app ran. Ask again from the newest form.
+            self.pod_list_form.forget();
+            form = 0;
+            pods = ask(form);
+        }
+        while is_bad_request(&pods) && form + 1 < POD_LIST_FORMS.len() {
+            form += 1;
+            pods = ask(form);
         }
         let pods = pods?;
+        self.pod_list_form.accepted(form);
         let mut last = after.map(|id| id.0).unwrap_or_default();
         if pods.len() > 64 {
             return Err(ClientError::ContractMismatch);

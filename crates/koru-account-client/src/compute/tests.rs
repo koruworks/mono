@@ -172,6 +172,140 @@ fn capacity_query_parses_extended_fields_and_falls_back_on_400() {
     assert_eq!(legacy[0].hosted_count, None);
     assert_eq!(legacy[0].disk_free_mb, None);
 }
+
+/// A service that answers the Pod list only in the forms `takes` names, and
+/// records every path it was asked.
+struct TakesForms {
+    takes: std::sync::Mutex<&'static [&'static str]>,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl TakesForms {
+    fn new(takes: &'static [&'static str]) -> Arc<Self> {
+        Arc::new(Self {
+            takes: std::sync::Mutex::new(takes),
+            asked: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+    /// What was asked since the last look.
+    fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut *self.asked.lock().unwrap())
+    }
+}
+
+impl Transport for TakesForms {
+    fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(request.path_and_query.clone());
+        let taken = self
+            .takes
+            .lock()
+            .unwrap()
+            .contains(&request.path_and_query.as_str());
+        Ok(HttpResponse {
+            status: if taken { 200 } else { 400 },
+            document_removal: false,
+            body: if taken { b"[]".to_vec() } else { vec![] },
+        })
+    }
+}
+
+const NEWEST: &str = "/v1/account/compute/pods?capacity=1&power=1";
+const CAPACITY: &str = "/v1/account/compute/pods?capacity=1";
+const PLAIN: &str = "/v1/account/compute/pods";
+
+/// **A service one protocol behind is refused once, not on every read.** The
+/// first hands-on test of the dedicated VM work (2026-12-31) read the Pod
+/// list 33 times and was refused the newest form 33 times.
+#[test]
+fn a_form_the_service_refused_is_not_asked_again_on_the_next_read() {
+    let auth = AccountAuthorization::Bearer(&AccessToken("test-token".into()));
+    let service = TakesForms::new(&[CAPACITY, PLAIN]);
+    let client = AccountClient::with_transport(service.clone());
+    client.bot_pods(&auth, None).unwrap();
+    assert_eq!(service.asked(), [NEWEST, CAPACITY]);
+    // A clone is the same client: the account worker hands clones around.
+    for client in [client.clone(), client.clone(), client] {
+        client.bot_pods(&auth, None).unwrap();
+        assert_eq!(service.asked(), [CAPACITY]);
+    }
+    // A service that takes the newest form is asked nothing else, ever.
+    let current = TakesForms::new(&[NEWEST, CAPACITY, PLAIN]);
+    let client = AccountClient::with_transport(current.clone());
+    for _ in 0..3 {
+        client.bot_pods(&auth, None).unwrap();
+        assert_eq!(current.asked(), [NEWEST]);
+    }
+}
+
+#[test]
+fn the_newest_form_is_asked_again_after_a_while_and_when_the_service_changes() {
+    let auth = AccountAuthorization::Bearer(&AccessToken("test-token".into()));
+    // Kept for no time at all: every read begins with the newest form, which
+    // is what a read does once the ten minutes are over.
+    let service = TakesForms::new(&[PLAIN]);
+    let client =
+        AccountClient::with_transport(service.clone()).keeping_pod_list_form_for(Duration::ZERO);
+    for _ in 0..2 {
+        client.bot_pods(&auth, None).unwrap();
+        assert_eq!(service.asked(), [NEWEST, CAPACITY, PLAIN]);
+    }
+    // The service is upgraded while the app runs. The form it took still
+    // works, so the upgrade is noticed when the kept form is old: here, at
+    // the next read.
+    *service.takes.lock().unwrap() = &[NEWEST, CAPACITY, PLAIN];
+    client.bot_pods(&auth, None).unwrap();
+    assert_eq!(service.asked(), [NEWEST]);
+
+    // A service that stops taking the form it took is asked from the newest
+    // form again at once, and what it takes now is what is kept.
+    let service = TakesForms::new(&[PLAIN]);
+    let client = AccountClient::with_transport(service.clone());
+    client.bot_pods(&auth, None).unwrap();
+    assert_eq!(service.asked(), [NEWEST, CAPACITY, PLAIN]);
+    *service.takes.lock().unwrap() = &[NEWEST];
+    client.bot_pods(&auth, None).unwrap();
+    assert_eq!(service.asked(), [PLAIN, NEWEST]);
+    client.bot_pods(&auth, None).unwrap();
+    assert_eq!(service.asked(), [NEWEST]);
+}
+
+/// A failure that is not a refusal of the form says nothing about the form.
+#[test]
+fn a_failed_read_keeps_what_was_known_about_the_service() {
+    struct Down(Arc<TakesForms>, std::sync::atomic::AtomicBool);
+    impl Transport for Down {
+        fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            if self.1.load(std::sync::atomic::Ordering::Relaxed) {
+                self.0
+                    .asked
+                    .lock()
+                    .unwrap()
+                    .push(request.path_and_query.clone());
+                return Ok(HttpResponse {
+                    status: 503,
+                    document_removal: false,
+                    body: vec![],
+                });
+            }
+            self.0.send(request)
+        }
+    }
+    let auth = AccountAuthorization::Bearer(&AccessToken("test-token".into()));
+    let service = TakesForms::new(&[CAPACITY]);
+    let down = Arc::new(Down(service.clone(), false.into()));
+    let client = AccountClient::with_transport(down.clone());
+    client.bot_pods(&auth, None).unwrap();
+    assert_eq!(service.asked(), [NEWEST, CAPACITY]);
+    down.1.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(client.bot_pods(&auth, None).is_err());
+    assert_eq!(service.asked(), [CAPACITY]);
+    down.1.store(false, std::sync::atomic::Ordering::Relaxed);
+    client.bot_pods(&auth, None).unwrap();
+    assert_eq!(service.asked(), [CAPACITY]);
+}
 impl Transport for Fixture {
     fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
         assert_eq!(request.method, HttpMethod::Post);
