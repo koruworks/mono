@@ -124,6 +124,34 @@ fn cloud_card_replaces_secrets_then_local_return_appends_to_history() {
     assert_eq!(h.ui.events[4].title, "Test moved to this device");
 }
 #[test]
+fn a_settled_sign_in_card_keeps_the_name_and_mark_of_its_agent() {
+    for (provider, name) in [
+        ("grok", "Grok"),
+        ("claude", "Claude"),
+        ("codex", "Codex"),
+        ("antigravity", "Antigravity"),
+        ("opencode", "OpenCode"),
+        ("muse", "Muse"),
+    ] {
+        let mut h = History::default();
+        h.begin(false, Some(Uuid::new_v4()), 1, "Test");
+        let mut signin = device();
+        signin.provider = provider.into();
+        signin.device = None;
+        h.challenge(&signin, None);
+        let card = &h.ui.events[1];
+        assert_eq!(card.title, format!("Sign in to {name}"));
+        assert_eq!(card.provider, Some(provider));
+        assert!(koru_draw::brand::for_profile(provider).is_some(), "{name}");
+        h.stage(Stage::SignedIn);
+        let saved = &h.ui.events[1];
+        assert_eq!(saved.title, format!("Signed in to {name}"));
+        // The card that replaces it is the same agent's, never another's.
+        assert_eq!(saved.provider, Some(provider), "{name}");
+    }
+}
+
+#[test]
 fn sibling_chat_shows_progress_but_only_main_gets_the_sign_in_card() {
     let mut view = MainView::new();
     let bot = Uuid::new_v4();

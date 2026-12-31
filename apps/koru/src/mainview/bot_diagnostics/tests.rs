@@ -15,6 +15,36 @@ fn suggested_report_name_uses_the_bot_name_and_fits_one_path_component() {
 }
 
 #[test]
+fn the_report_names_the_agent_only_as_one_of_a_closed_set_of_words() {
+    // A Bot's provider id is its agent's key behind `agent-`.
+    for (id, word) in [
+        ("agent-grok", "grok"),
+        ("agent-claude", "claude"),
+        ("agent-codex", "codex"),
+        ("agent-opencode", "opencode"),
+        ("agent-antigravity", "antigravity"),
+        ("agent-muse", "muse"),
+        ("agent-kimi", "kimi"),
+        ("agent-devin", "devin"),
+        ("muse", "muse"),
+    ] {
+        assert_eq!(agent_category(id), word, "{id}");
+    }
+    // Anything else, an id a person or a plugin chose included, is `other`.
+    for id in [
+        "",
+        "agent-",
+        "agent-someone@example.com",
+        "agent-agent-muse",
+        "Agent-Muse",
+        "openai",
+        "D:\\private\\agent-muse",
+    ] {
+        assert_eq!(agent_category(id), "other", "{id}");
+    }
+}
+
+#[test]
 fn saved_diagnostics_file_and_folder_actions_use_the_selected_path() {
     let (mut view, mut workspace) = on_document();
     let selected = PathBuf::from("custom folder").join("Rapport été.json");

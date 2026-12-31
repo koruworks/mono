@@ -16,6 +16,24 @@ fn suggested_filename(bot_name: &str) -> String {
     format!("{}-koru-bot-diagnostics.json", &name[..end])
 }
 
+/// Which agent a Bot runs, as one of a closed set of words. A Bot's provider
+/// id is the agent's key behind `agent-`; anything this list does not name
+/// is `other`, so no id a person or a plugin chose reaches the report.
+fn agent_category(provider: &str) -> &'static str {
+    match provider.strip_prefix("agent-").unwrap_or(provider) {
+        "grok" => "grok",
+        "claude" => "claude",
+        "codex" => "codex",
+        "opencode" => "opencode",
+        "gemini" => "gemini",
+        "antigravity" => "antigravity",
+        "muse" => "muse",
+        "kimi" => "kimi",
+        "devin" => "devin",
+        _ => "other",
+    }
+}
+
 fn recent(db: &Connection, bot: BotId) -> rusqlite::Result<Vec<Value>> {
     let mut query = db.prepare(
         "SELECT t.created_at_ms,
@@ -64,11 +82,7 @@ impl MainView {
         let Some(root) = crate::search::gateway_root().or_else(koru_channel::channel_root) else {
             return false;
         };
-        let provider = match row.provider.as_str() {
-            known @ ("grok" | "claude" | "codex" | "opencode" | "gemini" | "antigravity"
-            | "kimi" | "devin") => known,
-            _ => "other",
-        };
+        let provider = agent_category(row.provider.as_str());
         let mut report = json!({
             "format": "koru-bot-diagnostics-v1",
             "version": env!("CARGO_PKG_VERSION"),

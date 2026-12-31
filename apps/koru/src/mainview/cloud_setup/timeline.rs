@@ -25,7 +25,8 @@ pub(super) struct History {
     pub(super) ui: Arc<Presentation>,
     local: bool,
     switch: Option<(&'static str, Badge)>,
-    signed: Option<&'static str>,
+    /// The agent whose sign-in card is up: its name, and the mark it wears.
+    signed: Option<(&'static str, &'static str)>,
     pub(super) cancelled: bool,
 }
 
@@ -123,7 +124,7 @@ impl History {
     }
     pub(super) fn challenge(&mut self, signin: &SignIn, error: Option<&str>) {
         let provider = signin.provider_name();
-        self.signed = Some(provider);
+        self.signed = Some((provider, signin.profile_key()));
         let paste = signin.key_for.is_some()
             || (signin.opened && matches!(provider, "Claude" | "Antigravity"));
         let deepseek = signin.key_for.as_deref() == Some("deepseek");
@@ -255,7 +256,7 @@ impl History {
             stage
         };
         if !stage.running()
-            && let Some(provider) = self.signed.take()
+            && let Some((provider, mark)) = self.signed.take()
         {
             let mut card = if stage == Stage::SignedIn {
                 let mut e = event(&format!("Signed in to {provider}"), icons::CHECK);
@@ -281,11 +282,9 @@ impl History {
                 e
             };
             card.card = true;
-            card.provider = Some(match provider {
-                "Claude" => "claude",
-                "Codex" => "codex",
-                _ => "grok",
-            });
+            // The mark the sign-in card wore, so the card that replaces it
+            // is the same agent's and never another's.
+            card.provider = Some(mark);
             let ui = self.edit();
             if let Some(e) = ui.events.last_mut().filter(|e| e.expires.is_some()) {
                 *e = card;
