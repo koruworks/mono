@@ -117,6 +117,22 @@ pub(crate) fn pod_resting(error: &io::Error) -> Option<&'static str> {
     matches!(refused.code, "sleeping" | "waking").then_some(refused.code)
 }
 
+/// Which of the two answers that mean "this Pod has not verified the Bot's
+/// agent" a failed session open carried, if either: `capability_unverified`
+/// or `executable_unverified`.
+///
+/// The Pod says this before anything of the Bot's is sent to it. A host
+/// moving a Bot for the first time says which it got, so the person reads a
+/// reason and not a failure to connect.
+pub(crate) fn agent_unverified(error: &io::Error) -> Option<&'static str> {
+    let refused = error.get_ref()?.downcast_ref::<SessionRefused>()?;
+    matches!(
+        refused.code,
+        "capability_unverified" | "executable_unverified"
+    )
+    .then_some(refused.code)
+}
+
 /// The request and the peer of an admitted session. Every other answer to a
 /// session open is a reason, and leaves this helper nothing to dial; the
 /// error names the reason.

@@ -4,9 +4,11 @@
 mod account;
 pub(super) mod billing;
 pub(super) mod bulk;
+pub(super) mod capabilities;
 pub(super) mod grok;
 mod homecoming;
 mod pod_names;
+mod resting;
 mod signin;
 pub(super) use account::CloudEntry;
 mod timeline;
@@ -131,6 +133,10 @@ pub(super) enum Stage {
     ChatHeld,
     ChatUnavailable,
     IntegrationUnavailable,
+    /// The Pod sleeps or is on its way up. Nothing was sent.
+    PodNotRunning,
+    /// The Pod has not verified the Bot's agent. Nothing was sent.
+    Unverified,
     ChatClosing,
     Opening,
     Opened,
@@ -202,6 +208,14 @@ impl Stage {
             Self::ChatUnavailable => {
                 "Koru couldn’t open a cloud session for this workspace. Your bot stayed on this device."
             }
+            Self::PodNotRunning => koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::CloudMovePodNotRunning,
+            ),
+            Self::Unverified => koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::CloudMoveRefusedUnverified,
+            ),
             Self::ChatHeld => {
                 "VM session interrupted. Check the last reply before restoring local chat."
             }
@@ -455,6 +469,11 @@ fn chat_progress(
             (Stage::ChatStarting, "model-failed") => Stage::ModelFailed,
             (Stage::ChatStarting, "model-timeout") => Stage::ModelTimeout,
             (Stage::ChatStarting, "integration") => Stage::IntegrationUnavailable,
+            // What the Pod answered when asked, before anything was sent.
+            (Stage::ChatStarting, "sleeping" | "waking") => Stage::PodNotRunning,
+            (Stage::ChatStarting, "capability_unverified" | "executable_unverified") => {
+                Stage::Unverified
+            }
             (Stage::ChatStarting, "busy") => Stage::Busy,
             (Stage::Allocate | Stage::ChatStarting | Stage::ChatReady, "held") => Stage::ChatHeld,
             (Stage::Allocate | Stage::ChatStarting, line) if turned_away(line) => {
@@ -605,6 +624,8 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
             result
         }
         Stage::IntegrationUnavailable if status.code() == Some(6) => Stage::IntegrationUnavailable,
+        Stage::PodNotRunning if matches!(status.code(), Some(8 | 9)) => Stage::PodNotRunning,
+        Stage::Unverified if matches!(status.code(), Some(10 | 11)) => Stage::Unverified,
         Stage::ChatHeld => Stage::ChatHeld,
         Stage::Busy if status.code() == Some(75) => Stage::Busy,
         Stage::RestartNeeded if !status.success() => Stage::RestartNeeded,
@@ -772,6 +793,7 @@ impl Watch {
                     let mut handle = subscribe();
                     let mut seen: Option<Routes> = None;
                     let mut retries = Rejoins::default();
+                    let mut resting = resting::Resting::default();
                     let mut names = pod_names::PodNames::default();
                     let mut helpers =
                         std::collections::BTreeMap::<uuid::Uuid, std::process::Child>::new();
@@ -788,15 +810,29 @@ impl Watch {
                             routes.refresh_listeners();
                             // A successful helper becomes the resident carrier. Never
                             // terminate it on a rescan or overlap a slow reconnect.
-                            helpers.retain(|_, child| matches!(child.try_wait(), Ok(None)));
+                            helpers.retain(|bot, child| match child.try_wait() {
+                                Ok(None) => true,
+                                // A helper told its Pod is not running says
+                                // so as it ends.
+                                Ok(Some(status)) => {
+                                    resting.ended(*bot, status.code());
+                                    false
+                                }
+                                Err(_) => false,
+                            });
                             retries.0.retain(|id, _| routes.needs_rejoin(*id));
+                            resting.retain(|id| routes.needs_rejoin(id));
                             let account = agent.account_state();
                             if account.stage == koru_agent_wire::AccountStage::SignedIn {
                                 // Asked at most once a pass, and only when a
                                 // Bot is due.
                                 let mut current = None;
                                 for bot in routes.ids().filter(|id| routes.needs_rejoin(*id)) {
+                                    // A Pod that sleeps or is waking is
+                                    // waited for on the listing, never by
+                                    // opening a session to ask it.
                                     if helpers.contains_key(&bot)
+                                        || resting.holds(bot, names.pods())
                                         || !retries.due(bot, Instant::now())
                                     {
                                         continue;
@@ -843,6 +879,7 @@ impl Watch {
                                 retries.0.clear();
                             }
                             routes.set_rejoining(retries.0.keys().copied());
+                            routes.set_resting(resting.bots());
                             names.refresh(&mut routes, &account);
                             if seen.as_ref() != Some(&routes) {
                                 if send.send(routes.clone()).is_err() {
@@ -1074,6 +1111,12 @@ impl MainView {
         provider: &str,
     ) -> Option<&'static str> {
         let placed = self.chat_connected(bot);
+        if self.cloud_watch.routes.resting(bot) {
+            return Some(koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::CloudBotPodNotRunning,
+            ));
+        }
         if self.cloud_watch.routes.reconnecting(bot) {
             return Some(crate::cloud_desktop::words::word(
                 &crate::cloud_desktop::words::RECONNECTING,

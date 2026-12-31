@@ -58,6 +58,8 @@ pub(crate) struct Routes {
     bots: BTreeMap<Uuid, State>,
     disconnected: BTreeSet<Uuid>,
     rejoining: BTreeSet<Uuid>,
+    // Bots whose Pod sleeps or is on its way up: not being attached now.
+    resting: BTreeSet<Uuid>,
     // Display only. These names cannot authorize a move or reconnect.
     pod_account: Option<(u64, Uuid)>,
     pod_names: BTreeMap<Uuid, String>,
@@ -242,7 +244,17 @@ impl Routes {
     }
 
     pub(crate) fn reconnecting(&self, bot: Uuid) -> bool {
-        self.rejoining.contains(&bot) && self.needs_rejoin(bot)
+        self.rejoining.contains(&bot) && self.needs_rejoin(bot) && !self.resting(bot)
+    }
+
+    pub(crate) fn set_resting(&mut self, bots: impl Iterator<Item = Uuid>) {
+        self.resting = bots.collect();
+    }
+
+    /// The Bot keeps its place on a Pod that is not running now, and Koru
+    /// is not trying to attach it: unavailable for now.
+    pub(crate) fn resting(&self, bot: Uuid) -> bool {
+        self.resting.contains(&bot) && self.needs_rejoin(bot)
     }
 
     // A missing listener proves the local carrier is gone. A present one
@@ -503,6 +515,11 @@ impl Routes {
         };
         let status = if self.return_ready(bot) {
             word(&words::RETURN_READY)
+        } else if self.resting(bot) {
+            koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::CloudPodsUnavailableNow,
+            )
         } else if self.reconnecting(bot) {
             word(&words::RECONNECTING)
         } else if self.disconnected(bot) {

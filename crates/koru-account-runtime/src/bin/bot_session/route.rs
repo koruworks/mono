@@ -2025,6 +2025,9 @@ struct HostContext {
     needs_signin: bool,
     /// The session open was answered `sleeping` or `waking`: which one.
     resting: Option<&'static str>,
+    /// A first move the Pod turned down because it has not verified the
+    /// Bot's agent: which of the two answers it gave.
+    unverified: Option<&'static str>,
     startup_failure: Option<String>,
     turns: HashSet<String>,
     superseded: HashSet<String>,
@@ -2064,6 +2067,7 @@ impl HostContext {
             busy: false,
             needs_signin: false,
             resting: None,
+            unverified: None,
             startup_failure: None,
             turns: HashSet::new(),
             superseded: HashSet::new(),
@@ -2263,6 +2267,11 @@ async fn run_one_connection(
             // A Pod that sleeps or is on its way up is not a broken
             // connection: trying again would only spend session opens.
             ctx.resting = super::pod_resting(&error);
+            // Only a first move ends on this. A Bot that already lives on
+            // the Pod keeps its reconnect schedule, as before.
+            if ctx.issued.is_none() {
+                ctx.unverified = super::agent_unverified(&error);
+            }
             return (false, handoff);
         }
     };
@@ -2667,6 +2676,14 @@ pub async fn run_host(
             emit_final(outcome);
             resting_exit(outcome)
         }
+    } else if let Some(outcome) = ctx.unverified {
+        // Nothing was admitted and nothing was sent: the Bot stays here.
+        if ctx.release(&mut handoff).is_err() {
+            2
+        } else {
+            emit_final(outcome);
+            unverified_exit(outcome)
+        }
     } else if ctx.issued.is_some() && !ctx.ready {
         2
     } else if ok && ctx.ready && ctx.stopping {
@@ -2733,6 +2750,17 @@ pub(crate) const fn resting_exit(outcome: &str) -> u8 {
     }
 }
 
+/// The exit code of a host whose first move the Pod turned down because it
+/// has not verified the Bot's agent for this work (10) or because the
+/// agent's program on it is not the verified one (11).
+pub(crate) const fn unverified_exit(outcome: &str) -> u8 {
+    if matches!(outcome.as_bytes(), b"executable_unverified") {
+        11
+    } else {
+        10
+    }
+}
+
 /// Entry point for `koru-bot-session rejoin-pool <bot_hex>`.
 pub async fn run_rejoin_pool(
     root: PathBuf,
@@ -2793,6 +2821,7 @@ pub fn map_host_status_event(event: &str) -> Option<u8> {
         "integration" => Some(6),
         "provider-start" | "model-failed" | "model-timeout" => Some(7),
         "sleeping" | "waking" => Some(resting_exit(event)),
+        "capability_unverified" | "executable_unverified" => Some(unverified_exit(event)),
         _ => None,
     }
 }

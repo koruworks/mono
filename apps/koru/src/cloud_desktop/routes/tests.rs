@@ -76,8 +76,18 @@ fn cloud_location_is_specific_to_a_live_account_route() {
     assert_eq!(routes.location(bot).1, "Connection interrupted");
     routes.set_rejoining(std::iter::once(bot));
     assert_eq!(routes.location(bot).1, "Reconnecting to cloud…");
+    // Its Pod sleeps or is waking: Koru is not trying to attach it, and
+    // says so instead of "reconnecting".
+    routes.set_resting(std::iter::once(bot));
+    assert!(routes.resting(bot) && !routes.reconnecting(bot));
+    assert_eq!(routes.location(bot).1, "Unavailable for now");
+    routes.set_resting(std::iter::empty());
+    assert!(!routes.resting(bot) && routes.reconnecting(bot));
+    assert_eq!(routes.location(bot).1, "Reconnecting to cloud…");
+    routes.set_resting(std::iter::once(bot));
     routes.observe_listeners(&BTreeSet::from([32801]));
-    assert!(!routes.reconnecting(bot));
+    // Attached again: nothing about it is waiting for a Pod.
+    assert!(!routes.reconnecting(bot) && !routes.resting(bot));
     assert_eq!(routes.location(bot).1, "Running · Desktop mode");
     let local = Uuid::new_v4();
     routes.observe(local, &ticket(local, Uuid::new_v4(), false, false));

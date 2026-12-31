@@ -25,6 +25,7 @@ fn bulk_cloud_move_keeps_the_selected_pod_and_mode_as_capacity_changes() {
             target,
             light,
             MoveModes::Both,
+            None,
         )
     };
     assert_eq!(select(&pod, id, false), Ok("s1.current".into()));
@@ -52,20 +53,20 @@ fn pod_choice_binds_the_visible_identity_without_granting_tools() {
     let offer = r#"s1.test.catalog:[{"id":"koru","label":"Koru"}]"#;
     let modes = MoveModes::Both;
     let dialog = || review_move("Dos", offer, modes, Some(("Offline", "owner@example.com")));
-    assert!(destinations(dialog(), vec![], modes).is_err());
-    assert!(destinations(dialog(), vec![item(2), item(2)], modes).is_err());
-    let (single, ids) = destinations(dialog(), vec![item(1)], modes).unwrap();
+    assert!(destinations(dialog(), vec![], modes, None).is_err());
+    assert!(destinations(dialog(), vec![item(2), item(2)], modes, None).is_err());
+    let (single, ids) = destinations(dialog(), vec![item(1)], modes, None).unwrap();
     let offline = |n| koru_agent_wire::BotPod {
         status: "offline".into(),
         desktop: false,
         ..item(n)
     };
-    let (held, _) = destinations(dialog(), vec![offline(1)], modes).unwrap();
+    let (held, _) = destinations(dialog(), vec![offline(1)], modes, None).unwrap();
     assert!(held.description().contains("Offline"));
     assert!(!held.confirm_enabled() && held.review_destination().is_none());
     let mut page: Vec<_> = (1..=6).map(offline).collect();
     page.push(item(7));
-    let (mut paged, page_ids) = destinations(dialog(), page, modes).unwrap();
+    let (mut paged, page_ids) = destinations(dialog(), page, modes, None).unwrap();
     assert!(paged.activate_option(3));
     assert!(!paged.activate_option(0) && !paged.confirm_enabled());
     assert!(paged.activate_option(6));
@@ -84,11 +85,12 @@ fn pod_choice_binds_the_visible_identity_without_granting_tools() {
             Some(("Offline", "owner@example.com")),
         )
     };
-    let (mut full, _) = destinations(desktop_dialog(), vec![item(2)], desktop).unwrap();
+    let (mut full, _) = destinations(desktop_dialog(), vec![item(2)], desktop, None).unwrap();
     assert!(full.description().contains("Desktop full"));
     assert!(!full.confirm_enabled() && full.review_destination().is_none());
     assert!(!full.activate_option(0));
-    let (mut mixed, _) = destinations(desktop_dialog(), vec![item(2), item(3)], desktop).unwrap();
+    let (mut mixed, _) =
+        destinations(desktop_dialog(), vec![item(2), item(3)], desktop, None).unwrap();
     assert!(mixed.activate_option(2));
     assert!(!mixed.option_enabled(0) && !mixed.activate_option(0));
     mixed.key(&Key::Named(NamedKey::Enter));
@@ -101,7 +103,7 @@ fn pod_choice_binds_the_visible_identity_without_granting_tools() {
         Uuid::from_u128(1)
     );
     assert!(single.description().contains("Test 1"));
-    let (mut d, ids) = destinations(dialog(), (1..=9).map(item).collect(), modes).unwrap();
+    let (mut d, ids) = destinations(dialog(), (1..=9).map(item).collect(), modes, None).unwrap();
     let mut engine = koru_draw::text::TextEngine::new();
     let viewport = (1120., 704.);
     let press = |d: &mut koru_ui::Confirm, engine: &mut koru_draw::text::TextEngine, i: usize| {
@@ -639,7 +641,7 @@ fn destinations_show_real_capacity_disable_desktop_when_full_and_offer_add_pod()
         disk_free_mb: Some(3584),
         ..Default::default()
     };
-    let (mut d, _) = destinations(dialog(), vec![desktop_full_pod], modes).unwrap();
+    let (mut d, _) = destinations(dialog(), vec![desktop_full_pod], modes, None).unwrap();
     let desc = d.description();
     assert!(desc.contains("5 of 30 bots"), "desc={desc}");
     assert!(desc.contains("3 active at once"), "desc={desc}");
@@ -704,7 +706,7 @@ fn destinations_show_real_capacity_disable_desktop_when_full_and_offer_add_pod()
         disk_free_mb: Some(1200),
         ..Default::default()
     };
-    let (d_full, _) = destinations(dialog(), vec![full_pod], modes).unwrap();
+    let (d_full, _) = destinations(dialog(), vec![full_pod], modes, None).unwrap();
     assert!(!d_full.confirm_enabled());
     assert!(
         d_full
@@ -738,7 +740,7 @@ fn destinations_show_real_capacity_disable_desktop_when_full_and_offer_add_pod()
         disk_free_mb: Some(307),
         ..Default::default()
     };
-    let (d_disk, _) = destinations(dialog(), vec![low_disk_pod], modes).unwrap();
+    let (d_disk, _) = destinations(dialog(), vec![low_disk_pod], modes, None).unwrap();
     let disk_desc = d_disk.description();
     assert!(!d_disk.confirm_enabled());
     assert!(
@@ -790,7 +792,7 @@ fn upgrade_pod_inline_action_closes_confirm_and_opens_pod_plans_website() {
         disk_free_mb: Some(3600),
         ..Default::default()
     };
-    let (dialog, ids) = destinations(dialog, vec![desktop_full_pod], modes).unwrap();
+    let (dialog, ids) = destinations(dialog, vec![desktop_full_pod], modes, None).unwrap();
     let viewport = (1280.0, 800.0);
     let upgrade_rect = dialog
         .disabled_choice_action_rect(&mut view.engine, viewport)
@@ -829,5 +831,221 @@ fn upgrade_pod_inline_action_closes_confirm_and_opens_pod_plans_website() {
     assert!(
         opened.is_some(),
         "expected Upgrade Pod to open /en/dashboard/cloud-bots/start?back= via OpenWebsite"
+    );
+}
+
+/// Where the list of Pods opens in a review that offers both modes: after
+/// the two modes and the tools.
+const PODS: usize = 3;
+
+/// The rows of the open list of Pods, as they are drawn.
+fn pod_rows(dialog: &koru_ui::Confirm) -> Vec<String> {
+    let mut engine = koru_draw::text::TextEngine::new();
+    dialog
+        .option_controls(&mut engine, (1120., 704.))
+        .into_iter()
+        .map(|(label, ..)| label.to_owned())
+        .collect()
+}
+
+/// A Pod as the helper prints one the Agent listed, every protocol 58 value
+/// included.
+fn listed_pod(
+    n: u128,
+    name: &str,
+    status: &str,
+    verified: serde_json::Value,
+) -> koru_agent_wire::BotPod {
+    serde_json::from_value(serde_json::json!({
+        "id": Uuid::from_u128(n).to_string(),
+        "bots": [],
+        "status": status,
+        "name": name,
+        "region": "eu",
+        "desktop": true,
+        "protocol_version": 4,
+        "power_state": match status {
+            "sleeping" => "sleeping",
+            "waking" => "waking",
+            _ => "running",
+        },
+        "can_admit_bot": status == "online",
+        "verified_provider_capabilities": verified,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn an_unverified_dependent_move_is_refused_in_the_picker_before_anything_is_sent() {
+    use serde_json::json;
+    let offer = r#"s1.test.catalog:[{"id":"koru","label":"Koru"}]"#;
+    let modes = MoveModes::Both;
+    let dialog = || review_move("Dos", offer, modes, Some(("Home", "owner@example.com")));
+    let chat_only = || listed_pod(1, "Studio", "online", json!({ "codex": ["direct_chat"] }));
+    let everything = || {
+        listed_pod(
+            2,
+            "Annex",
+            "online",
+            json!({ "codex": ["direct_chat", "room", "routine"] }),
+        )
+    };
+    let with_routines = Depends {
+        agent: "codex",
+        routines: true,
+        rooms: false,
+    };
+
+    // The only Pod has not verified Routines for this Bot's agent: the row
+    // is there, says so, cannot be chosen, and the move cannot be confirmed.
+    let (mut blocked, ids) =
+        destinations(dialog(), vec![chat_only()], modes, Some(with_routines)).unwrap();
+    assert_eq!(ids, vec![Uuid::from_u128(1)]);
+    let said = blocked.description();
+    assert!(said.contains("Studio · Not verified"), "{said}");
+    assert!(
+        said.contains("This Bot has Routines, and its agent isn’t verified to run them on Studio."),
+        "{said}"
+    );
+    assert!(!blocked.confirm_enabled() && blocked.review_destination().is_none());
+    assert!(blocked.activate_option(PODS));
+    assert!(!blocked.option_enabled(0) && !blocked.activate_option(0));
+    assert!(!blocked.confirm_enabled() && blocked.review_destination().is_none());
+
+    // Beside a Pod that has verified them, only that one can be chosen.
+    let (mut mixed, ids) = destinations(
+        dialog(),
+        vec![chat_only(), everything()],
+        modes,
+        Some(with_routines),
+    )
+    .unwrap();
+    assert!(mixed.activate_option(PODS));
+    let rows = pod_rows(&mixed);
+    assert!(rows[0].starts_with("Studio · Not verified"), "{rows:?}");
+    assert!(rows[1].starts_with("Annex"), "{rows:?}");
+    assert!(!rows[1].contains("Not verified"), "{rows:?}");
+    assert!(!mixed.option_enabled(0) && !mixed.activate_option(0));
+    assert!(mixed.activate_option(1) && mixed.confirm_enabled());
+    assert_eq!(ids[mixed.review_destination().unwrap()], Uuid::from_u128(2));
+    // The reason stays beside the list whichever Pod is chosen.
+    assert!(
+        mixed
+            .description()
+            .contains("its agent isn’t verified to run them on Studio"),
+        "{}",
+        mixed.description()
+    );
+
+    // The same Pod takes a Bot that only chats, and says nothing of it.
+    let chats = Depends {
+        routines: false,
+        ..with_routines
+    };
+    let (free, _) = destinations(dialog(), vec![chat_only()], modes, Some(chats)).unwrap();
+    assert!(free.confirm_enabled());
+    assert!(!free.description().contains("Not verified"));
+
+    // A Bot in a Room, and a Bot whose agent the Pod says nothing about.
+    let in_room = Depends {
+        rooms: true,
+        ..chats
+    };
+    let (room, _) = destinations(dialog(), vec![chat_only()], modes, Some(in_room)).unwrap();
+    assert!(
+        room.description()
+            .contains("its agent isn’t verified for Rooms on Studio"),
+        "{}",
+        room.description()
+    );
+    let other = Depends {
+        agent: "grok",
+        ..chats
+    };
+    let (unknown, _) = destinations(dialog(), vec![everything()], modes, Some(other)).unwrap();
+    assert!(!unknown.confirm_enabled());
+    assert!(
+        unknown
+            .description()
+            .contains("This Bot’s agent isn’t verified for chat on Annex."),
+        "{}",
+        unknown.description()
+    );
+
+    // Moving several Bots to a chosen Pod stops at the one that depends on
+    // what the Pod has not verified, with a sentence of its own.
+    let chosen = |depends| {
+        batch_selection(
+            "s1.current",
+            &[chat_only(), everything()],
+            Uuid::from_u128(1),
+            true,
+            modes,
+            Some(depends),
+        )
+    };
+    assert_eq!(
+        chosen(with_routines),
+        Err(
+            "This Bot’s agent isn’t verified on that Pod right now, so the move didn’t start. Nothing was sent, and your Bot stayed on this device."
+        )
+    );
+    assert_eq!(chosen(chats), Ok("s1.current.light".into()));
+}
+
+#[test]
+fn a_pod_that_sleeps_or_is_waking_is_listed_and_cannot_be_chosen() {
+    use serde_json::json;
+    let offer = r#"s1.test.catalog:[{"id":"koru","label":"Koru"}]"#;
+    let modes = MoveModes::Both;
+    let dialog = || review_move("Dos", offer, modes, Some(("Home", "owner@example.com")));
+    let all = json!({ "codex": ["direct_chat", "room", "routine"] });
+    let pods = vec![
+        listed_pod(1, "Asleep", "sleeping", all.clone()),
+        listed_pod(2, "Rising", "waking", all.clone()),
+        listed_pod(3, "Awake", "online", all),
+    ];
+    let depends = Depends {
+        agent: "codex",
+        routines: true,
+        rooms: true,
+    };
+    let (mut d, ids) = destinations(dialog(), pods.clone(), modes, Some(depends)).unwrap();
+    assert_eq!(ids.len(), 3);
+    assert!(d.activate_option(PODS));
+    let rows = pod_rows(&d);
+    assert!(
+        rows[0].starts_with("Asleep · Unavailable for now"),
+        "{rows:?}"
+    );
+    assert!(
+        rows[1].starts_with("Rising · Unavailable for now"),
+        "{rows:?}"
+    );
+    assert!(rows[2].starts_with("Awake"), "{rows:?}");
+    assert!(!d.option_enabled(0) && !d.activate_option(0));
+    assert!(!d.option_enabled(1) && !d.activate_option(1));
+    assert!(d.activate_option(2) && d.confirm_enabled());
+    assert_eq!(ids[d.review_destination().unwrap()], Uuid::from_u128(3));
+
+    // Alone they leave nothing to choose, and are neither "no Pods" nor a
+    // failed lookup: the list is shown with its rows.
+    let (resting, _) = destinations(dialog(), pods[..2].to_vec(), modes, Some(depends)).unwrap();
+    assert!(!resting.confirm_enabled());
+    assert_eq!(
+        destinations(dialog(), Vec::new(), modes, Some(depends)).err(),
+        Some(word(&words::NO_PODS))
+    );
+    // Several Bots are never sent to one either.
+    assert!(
+        batch_selection(
+            "s1.current",
+            &pods,
+            Uuid::from_u128(1),
+            true,
+            modes,
+            Some(depends)
+        )
+        .is_err()
     );
 }

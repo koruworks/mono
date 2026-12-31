@@ -235,6 +235,36 @@ fn vm_chat_progress_requires_ready_and_clean_return() {
         run("starting\nintegration\n", false),
         Stage::IntegrationUnavailable
     );
+    // What a Pod answers when asked, before anything is sent to it.
+    for line in ["sleeping", "waking"] {
+        assert_eq!(
+            run(&format!("starting\n{line}\n"), false),
+            Stage::PodNotRunning
+        );
+        assert_eq!(run(&format!("{line}\n"), false), Stage::Failed);
+        assert_eq!(
+            run(&format!("starting\nready\n{line}\n"), false),
+            Stage::Failed
+        );
+    }
+    for line in ["capability_unverified", "executable_unverified"] {
+        assert_eq!(
+            run(&format!("starting\n{line}\n"), false),
+            Stage::Unverified
+        );
+        assert_eq!(
+            run(&format!("starting\nready\n{line}\n"), false),
+            Stage::Failed
+        );
+    }
+    assert_eq!(
+        Stage::PodNotRunning.text(),
+        "That Pod isn’t running right now, so nothing was sent. Your Bot stayed on this device. Try again later."
+    );
+    assert_eq!(
+        Stage::Unverified.text(),
+        "This Bot’s agent isn’t verified on that Pod right now, so the move didn’t start. Nothing was sent, and your Bot stayed on this device."
+    );
     assert_eq!(run("opened\n", false), Stage::Opened);
     assert_eq!(run("opened\n", true), Stage::Failed);
     assert_eq!(run("starting\nready\nlocal\n", false), Stage::ChatStopped);

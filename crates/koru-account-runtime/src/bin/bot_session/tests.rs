@@ -794,6 +794,39 @@ fn a_pod_that_sleeps_or_is_waking_is_told_apart_from_every_other_refusal() {
     assert_eq!(pod_resting(&denied()), None);
     assert_eq!(pod_resting(&io::Error::from(io::ErrorKind::TimedOut)), None);
 
+    // A Pod that has not verified the Bot's agent says so before anything
+    // is sent, and that is neither of the two above nor a lost connection.
+    assert_eq!(
+        agent_unverified(&refused(BotSessionOutcome::CapabilityUnverified)),
+        Some("capability_unverified")
+    );
+    assert_eq!(
+        agent_unverified(&refused(BotSessionOutcome::ExecutableUnverified)),
+        Some("executable_unverified")
+    );
+    for outcome in [
+        BotSessionOutcome::Sleeping,
+        BotSessionOutcome::Waking,
+        BotSessionOutcome::InUse,
+        BotSessionOutcome::Held,
+        BotSessionOutcome::Capacity,
+        BotSessionOutcome::Conflict,
+        BotSessionOutcome::WakeFailed,
+        BotSessionOutcome::BindingChanged,
+        BotSessionOutcome::Unavailable,
+    ] {
+        assert_eq!(agent_unverified(&refused(outcome)), None);
+    }
+    assert_eq!(agent_unverified(&denied()), None);
+    assert_eq!(
+        route::map_host_status_event("capability_unverified"),
+        Some(10)
+    );
+    assert_eq!(
+        route::map_host_status_event("executable_unverified"),
+        Some(11)
+    );
+
     // The host says which answer it got, in its line and in its exit code,
     // and neither collides with a code that already means something else.
     assert_eq!(route::map_host_status_event("sleeping"), Some(8));
@@ -811,7 +844,7 @@ fn a_pod_that_sleeps_or_is_waking_is_told_apart_from_every_other_refusal() {
         "model-timeout",
     ] {
         let code = route::map_host_status_event(event).unwrap();
-        assert!(code != 8 && code != 9, "{event}");
+        assert!(!(8..=11).contains(&code), "{event}");
     }
 }
 

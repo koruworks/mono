@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Revalidate the selected main chat after consent and before starting the VM.
+use super::capabilities::{self, Depends};
 use super::{Bot, Check, MainView, check_request, request};
 use crate::cloud_desktop::words::{self, word};
 use koru_ai_core::bots::BotChatPurpose;
@@ -55,6 +56,7 @@ fn destinations(
     dialog: koru_ui::Confirm,
     pods: Vec<koru_agent_wire::BotPod>,
     modes: MoveModes,
+    depends: Option<Depends<'_>>,
 ) -> Result<(koru_ui::Confirm, Vec<Uuid>)> {
     use crate::bots::cloud_pods::overlap::{
         format_disk_gb, pod_capacity_line, pod_desktop_full, pod_is_full, pod_low_disk,
@@ -65,11 +67,16 @@ fn destinations(
     let mut rows = Vec::new();
     let mut any_full: Option<(String, u16, u16, Option<u32>)> = None;
     let mut any_desktop_full: Option<String> = None;
+    // The first Pod this Bot cannot go to for what the Pod has not verified.
+    let mut unverified: Option<(String, koru_agent_wire::PodProviderCapability)> = None;
     for pod in pods {
         let full = pod_is_full(&pod);
         let desktop_full = pod_desktop_full(&pod);
-        let unavailable =
-            pod.status != "online" || full || (modes == MoveModes::Desktop && desktop_full);
+        let lacking = depends.and_then(|depends| capabilities::missing(&pod, depends));
+        let unavailable = pod.status != "online"
+            || full
+            || (modes == MoveModes::Desktop && desktop_full)
+            || lacking.is_some();
         let id = Uuid::parse_str(&pod.id)
             .ok()
             .filter(|id| !id.is_nil() && id.to_string() == pod.id)
@@ -87,10 +94,21 @@ fn destinations(
         if pod.status == "online" && !full && desktop_full && any_desktop_full.is_none() {
             any_desktop_full = Some(pod.name.clone());
         }
+        if let Some(capability) = lacking.filter(|_| pod.status == "online" && !full)
+            && unverified.is_none()
+        {
+            unverified = Some((pod.name.clone(), capability));
+        }
         let region = pod.region.to_ascii_uppercase();
         let has_capacity =
             pod.hosted_limit.is_some() || pod.active_limit.is_some() || pod.disk_free_mb.is_some();
-        let label = if has_capacity
+        let label = if lacking.is_some() && pod.status == "online" && !full {
+            format!(
+                "{} · {} · {region}",
+                pod.name,
+                t(lang, Key::CloudMoveNotVerified)
+            )
+        } else if has_capacity
             && (pod.status == "online" || full)
             && let Some(cap) = pod_capacity_line(lang, &pod)
         {
@@ -117,6 +135,8 @@ fn destinations(
                 "offline" => word(&words::POD_OFFLINE),
                 "held" => word(&words::POD_HELD),
                 "full" => word(&words::POD_FULL),
+                // Listed, and not to be chosen: nothing here wakes a Pod.
+                _ if capabilities::resting(&pod) => t(lang, Key::CloudPodsUnavailableNow),
                 _ => word(&words::POD_UNAVAILABLE),
             };
             format!("{} · {status} · {region} · {}", pod.name, &pod.id[..8])
@@ -176,6 +196,13 @@ fn destinations(
                 t(lang, Key::CloudPodsDesktopFullNotice),
                 &[&pod_name],
             ));
+    }
+    // Said beside the list, so a row that cannot be chosen has its reason.
+    if let Some((pod_name, capability)) = unverified {
+        dialog = dialog.append_review_notice(&koru_i18n::fill(
+            t(lang, capabilities::explanation(capability)),
+            &[&pod_name],
+        ));
     }
     Ok((dialog, ids))
 }
@@ -421,8 +448,22 @@ fn batch_selection(
     pod: Uuid,
     light: bool,
     modes: MoveModes,
+    depends: Option<Depends<'_>>,
 ) -> Result<String> {
     let id = pod.to_string();
+    // The same Pod, for a Bot whose agent it has not verified: said, not sent.
+    if pods
+        .iter()
+        .find(|p| p.id == id)
+        .zip(depends)
+        .and_then(|(p, depends)| capabilities::missing(p, depends))
+        .is_some()
+    {
+        return Err(koru_i18n::t(
+            crate::format::lang(),
+            koru_i18n::Key::CloudMoveRefusedUnverified,
+        ));
+    }
     let available = pods.iter().any(|p| {
         p.id == id
             && p.status == "online"
@@ -831,6 +872,22 @@ impl MainView {
                 }
                 let routes = &self.cloud_watch.routes;
                 let bot = p.selected.id.as_uuid();
+                // What this Bot needs a Pod to have verified its agent for.
+                // Read here, before the selection is rewritten for a shared
+                // Pod: `s1` from the inspection means the Bot has Routines.
+                let agent = super::runtime(p.selected.config.model.provider.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let depends = routes.account_pod().then(|| Depends {
+                    agent: &agent,
+                    routines: selection.starts_with("s1."),
+                    rooms: self.explore.bots().rooms().iter().any(|room| {
+                        room.room
+                            .participants
+                            .iter()
+                            .any(|member| member.bot_id == bot)
+                    }),
+                });
                 if matches!(
                     super::runtime(p.selected.config.model.provider.as_str()),
                     Some("antigravity" | "opencode")
@@ -905,10 +962,11 @@ impl MainView {
                         ));
                     }
                     if let Some((pod, light)) = destination {
-                        let chosen = match batch_selection(&selection, &pods, pod, light, modes) {
-                            Ok(chosen) => chosen,
-                            Err(reason) => return self.open_cloud_setup(Err(reason)),
-                        };
+                        let chosen =
+                            match batch_selection(&selection, &pods, pod, light, modes, depends) {
+                                Ok(chosen) => chosen,
+                                Err(reason) => return self.open_cloud_setup(Err(reason)),
+                            };
                         return self.confirm_grok_reply(
                             p.tab,
                             p.selected.id,
@@ -954,7 +1012,7 @@ impl MainView {
                         } else {
                             dialog
                         };
-                        match destinations(dialog, pods, modes) {
+                        match destinations(dialog, pods, modes, depends) {
                             Ok((dialog, ids)) => {
                                 pod_ids = ids;
                                 dialog

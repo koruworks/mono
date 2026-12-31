@@ -37,6 +37,12 @@ fn index(pods: Vec<BotPod>) -> Option<(Vec<BotPod>, Names)> {
 }
 
 impl PodNames {
+    /// The Pods of the last listing that could be read.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) fn pods(&self) -> &[BotPod] {
+        &self.pods
+    }
+
     pub(super) fn refresh(&mut self, routes: &mut Routes, account: &AccountState) {
         let owner = Routes::signed_in_account(account);
         let placements = owner
