@@ -7058,13 +7058,69 @@ pub enum Key {
     /// installed beside it no longer speak the same protocol, which is what an
     /// update that landed while Koru was open leaves behind.
     CloudBotsRestartNeeded,
+    /// A turn a cloud Pod did not run because the Bot's agent is not verified there for that kind of work.
+    BotsFailureCapabilityUnverified,
+    /// A turn a cloud Pod did not run because the agent program on it is not the verified one.
+    BotsFailureExecutableUnverified,
+    /// A turn a cloud Pod did not run because what it may do could not be confirmed.
+    BotsFailureAuthorizationUnavailable,
+    /// A Pod that sleeps or is starting up, in a list of Pods: it cannot be chosen now.
+    CloudPodsUnavailableNow,
+    /// A Pod in the Move picker that has not verified the Bot's agent for what the move needs.
+    CloudMoveNotVerified,
+    /// Why a Pod cannot be chosen in the Move picker: chat is not verified. {} is the Pod.
+    CloudMoveUnverifiedChat,
+    /// Why a Pod cannot be chosen in the Move picker: the Bot has Routines and they are not verified. {} is the Pod.
+    CloudMoveUnverifiedRoutines,
+    /// Why a Pod cannot be chosen in the Move picker: the Bot is in a Room and Rooms are not verified. {} is the Pod.
+    CloudMoveUnverifiedRooms,
+    /// A move the Pod turned down when asked, before anything was sent: the agent is not verified there.
+    CloudMoveRefusedUnverified,
+    /// A first move to a Pod that sleeps or is starting up: nothing was sent.
+    CloudMovePodNotRunning,
+    /// A Bot whose Pod sleeps or is starting up: it keeps its place and cannot be reached now.
+    CloudBotPodNotRunning,
+    /// Title of the question asked once for each Bot before it uses a sign-in that is already on a Pod. {} is the Pod.
+    CloudSignInUseTitle,
+    /// What a Bot is exposed to when it uses a sign-in already on a Pod. {} is the Bot, then the agent, then the account's alias.
+    CloudSignInUseBody,
+    /// The button that agrees to a Bot using a sign-in already on a Pod.
+    CloudSignInUseAction,
+    /// The sign-ins on a Pod could not be read: nothing was sent or changed.
+    CloudSignInListFailed,
+    /// The button on a Bot hosted on a Pod that stops that one Bot using its sign-in.
+    CloudSignInDisconnect,
+    /// Title of the question before one Bot is disconnected from its sign-in. {} is the Bot.
+    CloudSignInDisconnectTitle,
+    /// What disconnecting one Bot does. {} is the Bot, then the Pod.
+    CloudSignInDisconnectBody,
+    /// Said once one Bot was disconnected from its sign-in. {} is the Bot.
+    CloudSignInDisconnectedToast,
+    /// A disconnect or a sign-out that did not go through, for any reason but a change since it was read.
+    CloudSignInChangeFailed,
+    /// The button on a Pod that lists the accounts its Bots share.
+    CloudSignInShared,
+    /// A Pod on which no account is shared. {} is the Pod.
+    CloudSignInSharedNone,
+    /// Title of the question before a shared account is signed out for a whole Pod. {} is the Pod.
+    CloudSignInRevokeTitle,
+    /// What signing out a shared account does to the Bots on the Pod.
+    CloudSignInRevokeBody,
+    /// One shared account in the list to sign out: the agent, the account's alias, how many Bots share it.
+    CloudSignInRevokeRow,
+    /// The button that signs a shared account out for the whole Pod.
+    CloudSignInRevokeAction,
+    /// Said once a shared account was signed out. {} is how many Bots were signed out.
+    CloudSignInRevokedToast,
+    /// A shared account changed between being read and being signed out: it is shown again to confirm again.
+    CloudSignInRevokeChanged,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 5220] = [
+    pub const ALL: [Key; 5248] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -12285,6 +12341,34 @@ impl Key {
         Key::CloudPodsRenameFailed,
         Key::BotsMenuManageCloudSubscription,
         Key::CloudBotsRestartNeeded,
+        Key::BotsFailureCapabilityUnverified,
+        Key::BotsFailureExecutableUnverified,
+        Key::BotsFailureAuthorizationUnavailable,
+        Key::CloudPodsUnavailableNow,
+        Key::CloudMoveNotVerified,
+        Key::CloudMoveUnverifiedChat,
+        Key::CloudMoveUnverifiedRoutines,
+        Key::CloudMoveUnverifiedRooms,
+        Key::CloudMoveRefusedUnverified,
+        Key::CloudMovePodNotRunning,
+        Key::CloudBotPodNotRunning,
+        Key::CloudSignInUseTitle,
+        Key::CloudSignInUseBody,
+        Key::CloudSignInUseAction,
+        Key::CloudSignInListFailed,
+        Key::CloudSignInDisconnect,
+        Key::CloudSignInDisconnectTitle,
+        Key::CloudSignInDisconnectBody,
+        Key::CloudSignInDisconnectedToast,
+        Key::CloudSignInChangeFailed,
+        Key::CloudSignInShared,
+        Key::CloudSignInSharedNone,
+        Key::CloudSignInRevokeTitle,
+        Key::CloudSignInRevokeBody,
+        Key::CloudSignInRevokeRow,
+        Key::CloudSignInRevokeAction,
+        Key::CloudSignInRevokedToast,
+        Key::CloudSignInRevokeChanged,
     ];
 }
 
@@ -31589,4 +31673,32 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::CloudPodsRenameFailed, en: "Couldn’t rename this Pod. Try again.", es: "No se pudo cambiar el nombre de este Pod. Inténtalo de nuevo.", pt_br: "Não foi possível renomear este Pod. Tente novamente.", de: "Dieser Pod konnte nicht umbenannt werden. Versuche es erneut.", fr: "Impossible de renommer ce Pod. Réessayez.", ar: "تعذّرت إعادة تسمية هذا Pod. حاول مرة أخرى.", zh_hans: "无法重命名此 Pod，请重试。", ja: "この Pod の名前を変更できませんでした。もう一度お試しください。" },
     Row { key: Key::BotsMenuManageCloudSubscription, en: "Manage cloud subscription", es: "Gestionar suscripción en la nube", pt_br: "Gerenciar assinatura na nuvem", de: "Cloud-Abo verwalten", fr: "Gérer l’abonnement cloud", ar: "إدارة اشتراك السحابة", zh_hans: "管理云端订阅", ja: "クラウドサブスクリプションを管理" },
     Row { key: Key::CloudBotsRestartNeeded, en: "Koru was updated while it was open. Restart Koru to use your bots in the cloud.", es: "Koru se actualizó mientras estaba abierto. Reinicia Koru para usar tus bots en la nube.", pt_br: "O Koru foi atualizado enquanto estava aberto. Reinicie o Koru para usar seus bots na nuvem.", de: "Koru wurde aktualisiert, während es geöffnet war. Starte Koru neu, um deine Bots in der Cloud zu nutzen.", fr: "Koru a été mis à jour pendant qu’il était ouvert. Redémarrez Koru pour utiliser vos bots dans le cloud.", ar: "تم تحديث Koru أثناء تشغيله. أعِد تشغيل Koru لاستخدام بوتاتك في السحابة.", zh_hans: "Koru 在运行期间已更新。请重启 Koru 以在云端使用你的 Bot。", ja: "Koru は起動中に更新されました。クラウドで Bot を使うには Koru を再起動してください。" },
+    Row { key: Key::BotsFailureCapabilityUnverified, en: "This Bot’s agent isn’t verified for this kind of work on its cloud computer. Move the Bot to this device to run it here.", es: "El agente de este bot no está verificado para este tipo de trabajo en su equipo en la nube. Mueve el bot a este dispositivo para ejecutarlo aquí.", pt_br: "O agente deste bot não está verificado para este tipo de trabalho no computador na nuvem. Mova o bot para este dispositivo para executá-lo aqui.", de: "Der Agent dieses Bots ist auf seinem Cloud-Computer für diese Art von Arbeit nicht verifiziert. Verschiebe den Bot auf dieses Gerät, um sie hier auszuführen.", fr: "L’agent de ce bot n’est pas vérifié pour ce type de travail sur son ordinateur cloud. Déplacez le bot sur cet appareil pour l’exécuter ici.", ar: "وكيل هذا البوت غير موثَّق لهذا النوع من العمل على حاسوبه السحابي. انقل البوت إلى هذا الجهاز لتشغيله هنا.", zh_hans: "此机器人的代理尚未在其云电脑上通过此类工作的验证。请将机器人移到本设备上运行。", ja: "このボットのエージェントは、クラウド PC 上でこの種類の作業について検証されていません。ボットをこの端末に移動して実行してください。" },
+    Row { key: Key::BotsFailureExecutableUnverified, en: "The agent on this Bot’s cloud computer isn’t the verified version, so this didn’t run. Try again later, or move the Bot to this device.", es: "El agente del equipo en la nube de este bot no es la versión verificada, así que esto no se ejecutó. Inténtalo más tarde o mueve el bot a este dispositivo.", pt_br: "O agente no computador na nuvem deste bot não é a versão verificada, então isto não foi executado. Tente mais tarde ou mova o bot para este dispositivo.", de: "Der Agent auf dem Cloud-Computer dieses Bots ist nicht die verifizierte Version, daher wurde dies nicht ausgeführt. Versuche es später erneut oder verschiebe den Bot auf dieses Gerät.", fr: "L’agent sur l’ordinateur cloud de ce bot n’est pas la version vérifiée ; ceci n’a donc pas été exécuté. Réessayez plus tard ou déplacez le bot sur cet appareil.", ar: "الوكيل على الحاسوب السحابي لهذا البوت ليس النسخة الموثَّقة، لذلك لم يُنفَّذ هذا. حاول لاحقًا أو انقل البوت إلى هذا الجهاز.", zh_hans: "此机器人云电脑上的代理不是已验证的版本，因此未运行。请稍后重试，或将机器人移到本设备。", ja: "このボットのクラウド PC 上のエージェントは検証済みのバージョンではないため、実行されませんでした。しばらくしてから再試行するか、ボットをこの端末に移動してください。" },
+    Row { key: Key::BotsFailureAuthorizationUnavailable, en: "Koru couldn’t confirm what this Bot is allowed to do right now, so this didn’t run. Try again in a moment.", es: "Koru no pudo confirmar qué puede hacer este bot ahora mismo, así que esto no se ejecutó. Inténtalo de nuevo en un momento.", pt_br: "O Koru não conseguiu confirmar o que este bot pode fazer agora, então isto não foi executado. Tente novamente em um momento.", de: "Koru konnte gerade nicht bestätigen, was dieser Bot tun darf, daher wurde dies nicht ausgeführt. Versuche es gleich noch einmal.", fr: "Koru n’a pas pu confirmer ce que ce bot est autorisé à faire pour le moment ; ceci n’a donc pas été exécuté. Réessayez dans un instant.", ar: "تعذّر على Koru تأكيد ما يُسمح لهذا البوت بفعله الآن، لذلك لم يُنفَّذ هذا. حاول مرة أخرى بعد لحظة.", zh_hans: "Koru 目前无法确认此机器人被允许执行的操作，因此未运行。请稍后重试。", ja: "Koru は現在、このボットに許可されている操作を確認できなかったため、実行されませんでした。少し待ってから再試行してください。" },
+    Row { key: Key::CloudPodsUnavailableNow, en: "Unavailable for now", es: "No disponible por ahora", pt_br: "Indisponível no momento", de: "Derzeit nicht verfügbar", fr: "Indisponible pour le moment", ar: "غير متاح حاليًا", zh_hans: "暂时不可用", ja: "現在利用できません" },
+    Row { key: Key::CloudMoveNotVerified, en: "Not verified", es: "No verificado", pt_br: "Não verificado", de: "Nicht verifiziert", fr: "Non vérifié", ar: "غير موثَّق", zh_hans: "未验证", ja: "未検証" },
+    Row { key: Key::CloudMoveUnverifiedChat, en: "This Bot’s agent isn’t verified for chat on {}. Choose another Pod, or keep the Bot on this device.", es: "El agente de este bot no está verificado para chatear en {}. Elige otro Pod o deja el bot en este dispositivo.", pt_br: "O agente deste bot não está verificado para chat em {}. Escolha outro Pod ou mantenha o bot neste dispositivo.", de: "Der Agent dieses Bots ist auf {} nicht für Chats verifiziert. Wähle einen anderen Pod oder lass den Bot auf diesem Gerät.", fr: "L’agent de ce bot n’est pas vérifié pour la discussion sur {}. Choisissez un autre Pod ou gardez le bot sur cet appareil.", ar: "وكيل هذا البوت غير موثَّق للدردشة على {}. اختر Pod آخر أو أبقِ البوت على هذا الجهاز.", zh_hans: "此机器人的代理尚未在 {} 上通过聊天验证。请选择其他 Pod，或将机器人留在本设备。", ja: "このボットのエージェントは {} でのチャットについて検証されていません。別の Pod を選ぶか、ボットをこの端末に残してください。" },
+    Row { key: Key::CloudMoveUnverifiedRoutines, en: "This Bot has Routines, and its agent isn’t verified to run them on {}. Choose another Pod, or keep the Bot on this device.", es: "Este bot tiene rutinas y su agente no está verificado para ejecutarlas en {}. Elige otro Pod o deja el bot en este dispositivo.", pt_br: "Este bot tem rotinas e o agente dele não está verificado para executá-las em {}. Escolha outro Pod ou mantenha o bot neste dispositivo.", de: "Dieser Bot hat Routinen, und sein Agent ist auf {} nicht dafür verifiziert, sie auszuführen. Wähle einen anderen Pod oder lass den Bot auf diesem Gerät.", fr: "Ce bot a des routines et son agent n’est pas vérifié pour les exécuter sur {}. Choisissez un autre Pod ou gardez le bot sur cet appareil.", ar: "لدى هذا البوت مهام دورية، ووكيله غير موثَّق لتشغيلها على {}. اختر Pod آخر أو أبقِ البوت على هذا الجهاز.", zh_hans: "此机器人有例行任务，而其代理尚未在 {} 上通过运行这些任务的验证。请选择其他 Pod，或将机器人留在本设备。", ja: "このボットにはルーティンがあり、エージェントは {} での実行について検証されていません。別の Pod を選ぶか、ボットをこの端末に残してください。" },
+    Row { key: Key::CloudMoveUnverifiedRooms, en: "This Bot is in a Room, and its agent isn’t verified for Rooms on {}. Choose another Pod, or keep the Bot on this device.", es: "Este bot está en una sala y su agente no está verificado para las salas en {}. Elige otro Pod o deja el bot en este dispositivo.", pt_br: "Este bot está em uma sala e o agente dele não está verificado para salas em {}. Escolha outro Pod ou mantenha o bot neste dispositivo.", de: "Dieser Bot ist in einem Raum, und sein Agent ist auf {} nicht für Räume verifiziert. Wähle einen anderen Pod oder lass den Bot auf diesem Gerät.", fr: "Ce bot est dans un salon et son agent n’est pas vérifié pour les salons sur {}. Choisissez un autre Pod ou gardez le bot sur cet appareil.", ar: "هذا البوت في غرفة، ووكيله غير موثَّق للغرف على {}. اختر Pod آخر أو أبقِ البوت على هذا الجهاز.", zh_hans: "此机器人在群聊中，而其代理尚未在 {} 上通过群聊验证。请选择其他 Pod，或将机器人留在本设备。", ja: "このボットはルームに参加しており、エージェントは {} でのルームについて検証されていません。別の Pod を選ぶか、ボットをこの端末に残してください。" },
+    Row { key: Key::CloudMoveRefusedUnverified, en: "The Pod turned this move down because this Bot’s agent isn’t verified there right now. Nothing was sent, and your Bot stayed on this device.", es: "El Pod rechazó este traslado porque el agente de este bot no está verificado allí ahora mismo. No se envió nada y tu bot sigue en este dispositivo.", pt_br: "O Pod recusou esta transferência porque o agente deste bot não está verificado lá no momento. Nada foi enviado e o bot continua neste dispositivo.", de: "Der Pod hat diesen Umzug abgelehnt, weil der Agent dieses Bots dort derzeit nicht verifiziert ist. Es wurde nichts gesendet, und dein Bot ist auf diesem Gerät geblieben.", fr: "Le Pod a refusé ce transfert, car l’agent de ce bot n’y est pas vérifié pour le moment. Rien n’a été envoyé et votre bot est resté sur cet appareil.", ar: "رفض Pod هذا النقل لأن وكيل هذا البوت غير موثَّق هناك حاليًا. لم يُرسَل أي شيء وبقي البوت على هذا الجهاز.", zh_hans: "Pod 拒绝了此次迁移，因为此机器人的代理目前未在该 Pod 上通过验证。未发送任何内容，机器人仍在本设备上。", ja: "このボットのエージェントが現在その Pod で検証されていないため、Pod は移動を受け付けませんでした。何も送信されておらず、ボットはこの端末に残っています。" },
+    Row { key: Key::CloudMovePodNotRunning, en: "That Pod isn’t running right now, so nothing was sent. Your Bot stayed on this device. Try again later.", es: "Ese Pod no está en marcha ahora mismo, así que no se envió nada. Tu bot sigue en este dispositivo. Inténtalo más tarde.", pt_br: "Esse Pod não está em execução agora, então nada foi enviado. O bot continua neste dispositivo. Tente mais tarde.", de: "Dieser Pod läuft gerade nicht, daher wurde nichts gesendet. Dein Bot ist auf diesem Gerät geblieben. Versuche es später erneut.", fr: "Ce Pod n’est pas en marche pour le moment ; rien n’a donc été envoyé. Votre bot est resté sur cet appareil. Réessayez plus tard.", ar: "هذا الـ Pod لا يعمل الآن، لذلك لم يُرسَل أي شيء. بقي البوت على هذا الجهاز. حاول لاحقًا.", zh_hans: "该 Pod 目前未在运行，因此未发送任何内容。机器人仍在本设备上。请稍后重试。", ja: "その Pod は現在稼働していないため、何も送信されませんでした。ボットはこの端末に残っています。しばらくしてから再試行してください。" },
+    Row { key: Key::CloudBotPodNotRunning, en: "This Bot’s Pod isn’t running right now. The Bot keeps its place there and is unavailable for now.", es: "El Pod de este bot no está en marcha ahora mismo. El bot conserva su lugar allí y no está disponible por ahora.", pt_br: "O Pod deste bot não está em execução agora. O bot mantém o lugar dele lá e está indisponível no momento.", de: "Der Pod dieses Bots läuft gerade nicht. Der Bot behält dort seinen Platz und ist derzeit nicht verfügbar.", fr: "Le Pod de ce bot n’est pas en marche pour le moment. Le bot y garde sa place et est indisponible pour le moment.", ar: "الـ Pod الخاص بهذا البوت لا يعمل الآن. يحتفظ البوت بمكانه هناك وهو غير متاح حاليًا.", zh_hans: "此机器人的 Pod 目前未在运行。机器人保留其位置，暂时不可用。", ja: "このボットの Pod は現在稼働していません。ボットはその場所を保持しており、現在利用できません。" },
+    Row { key: Key::CloudSignInUseTitle, en: "Use the sign-in on {}?", es: "¿Usar el inicio de sesión de {}?", pt_br: "Usar o login de {}?", de: "Die Anmeldung auf {} verwenden?", fr: "Utiliser la connexion de {} ?", ar: "استخدام تسجيل الدخول الموجود على {}؟", zh_hans: "使用 {} 上的登录？", ja: "{} のサインインを使用しますか？" },
+    Row { key: Key::CloudSignInUseBody, en: "{} will use the {} sign-in “{}” that is already on this Pod. Whatever that sign-in can reach, this Bot can reach too, and its usage counts against the same account. Koru asks this once for each Bot.", es: "{} usará el inicio de sesión de {} «{}» que ya está en este Pod. Todo lo que ese inicio de sesión puede alcanzar, este bot también podrá, y su uso cuenta en la misma cuenta. Koru lo pregunta una vez por cada bot.", pt_br: "{} usará o login de {} “{}” que já está neste Pod. Tudo o que esse login alcança, este bot também alcança, e o uso dele conta na mesma conta. O Koru pergunta isso uma vez para cada bot.", de: "{} verwendet die {}-Anmeldung „{}“, die bereits auf diesem Pod vorhanden ist. Alles, worauf diese Anmeldung zugreifen kann, erreicht auch dieser Bot, und seine Nutzung zählt für dasselbe Konto. Koru fragt dies einmal pro Bot.", fr: "{} utilisera la connexion {} « {} » déjà présente sur ce Pod. Tout ce que cette connexion peut atteindre, ce bot le peut aussi, et son utilisation est décomptée du même compte. Koru le demande une fois par bot.", ar: "سيستخدم {} تسجيل دخول {} «{}» الموجود مسبقًا على هذا الـ Pod. كل ما يمكن لهذا التسجيل الوصول إليه يمكن لهذا البوت الوصول إليه أيضًا، ويُحتسب استخدامه على الحساب نفسه. يسأل Koru هذا مرة واحدة لكل بوت.", zh_hans: "{} 将使用此 Pod 上已有的 {} 登录“{}”。该登录能访问的内容，此机器人同样可以访问，其用量也计入同一账户。Koru 对每个机器人只询问一次。", ja: "{} は、この Pod に既にある {} のサインイン「{}」を使用します。そのサインインでアクセスできるものには、このボットもアクセスでき、使用量は同じアカウントに計上されます。Koru はボットごとに一度だけ確認します。" },
+    Row { key: Key::CloudSignInUseAction, en: "Use this sign-in", es: "Usar este inicio de sesión", pt_br: "Usar este login", de: "Diese Anmeldung verwenden", fr: "Utiliser cette connexion", ar: "استخدام هذا التسجيل", zh_hans: "使用此登录", ja: "このサインインを使用" },
+    Row { key: Key::CloudSignInListFailed, en: "Koru couldn’t read the sign-ins on this Pod, so nothing was changed. Try again in a moment.", es: "Koru no pudo leer los inicios de sesión de este Pod, así que no se cambió nada. Inténtalo de nuevo en un momento.", pt_br: "O Koru não conseguiu ler os logins deste Pod, então nada foi alterado. Tente novamente em um momento.", de: "Koru konnte die Anmeldungen auf diesem Pod nicht lesen, daher wurde nichts geändert. Versuche es gleich noch einmal.", fr: "Koru n’a pas pu lire les connexions de ce Pod ; rien n’a donc été modifié. Réessayez dans un instant.", ar: "تعذّر على Koru قراءة تسجيلات الدخول على هذا الـ Pod، لذلك لم يتغيّر شيء. حاول مرة أخرى بعد لحظة.", zh_hans: "Koru 无法读取此 Pod 上的登录，因此未做任何更改。请稍后重试。", ja: "Koru はこの Pod のサインインを読み取れなかったため、何も変更されていません。少し待ってから再試行してください。" },
+    Row { key: Key::CloudSignInDisconnect, en: "Disconnect sign-in", es: "Desconectar inicio de sesión", pt_br: "Desconectar login", de: "Anmeldung trennen", fr: "Déconnecter la connexion", ar: "فصل تسجيل الدخول", zh_hans: "断开登录", ja: "サインインを切断" },
+    Row { key: Key::CloudSignInDisconnectTitle, en: "Disconnect {} from its sign-in?", es: "¿Desconectar a {} de su inicio de sesión?", pt_br: "Desconectar {} do login?", de: "{} von seiner Anmeldung trennen?", fr: "Déconnecter {} de sa connexion ?", ar: "فصل {} عن تسجيل دخوله؟", zh_hans: "将 {} 与其登录断开？", ja: "{} をサインインから切断しますか？" },
+    Row { key: Key::CloudSignInDisconnectBody, en: "Only {} stops using its sign-in on {}. Other Bots on this Pod stay signed in.", es: "Solo {} deja de usar su inicio de sesión en {}. Los demás bots de este Pod siguen con la sesión iniciada.", pt_br: "Somente {} deixa de usar o login em {}. Os outros bots deste Pod continuam conectados.", de: "Nur {} verwendet seine Anmeldung auf {} nicht mehr. Andere Bots auf diesem Pod bleiben angemeldet.", fr: "Seul {} cesse d’utiliser sa connexion sur {}. Les autres bots de ce Pod restent connectés.", ar: "يتوقف {} وحده عن استخدام تسجيل دخوله على {}. تبقى البوتات الأخرى على هذا الـ Pod مسجَّلة الدخول.", zh_hans: "只有 {} 停止使用其在 {} 上的登录。此 Pod 上的其他机器人保持登录。", ja: "{} だけが {} でのサインインの使用を停止します。この Pod の他のボットはサインインしたままです。" },
+    Row { key: Key::CloudSignInDisconnectedToast, en: "{} is disconnected from its sign-in.", es: "{} se desconectó de su inicio de sesión.", pt_br: "{} foi desconectado do login.", de: "{} wurde von seiner Anmeldung getrennt.", fr: "{} est déconnecté de sa connexion.", ar: "تم فصل {} عن تسجيل دخوله.", zh_hans: "{} 已与其登录断开。", ja: "{} をサインインから切断しました。" },
+    Row { key: Key::CloudSignInChangeFailed, en: "Couldn’t change the sign-in. Try again in a moment.", es: "No se pudo cambiar el inicio de sesión. Inténtalo de nuevo en un momento.", pt_br: "Não foi possível alterar o login. Tente novamente em um momento.", de: "Die Anmeldung konnte nicht geändert werden. Versuche es gleich noch einmal.", fr: "Impossible de modifier la connexion. Réessayez dans un instant.", ar: "تعذّر تغيير تسجيل الدخول. حاول مرة أخرى بعد لحظة.", zh_hans: "无法更改登录。请稍后重试。", ja: "サインインを変更できませんでした。少し待ってから再試行してください。" },
+    Row { key: Key::CloudSignInShared, en: "Shared sign-ins", es: "Inicios de sesión compartidos", pt_br: "Logins compartilhados", de: "Geteilte Anmeldungen", fr: "Connexions partagées", ar: "تسجيلات الدخول المشتركة", zh_hans: "共享登录", ja: "共有サインイン" },
+    Row { key: Key::CloudSignInSharedNone, en: "No Bots share a sign-in on {}.", es: "Ningún bot comparte un inicio de sesión en {}.", pt_br: "Nenhum bot compartilha um login em {}.", de: "Auf {} teilen sich keine Bots eine Anmeldung.", fr: "Aucun bot ne partage de connexion sur {}.", ar: "لا توجد بوتات تتشارك تسجيل دخول على {}.", zh_hans: "{} 上没有机器人共享登录。", ja: "{} でサインインを共有しているボットはありません。" },
+    Row { key: Key::CloudSignInRevokeTitle, en: "Sign out a shared account on {}?", es: "¿Cerrar la sesión de una cuenta compartida en {}?", pt_br: "Sair de uma conta compartilhada em {}?", de: "Ein geteiltes Konto auf {} abmelden?", fr: "Déconnecter un compte partagé sur {} ?", ar: "تسجيل الخروج من حساب مشترك على {}؟", zh_hans: "退出 {} 上的共享账户？", ja: "{} の共有アカウントからサインアウトしますか？" },
+    Row { key: Key::CloudSignInRevokeBody, en: "Every Bot that shares the account you choose is signed out of it on this Pod. A Bot with its own sign-in keeps it.", es: "Todos los bots que comparten la cuenta que elijas cerrarán sesión en ella en este Pod. Un bot con su propio inicio de sesión lo conserva.", pt_br: "Todos os bots que compartilham a conta escolhida saem dela neste Pod. Um bot com login próprio o mantém.", de: "Jeder Bot, der das gewählte Konto teilt, wird auf diesem Pod davon abgemeldet. Ein Bot mit eigener Anmeldung behält sie.", fr: "Chaque bot qui partage le compte choisi en est déconnecté sur ce Pod. Un bot ayant sa propre connexion la conserve.", ar: "كل بوت يشارك الحساب الذي تختاره سيُسجَّل خروجه منه على هذا الـ Pod. البوت الذي له تسجيل دخول خاص يحتفظ به.", zh_hans: "共享所选账户的每个机器人都会在此 Pod 上退出该账户。拥有自己登录的机器人会保留其登录。", ja: "選択したアカウントを共有しているすべてのボットが、この Pod でそのアカウントからサインアウトされます。独自のサインインを持つボットはそのままです。" },
+    Row { key: Key::CloudSignInRevokeRow, en: "{} · {} · {} Bots", es: "{} · {} · {} bots", pt_br: "{} · {} · {} bots", de: "{} · {} · {} Bots", fr: "{} · {} · {} bots", ar: "{} · {} · {} بوتات", zh_hans: "{} · {} · {} 个机器人", ja: "{} · {} · ボット {} 台" },
+    Row { key: Key::CloudSignInRevokeAction, en: "Sign out", es: "Cerrar sesión", pt_br: "Sair", de: "Abmelden", fr: "Se déconnecter", ar: "تسجيل الخروج", zh_hans: "退出登录", ja: "サインアウト" },
+    Row { key: Key::CloudSignInRevokedToast, en: "Signed {} Bots out of the shared account.", es: "Se cerró la sesión de {} bots en la cuenta compartida.", pt_br: "{} bots saíram da conta compartilhada.", de: "{} Bots wurden vom geteilten Konto abgemeldet.", fr: "{} bots ont été déconnectés du compte partagé.", ar: "تم تسجيل خروج {} بوتات من الحساب المشترك.", zh_hans: "已将 {} 个机器人退出共享账户。", ja: "{} 台のボットを共有アカウントからサインアウトしました。" },
+    Row { key: Key::CloudSignInRevokeChanged, en: "This sign-in changed while you were looking. Check it again, then confirm.", es: "Este inicio de sesión cambió mientras lo mirabas. Revísalo de nuevo y confirma.", pt_br: "Este login mudou enquanto você olhava. Confira de novo e confirme.", de: "Diese Anmeldung hat sich geändert, während du sie angesehen hast. Prüfe sie erneut und bestätige dann.", fr: "Cette connexion a changé pendant que vous la consultiez. Vérifiez-la à nouveau, puis confirmez.", ar: "تغيّر تسجيل الدخول هذا أثناء عرضه. تحقّق منه مرة أخرى ثم أكِّد.", zh_hans: "此登录在你查看期间发生了变化。请重新核对后再确认。", ja: "このサインインは表示中に変更されました。もう一度確認してから実行してください。" },
 ];

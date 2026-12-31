@@ -349,6 +349,9 @@ fn failure_reason(reason: Option<&str>) -> Words {
         Some("memory_in_trash") => Words::BotsEngineMemoryInTrash,
         Some("unsupported") => Words::BotsEngineAgentUnsupported,
         Some("run_ended") => Words::BotsEngineRunEnded,
+        Some("capability_unverified") => Words::BotsFailureCapabilityUnverified,
+        Some("executable_unverified") => Words::BotsFailureExecutableUnverified,
+        Some("authorization_unavailable") => Words::BotsFailureAuthorizationUnavailable,
         Some("setup") => Words::BotsEngineCouldNotStart,
         _ => Words::RunFailureUnknown,
     }

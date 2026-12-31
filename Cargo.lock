@@ -5800,6 +5800,7 @@ dependencies = [
  "koru-link",
  "koru-markdown",
  "koru-search-ui",
+ "koru-session-protocol",
  "koru-ui",
  "koru-window",
  "parley",

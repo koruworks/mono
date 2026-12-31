@@ -67,6 +67,9 @@ uuid.workspace = true
 
 [dev-dependencies]
 koru-diagram = { path = "../koru-diagram" }
+# The list of steps a cloud seat can name, to check this crate's words for
+# them against it.
+koru-session-protocol = { path = "../koru-session-protocol" }
 # `cfg(test)` here cannot reach these crates' own guards — a dependency is
 # never compiled with it — so the suite turns them on by feature.
 koru-search-ui = { path = "../koru-search-ui", features = ["no-reader"] }

@@ -177,6 +177,11 @@ impl ChatSurface {
             Some("provider_version") => koru_i18n::Key::TerminalManagedProviderIncompatible,
             Some("provider_handshake") => koru_i18n::Key::BotsRoutineFailureHandshake,
             Some("configuration") => koru_i18n::Key::AiFailureConfiguration,
+            Some("capability_unverified") => koru_i18n::Key::BotsFailureCapabilityUnverified,
+            Some("executable_unverified") => koru_i18n::Key::BotsFailureExecutableUnverified,
+            Some("authorization_unavailable") => {
+                koru_i18n::Key::BotsFailureAuthorizationUnavailable
+            }
             _ => koru_i18n::Key::BotsEngineCouldNotStart,
         })
     }

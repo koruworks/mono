@@ -31,7 +31,9 @@ fn recent(db: &Connection, bot: BotId) -> rusqlite::Result<Vec<Value>> {
                           'provider_handshake','provider_exited','model_unavailable',
                           'reasoning_rejected','input','retirement','unsupported',
                           'memory_in_trash','authentication_required','run_ended',
-                          'rate_limited','quota_exceeded','provider_overloaded')
+                          'rate_limited','quota_exceeded','provider_overloaded',
+                          'capability_unverified','executable_unverified',
+                          'authorization_unavailable')
                      THEN json_extract(t.details,'$.setup_failure') ELSE 'other' END,
                 CAST(json_extract(t.details,'$.run_stats.active_ms') AS INTEGER)
          FROM turns t LEFT JOIN threads h ON h.id=t.thread

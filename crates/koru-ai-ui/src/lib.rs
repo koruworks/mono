@@ -129,6 +129,7 @@ pub use koru_ai_wire::ChatTranscript as TestChatTranscript;
 use reply_actions::ReplyAction;
 pub mod bot_move;
 mod chat_status;
+mod cloud_steps;
 mod mini_apps;
 pub use mini_apps::{MiniAppCreation, MiniAppRefinement};
 mod chats;

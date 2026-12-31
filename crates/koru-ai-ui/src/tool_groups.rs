@@ -57,6 +57,10 @@ pub(crate) fn step_kind(activity: &ToolActivity) -> Option<StepKind> {
     if is_card(activity) || crate::questions::is_question_row(activity) {
         return None;
     }
+    // A step a Bot on a cloud computer named: its kind is the name's.
+    if let Some(step) = crate::cloud_steps::of(activity) {
+        return step.kind;
+    }
     if !is_agent_row(activity) {
         // Koru's own tools, called by Koru's own models.
         return Some(StepKind::Koru);
@@ -409,6 +413,10 @@ const GENERIC_LABELS: [&str; 21] = [
 /// command, file or query its input names — one of Koru's tools by its
 /// friendly name, or its kind.
 pub(crate) fn call_line(activity: &ToolActivity, lang: Lang) -> String {
+    // A cloud step has a name and nothing else: never its label as written.
+    if let Some(step) = crate::cloud_steps::of(activity) {
+        return step.line(lang);
+    }
     if !is_agent_row(activity) {
         return koru_tool_line(&activity.tool_name, lang);
     }

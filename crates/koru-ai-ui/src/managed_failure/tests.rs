@@ -347,6 +347,19 @@ fn run_ended_mid_turn_shows_stopped_unexpectedly_and_offers_retry_and_stop() {
 fn classified_provider_failures_show_specific_localized_copy_with_retry_and_stop() {
     for (reason, expected_key) in [
         ("rate_limited", koru_i18n::Key::BotsFailureRateLimited),
+        // What a cloud seat adds: a turn the Pod did not run.
+        (
+            "capability_unverified",
+            koru_i18n::Key::BotsFailureCapabilityUnverified,
+        ),
+        (
+            "executable_unverified",
+            koru_i18n::Key::BotsFailureExecutableUnverified,
+        ),
+        (
+            "authorization_unavailable",
+            koru_i18n::Key::BotsFailureAuthorizationUnavailable,
+        ),
         ("quota_exceeded", koru_i18n::Key::BotsFailureQuotaExceeded),
         ("provider_overloaded", koru_i18n::Key::BotsFailureOverloaded),
         ("provider_timeout", koru_i18n::Key::RunFailureTimedOut),

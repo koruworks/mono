@@ -621,6 +621,18 @@ fn routine_failure_explains_the_cause_and_keeps_the_run_navigable() {
             "The provider is overloaded right now. Try again in a moment.",
         ),
         ("provider_timeout", "The agent did not respond in time."),
+        (
+            "capability_unverified",
+            "This Bot’s agent isn’t verified for this kind of work on its cloud computer. Move the Bot to this device to run it here.",
+        ),
+        (
+            "executable_unverified",
+            "The agent on this Bot’s cloud computer isn’t the verified version, so this didn’t run. Try again later, or move the Bot to this device.",
+        ),
+        (
+            "authorization_unavailable",
+            "Koru couldn’t confirm what this Bot is allowed to do right now, so this didn’t run. Try again in a moment.",
+        ),
         ("model_unavailable", "Configured model unavailable"),
         (
             "authentication_required",

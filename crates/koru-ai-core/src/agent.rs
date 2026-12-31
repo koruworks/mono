@@ -95,6 +95,16 @@ impl AgentToolKind {
     }
 }
 
+/// What begins the label of a step a Bot on a cloud computer reported by
+/// name alone. The engine writes it before the name; the name is one of a
+/// closed list and says what kind of work it is, never what was worked on.
+pub const CLOUD_STEP_LABEL: &str = "cloud_activity:";
+
+/// The name a cloud step's label carries, for a label that is one.
+pub fn cloud_step(label: &str) -> Option<&str> {
+    label.trim().strip_prefix(CLOUD_STEP_LABEL)
+}
+
 /// What a call's label says it did, read from the label's shape: an agent
 /// whose protocol files every call but commands and edits as *other* still
 /// titles a read *Read README.md* and a lookup *Find `*.rs`*.

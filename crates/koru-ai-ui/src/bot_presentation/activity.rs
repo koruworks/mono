@@ -94,9 +94,14 @@ pub(crate) fn is_current(call: &ToolActivity) -> bool {
     !call.status.is_terminal()
         && !crate::tool_groups::is_card(call)
         && !crate::questions::is_question_row(call)
+        // A cloud step this build has no word for shows nothing.
+        && crate::cloud_steps::of(call).is_none_or(|step| step.says.is_some())
 }
 
 pub(super) fn line(call: &ToolActivity, kind: StepKind, lang: Lang, names: Names<'_>) -> String {
+    if let Some(step) = crate::cloud_steps::of(call) {
+        return step.line(lang);
+    }
     let koru = koru_call(call)
         .map(|(tool, input)| {
             (

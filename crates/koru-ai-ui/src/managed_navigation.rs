@@ -773,6 +773,9 @@ impl ChatSurface {
                     Some("missing_executable") => Words::TerminalManagedInstallRequired,
                     Some("provider_version") => Words::TerminalManagedProviderIncompatible,
                     Some("provider_handshake") => Words::BotsRoutineFailureHandshake,
+                    Some("capability_unverified") => Words::BotsFailureCapabilityUnverified,
+                    Some("executable_unverified") => Words::BotsFailureExecutableUnverified,
+                    Some("authorization_unavailable") => Words::BotsFailureAuthorizationUnavailable,
                     _ => Words::BotsEngineCouldNotStart,
                 };
                 let before = next_visible_after(note.sequence).or_else(|| {

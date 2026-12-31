@@ -33,7 +33,7 @@ mod tests;
 
 /// The label of a tool call that stands for one seat activity. The chat maps
 /// the name after it to a localized line and shows nothing for any other.
-pub(crate) const ACTIVITY_LABEL: &str = "cloud_activity:";
+pub(crate) const ACTIVITY_LABEL: &str = koru_ai_core::CLOUD_STEP_LABEL;
 
 /// The helper holds a second question about one turn until 1,000 ms after
 /// the first.

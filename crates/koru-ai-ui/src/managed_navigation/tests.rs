@@ -73,6 +73,18 @@ fn room_failure_names_the_member_before_the_next_reply_without_retry_controls() 
 fn room_failure_notices_map_closed_provider_reasons_to_localized_copy() {
     for (reason, expected_key) in [
         ("rate_limited", Words::BotsFailureRateLimited),
+        (
+            "capability_unverified",
+            Words::BotsFailureCapabilityUnverified,
+        ),
+        (
+            "executable_unverified",
+            Words::BotsFailureExecutableUnverified,
+        ),
+        (
+            "authorization_unavailable",
+            Words::BotsFailureAuthorizationUnavailable,
+        ),
         ("quota_exceeded", Words::BotsFailureQuotaExceeded),
         ("provider_overloaded", Words::BotsFailureOverloaded),
         ("provider_timeout", Words::RunFailureTimedOut),
