@@ -1126,28 +1126,11 @@ pub fn handle(
             envelope,
             from_card,
         } => {
-            let receipt = db.accept_at(&who, &envelope, from_card, now, workspace, profile)?;
-            #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
-            if !receipt.replayed
-                && envelope.thread.is_some()
-                && let Some(root) = db.root.as_deref()
-                && let Ok(guard) = crate::bot_worker::runtime::preview::placement(root, envelope.to)
-                && let Some(ticket) = &guard.ticket
-                && ticket.bot == envelope.to
-                && ticket.owner.to_string() == who.owner
-                && who.sender == format!("person:{}", ticket.owner)
-                && ticket.thread == receipt.answer.thread
-            {
-                // The Send is already durable. If interruption loses a race,
-                // leave the follow-up queued and return its original receipt.
-                if db
-                    .interrupt_cloud_chat(&who, &envelope, &receipt.answer, now)
-                    .is_err()
-                {
-                    tracing::warn!("Cloud chat correction queued after interruption failed");
-                }
-            }
-            value(receipt)
+            // **A message sent while a Bot answers waits for the Bot's next
+            // turn**, wherever the Bot runs (Steven, 2026-12-31: "the second
+            // message should have not stopped the first message"). A Bot in
+            // the cloud stopped its answer for it from 2026-12-14 until then.
+            value(db.accept_at(&who, &envelope, from_card, now, workspace, profile)?)
         }
         Command::Answer {
             id,

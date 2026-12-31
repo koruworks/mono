@@ -1,45 +1,33 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+/// **A message sent while a Bot answers waits for the Bot's next turn.** It
+/// stops nothing: the answer in progress is published, and the message is
+/// the next turn's work. A Bot in the cloud follows the same rule; from
+/// 2026-12-14 to 2026-12-31 it stopped its answer instead.
 #[test]
-fn cloud_correction_keeps_original_as_history_and_fences_late_reply() {
+fn a_message_sent_while_a_turn_runs_waits_for_the_next_turn() {
     let (mut f, first) = running();
-    let envelope = f.envelope("use Treg");
-    let sent = f.db.accept_message(&f.person, &envelope, 3).unwrap();
-    f.db.interrupt_cloud_chat(&f.person, &envelope, &sent.answer, 3)
-        .unwrap();
+    let later = f.send("later");
+    assert_eq!(f.state(later.message), "owed");
     assert_eq!(
-        f.db.publish_reply(&reply(&first), 4).err(),
-        Some(Error::StaleTurn)
+        f.db.publish_reply(&reply(&first), 4)
+            .unwrap()
+            .answer
+            .answered,
+        1
     );
+    assert_eq!(f.state(later.message), "owed");
     let next = f.claim(Resume::Rebuilt);
     assert_eq!(next.work.len(), 1);
-    assert_eq!(next.work[0].content.body, "use Treg");
-    assert_eq!(next.context[0].content.body, "first");
-    assert_eq!(
-        next.context.last().unwrap().content.references[0]["turn"],
-        first.turn.id.to_string()
-    );
-    assert!(
-        f.db.accept_message(&f.person, &envelope, 4)
-            .unwrap()
-            .replayed
-    );
-    f.db.interrupt_cloud_chat(&f.person, &envelope, &sent.answer, 5)
-        .unwrap();
-    f.db.delivery_accepted(next.turn, next.id).unwrap();
-}
-
-#[test]
-fn failed_start_keeps_the_follow_up_queued() {
-    let (mut f, first) = running();
-    f.db.connection.execute(r#"UPDATE turns SET state='needs_you',details=CAST('{"setup_failure":"provider"}' AS BLOB) WHERE id=?1"#, [first.turn.id.to_string()]).unwrap();
-    let envelope = f.envelope("keep this");
-    let sent = f.db.accept_message(&f.person, &envelope, 3).unwrap();
-    f.db.interrupt_cloud_chat(&f.person, &envelope, &sent.answer, 3)
-        .unwrap();
-    assert_eq!(f.state(sent.answer.message), "owed");
-    assert_eq!(f.count("inbox"), 2);
+    assert_eq!(next.work[0].id, later.message);
+    assert!(next.context.iter().all(|message| {
+        message
+            .content
+            .references
+            .iter()
+            .all(|reference| reference["notice"] != "turn_stopped")
+    }));
 }
 
 fn running() -> (Fixture, Delivery) {

@@ -820,9 +820,9 @@ pub(crate) fn project(
             {
                 retryable |= message.sequence > first.sequence
                     && reference["notice"] == "session_setup_failed";
-                // Automatic Stop is recorded after the correction commits.
-                // Ordinary history (including a manual Stop) has no authority
-                // to interrupt a later session.
+                // A Stop pressed while this message was already waiting is
+                // recorded after it. Ordinary history (a Stop from before
+                // the message) has no authority to interrupt a later session.
                 if message.sequence > first.sequence && reference["notice"] == "turn_stopped" {
                     supersedes = Some(Uuid::parse_str(reference["turn"].as_str()?).ok()?);
                 }
