@@ -9,6 +9,8 @@ use std::sync::{
 use super::*;
 use crate::Database;
 mod context;
+#[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
+mod homecoming;
 mod metrics;
 mod placements;
 mod purge;
@@ -17,6 +19,12 @@ mod recovery;
 mod reviews;
 
 enum ActorCommand {
+    #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
+    Homecoming(
+        Uuid,
+        crate::cloud_return::Step,
+        mpsc::SyncSender<Result<crate::cloud_return::Adopted, Error>>,
+    ),
     #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
     Reviews(reviews::Change),
     ClockChanged,
@@ -283,6 +291,17 @@ pub(super) fn serve(
             ActorCommand::Purge(request) => pending_purges.push(request),
             #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
             ActorCommand::Reviews(change) => change.apply(&mut database),
+            #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
+            ActorCommand::Homecoming(bot, step, reply) => {
+                use crate::cloud_return::Step;
+                let result = match step {
+                    Step::Stage(batch) => database
+                        .stage_seat_receipts(bot, &batch, now_ms())
+                        .map(|()| Default::default()),
+                    Step::Adopt(manifest) => database.adopt_seat_receipts(bot, &manifest, now_ms()),
+                };
+                let _ = reply.try_send(result);
+            }
             ActorCommand::Person(request, reply) => {
                 #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
                 if let Err(reason) = crate::cloud_route::reconcile(&mut database, &request) {
@@ -473,6 +492,11 @@ fn exchange(
                 purge::submit(request, &actor, now)
             }
             Command::Person(request) => {
+                #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
+                if let Some(reply) = homecoming::answer(&bootstrap.root, &request, &actor) {
+                    let _ = koru_ipc::frame::write_frame(stream, WIRE_VERSION, &reply);
+                    return;
+                }
                 #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
                 if reviews::forward(&bootstrap.root, &request, &actor, |reply| {
                     let _ = koru_ipc::frame::write_frame(stream, WIRE_VERSION, &reply);

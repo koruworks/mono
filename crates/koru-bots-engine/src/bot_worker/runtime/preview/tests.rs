@@ -386,6 +386,7 @@ fn review_round_trip(provider: &str, tool: &str) {
         approval: None,
         resolution: None,
         done: false,
+        seat: Default::default(),
     };
     writeln!(operator, "{}", json!({"delta":"Checking. "})).unwrap();
     assert!(matches!(

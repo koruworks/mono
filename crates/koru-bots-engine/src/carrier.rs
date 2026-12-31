@@ -149,6 +149,14 @@ pub enum Command {
         #[serde(default)]
         stats: Option<RunStats>,
     },
+    /// The earlier turns that carried the same work as `turn`, newest first.
+    /// A placed Bot's worker asks its seat what became of them before it
+    /// decides that a delivery cannot be sent again.
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    EarlierTurns {
+        reservation: Reservation,
+        turn: Turn,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -181,6 +189,8 @@ pub enum Reply {
         thread: Uuid,
         room: bool,
     },
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    EarlierTurns(Vec<Uuid>),
 }
 
 /// Only the engine can establish that a reservation is for a private
@@ -301,6 +311,8 @@ fn execute(
         | Command::RejectSteer { reservation, .. }
         | Command::Unknown { reservation, .. }
         | Command::Retired { reservation, .. } => *reservation,
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        Command::EarlierTurns { reservation, .. } => *reservation,
     };
     if reservation.key.bot != who.bot {
         return Err(Error::Unauthenticated);
@@ -528,6 +540,11 @@ fn execute(
         Command::Unknown { turn, delivery, .. } => {
             check_turn(db, who, reservation, turn)?;
             db.mark_delivery_unknown(turn, delivery)?;
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        Command::EarlierTurns { turn, .. } => {
+            check_turn(db, who, reservation, turn)?;
+            return db.earlier_turns(turn.id).map(Reply::EarlierTurns);
         }
         Command::Retired { turn, stats, .. } => {
             retire(db, admission, who, reservation, turn, stats)?;

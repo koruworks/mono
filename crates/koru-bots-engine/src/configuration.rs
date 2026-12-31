@@ -192,6 +192,30 @@ pub enum SetupFailure {
     QuotaExceeded,
     /// **The provider reported temporary overload or service unavailability.**
     ProviderOverloaded,
+    /// **The Pod has not verified this agent for this kind of work**, so the
+    /// turn was not run there. Another agent, or the same Bot on this device,
+    /// can do it.
+    CapabilityUnverified,
+    /// **The agent's program on the Pod is not the verified one**, so the
+    /// turn was not run there.
+    ExecutableUnverified,
+    /// **The Pod could not get what the turn needed to be allowed to act**,
+    /// so the turn was not run. Trying again later can work.
+    AuthorizationUnavailable,
+}
+impl SetupFailure {
+    /// The reason for a turn a Bot's seat turned away with a code the older
+    /// carrier does not have. `None` for the codes it shares with it, which
+    /// keep the reason they always had.
+    pub fn seat(error: koru_session_protocol::cloud_seat::SeatTurnError) -> Option<Self> {
+        use koru_session_protocol::cloud_seat::SeatTurnError as Seat;
+        match error {
+            Seat::CapabilityUnverified => Some(Self::CapabilityUnverified),
+            Seat::ExecutableUnverified => Some(Self::ExecutableUnverified),
+            Seat::AuthorizationUnavailable => Some(Self::AuthorizationUnavailable),
+            _ => None,
+        }
+    }
 }
 impl Database {
     pub fn configuration(&self, who: Worker, thread: uuid::Uuid) -> Result<Configuration, Error> {

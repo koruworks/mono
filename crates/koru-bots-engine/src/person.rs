@@ -155,6 +155,15 @@ pub enum Command {
         id: Uuid,
         bot: Uuid,
     },
+    /// Move a Bot home from a cloud seat that keeps receipts: take the
+    /// seat's results, store them, and only then let the seat be released
+    /// (`cloud_return`). The first request starts the move and every one
+    /// after it says how far it is, so no request waits on the cloud. An
+    /// engine without cloud Bots refuses it, and the caller takes the older
+    /// way home.
+    BringCloudBotHome {
+        bot: Uuid,
+    },
     Routine {
         id: Uuid,
         action: crate::routines::Change,
@@ -1086,6 +1095,9 @@ pub fn handle(
         Command::ClaimRoutineStartup { id, bot } => {
             value(crate::routines::claim_startup(db, &who, id, bot, now)?)
         }
+        // Answered on the connection that asked, before the database is
+        // reached, where cloud Bots are built in.
+        Command::BringCloudBotHome { .. } => Err(Error::InvalidRequest),
         Command::PurgeBot { id, bot } => value(purge::bot(db, &who, id, bot, now)?),
         Command::EditSeen {
             id,

@@ -115,7 +115,17 @@ fn retire(
             code,
             provenance: entry.provenance.clone(),
         })? {
-            ControlReply::Done => entry.failure_recorded = true,
+            ControlReply::Done => {
+                entry.failure_recorded = true;
+                // The failure is in the database, so the seat may let go of
+                // its copy. Off the pump: the helper can take seconds.
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                if let Some(seat) = entry.port.as_ref().map(|port| port.seat()) {
+                    let _ = std::thread::Builder::new()
+                        .name("seat-ack".into())
+                        .spawn(move || seat.stored());
+                }
+            }
             ControlReply::Refused(Error::StaleTurn) if confirmed => entry.failure_recorded = true,
             _ if confirmed => return Ok(false),
             _ => return Err(Error::EngineUnavailable),
@@ -270,6 +280,16 @@ pub(super) fn run(
             for finished in pool.finished() {
                 if let Some(entry) = entries.get_mut(&finished.thread) {
                     let mapped = finished.result.as_ref().err().map(failure);
+                    // A seat's own refusal has a reason of its own.
+                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                    let mapped = mapped.map(|code| {
+                        entry
+                            .port
+                            .as_ref()
+                            .and_then(|port| port.seat().refusal())
+                            .and_then(SetupFailure::seat)
+                            .unwrap_or(code)
+                    });
                     if matches!(mapped, Some(SetupFailure::AuthenticationRequired))
                         && let Some(LaunchAccount::Managed { id }) =
                             entry.provenance.as_ref().map(|p| &p.account)
@@ -481,7 +501,8 @@ pub(super) fn run(
                     #[cfg(all(windows, feature = "cloud-bot-preview"))]
                     let session_factory = {
                         let port = port.clone();
-                        preview::wrap(
+                        let asked = port.clone();
+                        preview::wrap_seat(
                             session_factory,
                             Some(bootstrap.root.clone()),
                             bootstrap.bot,
@@ -489,6 +510,8 @@ pub(super) fn run(
                             guard,
                             conversation,
                             Some(Arc::new(move |raw| port.peer_call(raw))),
+                            Some(asked.seat()),
+                            Some(Arc::new(move |turn| asked.earlier_turns(turn))),
                         )
                     };
                     let started = pool.admit(sessions::Start {

@@ -13,6 +13,7 @@ pub mod carrier;
 mod cloud_inbox;
 #[cfg(all(feature = "cloud-bot-preview", windows))]
 mod cloud_requests;
+pub mod cloud_return;
 #[cfg(all(feature = "cloud-bot-preview", windows, not(test)))]
 mod cloud_route;
 pub mod configuration;

@@ -34,6 +34,9 @@ pub(super) struct Port {
     pub registry: Arc<door::http::Registry>,
     pub database: Arc<Mutex<BotDatabase>>,
     state: Mutex<State>,
+    /// What a placed Bot's seat said about this session's turn.
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    seat: Arc<super::preview::seat::Receipt>,
 }
 #[derive(Default)]
 struct State {
@@ -44,6 +47,24 @@ struct State {
     final_stats: Option<RunStats>,
 }
 impl Port {
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(super) fn seat(&self) -> Arc<super::preview::seat::Receipt> {
+        Arc::clone(&self.seat)
+    }
+
+    /// The earlier turns of the delivery this session's turn carries.
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(super) fn earlier_turns(&self, turn: Uuid) -> Option<Vec<Uuid>> {
+        let current = self.turn().filter(|claimed| claimed.id == turn)?;
+        match self.client.call(Command::EarlierTurns {
+            reservation: self.reservation,
+            turn: current,
+        }) {
+            Ok(Reply::EarlierTurns(turns)) => Some(turns),
+            _ => None,
+        }
+    }
+
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     pub(super) fn peer_call(&self, raw: &[u8]) -> Option<Value> {
         // Drop the state lock before the normal Door binds and journals the call.
@@ -82,6 +103,8 @@ impl Port {
             registry,
             database,
             state: Mutex::new(State::default()),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            seat: Default::default(),
         }
     }
     pub fn with_root(mut self, root: std::path::PathBuf) -> Self {
@@ -381,7 +404,13 @@ impl sessions::Port for Port {
                 reservation: self.reservation,
                 request: request.clone(),
             }) {
-                Ok(Reply::Published(_)) => return Ok(()),
+                Ok(Reply::Published(_)) => {
+                    // The reply is in the database. Only now may the seat
+                    // let go of its copy.
+                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                    self.seat.stored();
+                    return Ok(());
+                }
                 Err(Error::EngineUnavailable) => continue,
                 Err(error) => return Err(error),
                 _ => return Err(Error::InvalidRequest),

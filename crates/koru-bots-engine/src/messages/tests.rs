@@ -9,7 +9,7 @@ mod steering;
 pub(crate) struct Fixture {
     pub(crate) db: Database,
     pub(crate) person: Person,
-    bot: Uuid,
+    pub(crate) bot: Uuid,
     pub(crate) thread: Uuid,
 }
 impl Fixture {
@@ -44,13 +44,13 @@ impl Fixture {
             reply_to: ReplyTo::Thread,
         }
     }
-    fn send(&mut self, body: &str) -> Accepted {
+    pub(crate) fn send(&mut self, body: &str) -> Accepted {
         self.db
             .accept_message(&self.person, &self.envelope(body), 1)
             .unwrap()
             .answer
     }
-    fn claim(&mut self, resume: Resume) -> Delivery {
+    pub(crate) fn claim(&mut self, resume: Resume) -> Delivery {
         self.db
             .claim_messages(
                 self.bot,

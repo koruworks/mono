@@ -163,6 +163,23 @@ impl Database {
         )
     }
 
+    /// The earlier turns that carried the same work as `turn`, newest first.
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(crate) fn earlier_turns(&self, turn: Uuid) -> Result<Vec<Uuid>, Error> {
+        let mut query = self.connection.prepare_cached(
+            "SELECT t.id FROM deliveries mine
+               JOIN delivery_obligations own ON own.delivery=mine.id
+               JOIN delivery_obligations x ON x.obligation=own.obligation
+               JOIN deliveries d ON d.id=x.delivery
+               JOIN turns t ON t.id=d.turn
+              WHERE mine.turn=?1 AND t.id<>?1
+              GROUP BY t.id ORDER BY MAX(t.generation) DESC, t.id LIMIT 8",
+        )?;
+        let rows = query.query_map([turn.to_string()], |row| row.get::<_, String>(0))?;
+        rows.map(|id| Uuid::parse_str(&id?).map_err(|_| Error::StorageUnavailable))
+            .collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn claim_with_provenance(
         &mut self,

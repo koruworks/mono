@@ -30,6 +30,9 @@ mod tests;
 #[path = "preview/peers.rs"]
 pub(crate) mod peers;
 
+#[path = "preview/seat.rs"]
+pub(crate) mod seat;
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Conversation {
     Private(Uuid, Uuid),
@@ -45,6 +48,8 @@ struct Router {
     placement: Result<Placement, ()>,
     conversation: Option<Conversation>,
     call: Option<peers::Call>,
+    receipt: Option<Arc<seat::Receipt>>,
+    prior: Option<seat::Prior>,
 }
 pub(crate) struct Placement {
     _guard: fs::File,
@@ -169,6 +174,7 @@ impl Ticket {
     }
 }
 
+#[allow(dead_code)] // Example `preview_chat` uses the short form.
 pub(super) fn wrap(
     local: Arc<dyn ManagedProviderFactory>,
     root: Option<std::path::PathBuf>,
@@ -178,6 +184,35 @@ pub(super) fn wrap(
     conversation: Option<Conversation>,
     call: Option<peers::Call>,
 ) -> Arc<dyn ManagedProviderFactory> {
+    wrap_seat(
+        local,
+        root,
+        bot,
+        thread,
+        placement,
+        conversation,
+        call,
+        None,
+        None,
+    )
+}
+
+/// `wrap`, with what the engine needs to keep a seat's result until it is
+/// stored: `receipt` is told what the seat said and is asked by the engine
+/// once the outcome is in the database, and `prior` names the earlier turns
+/// of a delivery.
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(super) fn wrap_seat(
+    local: Arc<dyn ManagedProviderFactory>,
+    root: Option<std::path::PathBuf>,
+    bot: Uuid,
+    thread: Uuid,
+    placement: Result<Placement, ()>,
+    conversation: Option<Conversation>,
+    call: Option<peers::Call>,
+    receipt: Option<Arc<seat::Receipt>>,
+    prior: Option<seat::Prior>,
+) -> Arc<dyn ManagedProviderFactory> {
     Arc::new(Router {
         root,
         local,
@@ -186,6 +221,8 @@ pub(super) fn wrap(
         placement,
         conversation,
         call,
+        receipt,
+        prior,
     })
 }
 
@@ -317,6 +354,7 @@ impl ManagedProviderFactory for Router {
                 approval: None,
                 resolution: None,
                 done: false,
+                seat: seat::Link::new(self.receipt.clone(), self.prior.clone()),
             }),
             wake: Arc::new(Wake),
         })
@@ -397,6 +435,32 @@ pub(crate) fn authenticate_in_dir(
     ticket: &Ticket,
     purpose: &[u8],
 ) -> std::io::Result<TcpStream> {
+    match connect_in_dir(dir, ticket, purpose)? {
+        (socket, 1) => Ok(socket),
+        _ => Err(ErrorKind::InvalidData.into()),
+    }
+}
+
+/// `authenticate`, for a purpose whose first byte is an answer of its own:
+/// the connection and that byte.
+#[allow(dead_code)] // Example `preview_chat` compiles this file by `#[path]`.
+pub(crate) fn connect(
+    root: &std::path::Path,
+    ticket: &Ticket,
+    purpose: &[u8],
+) -> std::io::Result<(TcpStream, u8)> {
+    connect_in_dir(
+        &koru_agent_accounts::cloud_routes::state_dir(root),
+        ticket,
+        purpose,
+    )
+}
+
+fn connect_in_dir(
+    dir: &std::path::Path,
+    ticket: &Ticket,
+    purpose: &[u8],
+) -> std::io::Result<(TcpStream, u8)> {
     // A pooled worker can outlive its connection. Recheck the local fence
     // before dialing. The operator checks expiry and revocation at admission.
     let base = dir.join(format!("vm-{}", ticket.bot.simple()));
@@ -430,8 +494,8 @@ pub(crate) fn authenticate_in_dir(
     )?;
     socket.set_write_timeout(Some(Duration::from_secs(3)))?;
     socket.set_read_timeout(Some(Duration::from_secs(4)))?;
-    handshake(&mut socket, ticket, purpose, Uuid::new_v4())?;
-    Ok(socket)
+    let ready = handshake_ready(&mut socket, ticket, purpose, Uuid::new_v4())?;
+    Ok((socket, ready))
 }
 
 pub(crate) fn authenticate(
@@ -446,12 +510,27 @@ pub(crate) fn authenticate(
     )
 }
 
+#[cfg(test)]
 fn handshake(
     socket: &mut (impl Read + Write),
     ticket: &Ticket,
     purpose: &[u8],
     challenge: Uuid,
 ) -> std::io::Result<()> {
+    match handshake_ready(socket, ticket, purpose, challenge)? {
+        1 => Ok(()),
+        _ => Err(ErrorKind::InvalidData.into()),
+    }
+}
+
+/// Both proofs, then the helper's first byte: `1` when it serves the
+/// purpose, or the purpose's own word for why not.
+fn handshake_ready(
+    socket: &mut (impl Read + Write),
+    ticket: &Ticket,
+    purpose: &[u8],
+    challenge: Uuid,
+) -> std::io::Result<u8> {
     socket.write_all(challenge.as_bytes())?;
     let mut nonce = [0; 32];
     let mut proof = [0; 32];
@@ -469,10 +548,7 @@ fn handshake(
     )?;
     let mut ready = [0];
     socket.read_exact(&mut ready)?;
-    if ready != [1] {
-        return Err(ErrorKind::InvalidData.into());
-    }
-    Ok(())
+    Ok(ready[0])
 }
 
 struct Guest {
@@ -497,6 +573,7 @@ struct Guest {
     approval: Option<PendingApproval>,
     resolution: Option<AgentEvent>,
     done: bool,
+    seat: seat::Link,
 }
 
 struct PendingApproval {
@@ -1048,8 +1125,15 @@ impl AgentControl for Guest {
             if !self.owner_chat {
                 return Err(failure());
             }
-            let mut value =
-                project(d, self.bot, self.ticket.owner, self.thread).ok_or_else(failure)?;
+            let Some(mut value) = project(d, self.bot, self.ticket.owner, self.thread) else {
+                // An earlier attempt may have run. The seat can say what
+                // became of it; nothing is sent a second time on a guess.
+                return if self.recover(d) {
+                    Ok(())
+                } else {
+                    Err(failure())
+                };
+            };
             if self.thread == self.ticket.thread
                 && self.call.is_some()
                 && let Some(request) = peers::SendRequest::parse(d)
@@ -1084,10 +1168,7 @@ impl AgentControl for Guest {
             }
             value
         };
-        let mut socket = self.auth(b"worker")?;
-        writeln!(socket, "{value}").map_err(|_| failure())?;
-        self.socket = Some(socket);
-        Ok(())
+        self.open_turn(&value)
     }
     fn next_event(&mut self, timeout: Duration) -> Result<Option<AgentEvent>, ProviderFailure> {
         let turn = self.turn.ok_or_else(failure)?;
@@ -1141,6 +1222,10 @@ impl AgentControl for Guest {
         if let Some(event) = self.resolution.take() {
             return Ok(Some(event));
         }
+        if let Some(event) = self.seat.queue.pop_front() {
+            self.done = matches!(event, AgentEvent::TurnCompleted { .. });
+            return Ok(Some(event));
+        }
         if let Some(pending) = &self.approval {
             let left = pending.expires.saturating_duration_since(Instant::now());
             if !left.is_zero() {
@@ -1154,6 +1239,9 @@ impl AgentControl for Guest {
                 approval_id,
             }));
         }
+        if self.seat.asking.is_some() {
+            return self.ask(turn, timeout);
+        }
         if !self.partial.contains(&b'\n') {
             let socket = self.socket.as_mut().ok_or_else(failure)?;
             socket
@@ -1161,12 +1249,20 @@ impl AgentControl for Guest {
                 .map_err(|_| failure())?;
             let mut buf = [0; 8192];
             match socket.read(&mut buf) {
-                Ok(0) => return Err(self.turn_failure(turn, "relay_eof", ProviderDiagnostic::Io)),
+                Ok(0) => {
+                    if self.lost(turn) {
+                        return Ok(None);
+                    }
+                    return Err(self.turn_failure(turn, "relay_eof", ProviderDiagnostic::Io));
+                }
                 Ok(n) => self.partial.extend_from_slice(&buf[..n]),
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                     return Ok(None);
                 }
                 Err(_) => {
+                    if self.lost(turn) {
+                        return Ok(None);
+                    }
                     return Err(self.turn_failure(turn, "relay_read", ProviderDiagnostic::Io));
                 }
             }
@@ -1177,9 +1273,16 @@ impl AgentControl for Guest {
         let Some(end) = self.partial.iter().position(|b| *b == b'\n') else {
             return Ok(None);
         };
-        let frame = parse_wire_frame(&self.partial[..end]).map_err(|_| {
-            self.turn_failure(turn, "malformed_frame", ProviderDiagnostic::MalformedFrame)
-        })?;
+        let frame = if self.seat.chat && self.socket.is_some() {
+            match self.seat_line(turn, end)? {
+                Some(frame) => WireFrame::Standard(frame),
+                None => return Ok(None),
+            }
+        } else {
+            parse_wire_frame(&self.partial[..end]).map_err(|_| {
+                self.turn_failure(turn, "malformed_frame", ProviderDiagnostic::MalformedFrame)
+            })?
+        };
         let event = match frame {
             WireFrame::Queued(qf) => {
                 if let Some(frame_turn) = qf.turn
@@ -1244,10 +1347,18 @@ impl AgentControl for Guest {
             WireFrame::Standard(text) => decode_text(&mut self.reply, text, turn)?,
         };
         self.partial.drain(..=end);
+        if matches!(event, AgentEvent::TurnCompleted { .. }) {
+            self.completed(turn);
+        }
+        if let Some(ended) = self.seat.close(turn) {
+            self.seat.queue.push_back(event);
+            return Ok(Some(ended));
+        }
         self.done = matches!(event, AgentEvent::TurnCompleted { .. });
         Ok(Some(event))
     }
     fn cancel(&mut self, _: AgentTurnId) -> Result<(), ProviderFailure> {
+        self.stop();
         self.shutdown()
     }
     fn answer_approval(
