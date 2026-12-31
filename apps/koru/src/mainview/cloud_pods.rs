@@ -567,7 +567,7 @@ impl MainView {
         changed
     }
 
-    fn handle_cloud_pods_action(&mut self, action: CloudPodsAction) -> bool {
+    pub(super) fn handle_cloud_pods_action(&mut self, action: CloudPodsAction) -> bool {
         match action {
             CloudPodsAction::AddPod | CloudPodsAction::UpgradePod(_) => {
                 self.open_pod_plans_or_notice(None)
@@ -600,6 +600,28 @@ impl MainView {
                 #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
                 {
                     let _ = bot_id;
+                    false
+                }
+            }
+            CloudPodsAction::DisconnectBotSignIn(bot_id) => {
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                {
+                    self.ask_bot_sign_in_disconnect(bot_id)
+                }
+                #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
+                {
+                    let _ = bot_id;
+                    false
+                }
+            }
+            CloudPodsAction::SharedSignIns(pod_id) => {
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                {
+                    self.ask_shared_sign_ins(pod_id)
+                }
+                #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
+                {
+                    let _ = pod_id;
                     false
                 }
             }

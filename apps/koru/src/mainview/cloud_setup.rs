@@ -9,6 +9,7 @@ pub(super) mod grok;
 mod homecoming;
 mod pod_names;
 mod resting;
+pub(super) mod sign_ins;
 mod signin;
 pub(super) use account::CloudEntry;
 mod timeline;
@@ -648,6 +649,8 @@ pub(super) struct Watch {
     batch: Option<bulk::Batch>,
     account_prompt: Option<account::Prompt>,
     cancelled_starts: Vec<koru_workspace_host::account_ui::CommandSubmissionId>,
+    // Questions about a Pod's sign-ins the Agent has not answered yet.
+    sign_ins: Vec<sign_ins::Pending>,
     // Targeted session display data only. Never place this in a route or ticket.
     sync_email: Option<((u64, String), String)>,
     billing: Option<billing::Sandbox>,
@@ -921,6 +924,7 @@ impl Watch {
             moves: Default::default(),
             account_prompt: None,
             cancelled_starts: Vec::new(),
+            sign_ins: Vec::new(),
             move_accounts: Default::default(),
             sync_email: None,
             attempts: Default::default(),

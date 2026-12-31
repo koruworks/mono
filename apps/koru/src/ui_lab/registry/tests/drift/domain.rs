@@ -61,6 +61,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-ai-ui/src/chats.rs"),
     ),
     (
+        "crates/koru-ai-ui/src/cloud_steps.rs",
+        include_str!("../../../../../../../crates/koru-ai-ui/src/cloud_steps.rs"),
+    ),
+    (
         "crates/koru-ai-ui/src/composer.rs",
         include_str!("../../../../../../../crates/koru-ai-ui/src/composer.rs"),
     ),
@@ -1818,6 +1822,12 @@ pub(super) const CRATES: &[Crate] = &[
             (
                 "chat_status",
                 Module::Records(&["H-AI-CHAT-STATUS", "C-AI-CHAT-SURFACE"]),
+            ),
+            (
+                "cloud_steps",
+                Module::Excluded(
+                    "data: which translated word and step kind stand for each step a Bot in the cloud names; the activity line and the work groups draw them, this draws nothing",
+                ),
             ),
             (
                 "mini_apps",

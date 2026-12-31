@@ -199,6 +199,8 @@ impl MainView {
             || !self.cloud_watch.moves.is_empty()
             || self.bot_roster_action.is_some()
             || self.confirm.is_some()
+            // The current Bot's Pod is being asked about its sign-ins.
+            || self.sign_in_pending()
         {
             return false;
         }

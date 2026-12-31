@@ -32,10 +32,20 @@ pub(crate) enum CloudPodsAction {
     ManageSubscriptions,
     UpgradePod(String),
     DismissWarning(WarningFingerprint),
-    RenamePod { pod_id: String, name: String },
+    RenamePod {
+        pod_id: String,
+        name: String,
+    },
     OpenBot(BotId),
     MoveBotLocal(BotId),
-    ToggleBotPause { bot: BotId, pause: bool },
+    ToggleBotPause {
+        bot: BotId,
+        pause: bool,
+    },
+    /// Stop one Bot using its agent's sign-in on its Pod. Asked first.
+    DisconnectBotSignIn(BotId),
+    /// Show the accounts the Bots of a Pod share, to sign one out.
+    SharedSignIns(String),
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -47,6 +57,12 @@ pub(crate) struct CloudPodsSnapshot {
     pub loading: bool,
     pub can_subscribe: bool,
     pub can_manage_subscriptions: bool,
+}
+
+/// Whether a Pod keeps its agents' sign-ins where Koru can list and change
+/// them. Older Pods do not, and are offered neither action.
+pub(crate) fn keeps_sign_ins(pod: &BotPod) -> bool {
+    pod.protocol_version == Some(4)
 }
 
 impl CloudPodsSnapshot {

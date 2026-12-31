@@ -62,6 +62,23 @@ pub(super) enum ConfirmSubject {
         profile: uuid::Uuid,
         selection: String,
     },
+    /// A Bot about to move to a Pod, shown the shared sign-in it would use
+    /// there. A yes lets the move go on; a no leaves the Bot where it is.
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    UsePodSignIn(super::cloud_setup::sign_ins::Move),
+    /// One Bot stops using its agent's sign-in on its Pod.
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    DisconnectBotSignIn {
+        pod_id: String,
+        bot: koru_ai_core::bots::BotId,
+    },
+    /// Sign shared accounts out for every Bot of a Pod that shares them:
+    /// the one account the dialog names, or the ones ticked in its list.
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    RevokeSharedSignIns {
+        pod_id: String,
+        accounts: Vec<super::cloud_setup::sign_ins::Shared>,
+    },
     Trash(NodeId),
     /// A whole gesture's worth of documents, already counted.
     ///
@@ -1017,9 +1034,32 @@ impl MainView {
         {
             return true;
         }
+        // Several shared accounts and none ticked: a yes has nothing to
+        // sign out, so the question stays up.
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if confirmed
+            && let Some((dialog, ConfirmSubject::RevokeSharedSignIns { accounts, .. })) =
+                &self.confirm
+            && super::cloud_setup::sign_ins::chosen(dialog, accounts).is_empty()
+        {
+            return true;
+        }
         let Some((_dialog, subject)) = self.confirm.take() else {
             return false;
         };
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if let ConfirmSubject::UsePodSignIn(wanted) = subject {
+            return !confirmed || self.use_pod_sign_in(wanted);
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if let ConfirmSubject::DisconnectBotSignIn { pod_id, bot } = subject {
+            return !confirmed || self.disconnect_bot_sign_in(pod_id, bot);
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if let ConfirmSubject::RevokeSharedSignIns { pod_id, accounts } = subject {
+            let chosen = super::cloud_setup::sign_ins::chosen(&_dialog, &accounts);
+            return !confirmed || self.revoke_shared_sign_ins(pod_id, chosen);
+        }
         // **The voice step is answered either way**: the shell is holding a
         // catalog entry until somebody says yes or no, and a Cancel that only
         // closed the dialog would leave it holding one forever — and the next
@@ -1194,7 +1234,11 @@ impl MainView {
             // Answered above, before the cancel path — it is the one subject
             // whose *no* is as much of an answer as its *yes*.
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            ConfirmSubject::ReturnAllBots(_) | ConfirmSubject::SendGrokTest { .. } => {
+            ConfirmSubject::ReturnAllBots(_)
+            | ConfirmSubject::SendGrokTest { .. }
+            | ConfirmSubject::UsePodSignIn(_)
+            | ConfirmSubject::DisconnectBotSignIn { .. }
+            | ConfirmSubject::RevokeSharedSignIns { .. } => {
                 unreachable!()
             }
             ConfirmSubject::VoiceConsent | ConfirmSubject::RoutineStartup => {}

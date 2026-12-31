@@ -55,6 +55,8 @@ pub(super) enum Control {
     OpenBot(BotId),
     MoveBotLocal(BotId),
     ToggleBotPause { bot: BotId, pause: bool },
+    DisconnectSignIn(BotId),
+    SharedSignIns(String),
 }
 
 impl Control {
@@ -79,6 +81,12 @@ impl Control {
             Self::MoveBotLocal(bot) => Id::model(bot.as_uuid().as_u128(), "cloud-pod-move-local"),
             Self::ToggleBotPause { bot, .. } => {
                 Id::model(bot.as_uuid().as_u128(), "cloud-pod-toggle-pause")
+            }
+            Self::DisconnectSignIn(bot) => {
+                Id::model(bot.as_uuid().as_u128(), "cloud-pod-disconnect-sign-in")
+            }
+            Self::SharedSignIns(id) => {
+                Id::model(hash_val("sign-ins", id), "cloud-pod-shared-sign-ins")
             }
         }
     }
@@ -306,6 +314,14 @@ impl CloudPodsView {
             }
             Control::ToggleBotPause { bot, pause } => {
                 self.state.pending = Some(CloudPodsAction::ToggleBotPause { bot, pause });
+                true
+            }
+            Control::DisconnectSignIn(bot) => {
+                self.state.pending = Some(CloudPodsAction::DisconnectBotSignIn(bot));
+                true
+            }
+            Control::SharedSignIns(pod) => {
+                self.state.pending = Some(CloudPodsAction::SharedSignIns(pod));
                 true
             }
         }
@@ -641,6 +657,157 @@ mod tests {
         );
         assert!(view.activate(Control::SelectPod(pod_b.id.clone()).key()));
         assert_eq!(view.selected_pod_id(), Some(pod_b.id.as_str()));
+    }
+
+    /// The two sign-in actions of a Pod that keeps sign-ins: where they are
+    /// painted, what assistive technology is told of them, and that an older
+    /// Pod is offered neither.
+    #[test]
+    fn sign_in_actions_have_painted_bounds_and_accesskit_names_on_a_pod_that_keeps_sign_ins() {
+        use koru_draw::el::{Action, Name, Role, SemNode};
+        fn flat<'a>(nodes: &'a [SemNode], out: &mut Vec<&'a SemNode>) {
+            for node in nodes {
+                out.push(node);
+                flat(&node.children, out);
+            }
+        }
+        let bot = BotId::mint();
+        let pod = |protocol| BotPod {
+            id: "11111111-1111-4111-8111-111111111111".into(),
+            bots: vec![bot.as_uuid().to_string()],
+            status: "online".into(),
+            name: "Studio".into(),
+            region: "eu".into(),
+            desktop: true,
+            hosted_count: Some(1),
+            hosted_limit: Some(30),
+            active_limit: Some(3),
+            protocol_version: protocol,
+            ..Default::default()
+        };
+        let shown = |pod: BotPod| CloudPodsSnapshot {
+            bots: vec![state::HostedBotRow {
+                id: bot,
+                // A long name: the three actions must still fit beside it.
+                name: "Claudio the long-named research assistant".into(),
+                avatar: 1,
+                pod_id: pod.id.clone(),
+                light: false,
+                state: state::BotLiveState::Ready,
+                enabled_routines: 12,
+            }],
+            pods: vec![pod],
+            overlaps: Default::default(),
+            dismissed_warnings: Default::default(),
+            loading: false,
+            can_subscribe: true,
+            can_manage_subscriptions: true,
+        };
+        let disconnect = Control::DisconnectSignIn(bot);
+        let shared = Control::SharedSignIns(pod(Some(4)).id);
+
+        // The narrowest window the three columns are laid out in, and a
+        // wide one.
+        for width in [960., 1200., 1600.] {
+            let without = {
+                let mut view = CloudPodsView::new();
+                view.set_viewport(width, 700.);
+                assert!(view.sync(shown(pod(Some(3)))));
+                format!("{:?}", view.layout_frame().1.diagnostics)
+            };
+            let mut view = CloudPodsView::new();
+            view.set_viewport(width, 700.);
+            assert!(view.sync(shown(pod(Some(4)))));
+            let (_, frame) = view.layout_frame();
+            // Nothing runs out of room on either axis, and the two actions
+            // add no finding to the ones this view has without them.
+            assert!(
+                frame.diagnostics.iter().all(|found| found.axis.is_none()),
+                "{:?}",
+                frame.diagnostics
+            );
+            assert_eq!(format!("{:?}", frame.diagnostics), without);
+
+            // Painted inside the window, with room to press, and on top of
+            // no other control.
+            let rects: Vec<_> = view
+                .controls
+                .iter()
+                .map(|control| (control.clone(), frame.node(control.key()).unwrap().rect))
+                .collect();
+            for control in [&disconnect, &shared] {
+                let (_, rect) = rects
+                    .iter()
+                    .find(|(listed, _)| listed == control)
+                    .unwrap_or_else(|| panic!("{control:?} is not drawn at {width}"));
+                assert!(rect.w >= 24. && rect.h >= 24., "{control:?} {rect:?}");
+                assert!(
+                    rect.x >= 0.
+                        && rect.y >= 0.
+                        && rect.x + rect.w <= width
+                        && rect.y + rect.h <= 700.,
+                    "{control:?} is painted outside the window at {width}: {rect:?}"
+                );
+                for (other, taken) in rects.iter().filter(|(other, _)| {
+                    other != control
+                        && !matches!(other, Control::OpenBot(_) | Control::SelectPod(_))
+                }) {
+                    let apart = rect.x + rect.w <= taken.x
+                        || taken.x + taken.w <= rect.x
+                        || rect.y + rect.h <= taken.y
+                        || taken.y + taken.h <= rect.y;
+                    assert!(apart, "{control:?} overlaps {other:?} at {width}");
+                }
+                assert_eq!(
+                    frame.hit_at(rect.x + rect.w / 2., rect.y + rect.h / 2.),
+                    Some(control.key()),
+                    "{control:?} at {width}: {rect:?} clipped to {:?}",
+                    frame.node(control.key()).unwrap().hit_region()
+                );
+            }
+
+            // Each is a button with a name that says what it does, can be
+            // focused and pressed, and reports where it is painted.
+            let roots = frame.semantics();
+            let mut nodes = Vec::new();
+            flat(&roots, &mut nodes);
+            for (control, name) in [
+                (&disconnect, "Disconnect sign-in"),
+                (&shared, "Shared sign-ins"),
+            ] {
+                let node = nodes
+                    .iter()
+                    .find(|node| node.key == Some(control.key()))
+                    .unwrap_or_else(|| panic!("{control:?} is not in the accessibility tree"));
+                assert_eq!(node.role, Role::Button);
+                assert_eq!(node.name, Some(Name::Text(name.into())));
+                assert!(node.focusable && !node.disabled);
+                assert_eq!(node.actions, vec![Action::Click, Action::Focus]);
+                assert_eq!(node.bounds, frame.node(control.key()).unwrap().rect);
+            }
+
+            // Pressing one asks the window for it and changes nothing here.
+            assert!(view.activate(disconnect.key()));
+            assert_eq!(
+                view.take_action(),
+                Some(CloudPodsAction::DisconnectBotSignIn(bot))
+            );
+            assert!(view.activate(shared.key()));
+            assert_eq!(
+                view.take_action(),
+                Some(CloudPodsAction::SharedSignIns(pod(Some(4)).id))
+            );
+        }
+
+        // A Pod that keeps no sign-ins, or does not say: neither is drawn.
+        for older in [Some(3), None] {
+            let mut view = CloudPodsView::new();
+            view.set_viewport(1200., 700.);
+            assert!(view.sync(shown(pod(older))));
+            let _ = view.layout_frame();
+            assert!(!view.controls.contains(&disconnect) && !view.controls.contains(&shared));
+            assert!(!view.activate(disconnect.key()) && !view.activate(shared.key()));
+        }
     }
 
     #[test]

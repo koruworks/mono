@@ -17636,6 +17636,10 @@ impl View for MainView {
             return true;
         }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if self.sign_in_result(owner_scope, generation, &result) {
+            return true;
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
         let identity_changed = matches!(&result,
             koru_agent_wire::AccountOperationResult::SignedInIdentity { verified_email, .. }
             if self.note_move_identity(owner_scope, verified_email));
@@ -17691,6 +17695,10 @@ impl View for MainView {
             return true;
         }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if self.sign_in_command_failed(failure) {
+            return true;
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if self.cloud_account_command_failed(failure) {
             return true;
         }
@@ -17707,6 +17715,10 @@ impl View for MainView {
         admission: koru_workspace_host::account_ui::CommandAdmission,
     ) -> bool {
         if self.cloud_pod_rename_admitted(admission) {
+            return true;
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if self.sign_in_command_admitted(admission) {
             return true;
         }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]

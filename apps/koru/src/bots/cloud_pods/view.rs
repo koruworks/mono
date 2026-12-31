@@ -8,7 +8,7 @@ use super::overlap::{
     WarningKind, format_disk_gb, format_pods_summary, pod_active_limit, pod_hosted_count,
     pod_low_disk, pod_tier_label,
 };
-use super::state::{BotLiveState, HostedBotRow, State};
+use super::state::{BotLiveState, HostedBotRow, State, keeps_sign_ins};
 use super::{Control, LIST, RenameDraft};
 use crate::bots::{faces::FaceLeaf, view::controls::ButtonLeaf};
 use koru_draw::{
@@ -148,8 +148,10 @@ fn button(
         cx.hot == Some(key),
         cx.focused == Some(key),
     );
+    // A control of its own. Marked decorative, it was painted and was
+    // neither a pointer target nor an accessibility node.
     target(
-        leaf("Cloud Pods button", leaf_el).decorative(),
+        leaf("Cloud Pods button", leaf_el).semantic(),
         control,
         label,
         controls,
@@ -615,6 +617,7 @@ fn build_bots_column(
         .iter()
         .filter(|b| b.pod_id == pod.id)
         .collect();
+    let sign_ins = keeps_sign_ins(pod);
 
     let mut column = col("Hosted bots column").gap(Space::S2_5).child(
         col("Hosted bots heading")
@@ -674,7 +677,7 @@ fn build_bots_column(
             .weight(FontWeight::SemiBold),
         );
         for bot in active_queued {
-            column = column.child(build_bot_card(bot, engine, lang, controls, cx));
+            column = column.child(build_bot_card(bot, sign_ins, engine, lang, controls, cx));
         }
     }
 
@@ -712,7 +715,7 @@ fn build_bots_column(
                 .weight(FontWeight::SemiBold),
         );
         for bot in ready_paused {
-            column = column.child(build_bot_card(bot, engine, lang, controls, cx));
+            column = column.child(build_bot_card(bot, sign_ins, engine, lang, controls, cx));
         }
     }
 
@@ -721,6 +724,7 @@ fn build_bots_column(
 
 fn build_bot_card(
     bot: &HostedBotRow,
+    sign_ins: bool,
     engine: &mut TextEngine,
     lang: Lang,
     controls: &mut Vec<Control>,
@@ -843,16 +847,33 @@ fn build_bot_card(
         controls,
         cx,
     ));
-
-    row("Hosted bot card")
+    let mut card = col("Hosted bot card")
         .bg(Surface::Raised)
         .radius(Radius::L)
         .pad_x(Space::S3)
         .pad_y(Space::S2)
-        .gap(Space::S2)
-        .items_center()
-        .child(identity)
-        .child(actions)
+        .gap(Space::S1_5)
+        .child(
+            row("Hosted bot card row")
+                .gap(Space::S2)
+                .items_center()
+                .child(identity)
+                .child(actions),
+        );
+    // Only this Bot stops using its agent's sign-in; the Pod's other Bots
+    // keep it. Asked before anything is sent. On a row of its own: a third
+    // action beside the other two does not fit a narrow window.
+    if sign_ins {
+        card = card.child(row("Hosted bot sign-in").items_center().child(button(
+            engine,
+            Control::DisconnectSignIn(bot.id),
+            t(lang, Words::CloudSignInDisconnect).into(),
+            ActionStyle::Secondary,
+            controls,
+            cx,
+        )));
+    }
+    card
 }
 
 fn build_capacity_column(
@@ -1045,6 +1066,18 @@ fn build_capacity_column(
         );
     }
     column = column.child(meters);
+    // The accounts the Bots of this Pod share: where one is signed out for
+    // all of them.
+    if keeps_sign_ins(pod) {
+        column = column.child(row("Pod sign-ins").items_center().child(button(
+            engine,
+            Control::SharedSignIns(pod.id.clone()),
+            t(lang, Words::CloudSignInShared).into(),
+            ActionStyle::Secondary,
+            controls,
+            cx,
+        )));
+    }
 
     if let Some(warning_fp) = state.snapshot.active_warning(pod) {
         match warning_fp.kind {

@@ -680,6 +680,20 @@ impl MainView {
         selection: String,
         destination: Option<Uuid>,
     ) -> bool {
+        // A Pod that keeps sign-ins is asked which one this Bot would use,
+        // and the person is shown it, before the move goes on.
+        if let Some(destination) = destination {
+            let wanted = super::sign_ins::Move {
+                tab,
+                bot,
+                profile,
+                selection: selection.clone(),
+                destination,
+            };
+            if let Some(asked) = self.ask_move_sign_in(wanted) {
+                return asked;
+            }
+        }
         self.recheck_move(tab, bot, profile, selection, false, destination)
     }
 
