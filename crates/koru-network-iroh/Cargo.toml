@@ -33,6 +33,9 @@ tracing.workspace = true
 [dev-dependencies]
 ed25519-dalek.workspace = true
 koru-relay-test-support = { path = "../koru-relay-test-support" }
+# The seat carrier's two names are the contract's. This crate carries bytes
+# and reads no frame, so it links the contract only to hold the names to it.
+koru-session-protocol = { path = "../koru-session-protocol" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 uuid.workspace = true

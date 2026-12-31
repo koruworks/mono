@@ -1,14 +1,46 @@
 // SPDX-License-Identifier: MPL-2.0
 //! One ephemeral key per authenticated Bot connection. The account worker
 //! submits the public key and retains the account credentials.
+//!
+//! This is negotiation and transport and nothing else. The dialer offers the
+//! seat carrier under two names, [`SeatCarrier::V3`] and the older
+//! [`SeatCarrier::V2`]; the host picks one while the connection is made,
+//! which is before admission, and [`Carrier::seat`] says which. Admission
+//! and everything it covers are the same bytes under either name. What
+//! travels afterwards is carried and never read here: the frames belong to
+//! `koru_session_protocol::cloud_seat` and to whoever holds the pipe.
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode,
-    endpoint::{Connection, PortmapperConfig, presets},
+    endpoint::{ConnectOptions, Connection, PortmapperConfig, presets},
 };
 use std::{io, time::Duration};
 
-const ALPN: &[u8] = b"koru/compute/seat/2";
 const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The seat carrier a host picked for a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeatCarrier {
+    /// `koru/compute/seat/3`: the guest's first line may list capabilities.
+    V3,
+    /// `koru/compute/seat/2`: what every host speaks.
+    V2,
+}
+
+impl SeatCarrier {
+    /// The ALPN name the carrier travels under.
+    pub const fn alpn(self) -> &'static [u8] {
+        match self {
+            Self::V3 => b"koru/compute/seat/3",
+            Self::V2 => b"koru/compute/seat/2",
+        }
+    }
+
+    fn of(alpn: &[u8]) -> Option<Self> {
+        [Self::V3, Self::V2]
+            .into_iter()
+            .find(|seat| seat.alpn() == alpn)
+    }
+}
 
 pub struct Dialer {
     endpoint: Endpoint,
@@ -90,14 +122,23 @@ impl Dialer {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let peer = addr.id;
+        // Both names are offered at once and the host answers with one of
+        // them: a host that knows only the older one picks it, and nothing
+        // has been asked of it yet.
         let link = self
             .endpoint
-            .connect(addr, ALPN)
+            .connect_with_opts(
+                addr,
+                SeatCarrier::V3.alpn(),
+                ConnectOptions::new().with_additional_alpns(vec![SeatCarrier::V2.alpn().to_vec()]),
+            )
+            .await
+            .map_err(|_| io::ErrorKind::NotConnected)?
             .await
             .map_err(|_| io::ErrorKind::NotConnected)?;
-        if link.remote_id() != peer || link.alpn() != ALPN {
+        let Some(seat) = SeatCarrier::of(link.alpn()).filter(|_| link.remote_id() == peer) else {
             return Err(io::ErrorKind::PermissionDenied.into());
-        }
+        };
         let (mut tx, mut rx) = link
             .open_bi()
             .await
@@ -119,6 +160,7 @@ impl Dialer {
         Ok(Carrier {
             endpoint: self.endpoint,
             link,
+            seat,
             send,
             recv,
         })
@@ -130,10 +172,16 @@ impl Dialer {
 pub struct Carrier {
     endpoint: Endpoint,
     link: Connection,
+    seat: SeatCarrier,
     send: iroh::endpoint::SendStream,
     recv: iroh::endpoint::RecvStream,
 }
 impl Carrier {
+    /// Which carrier the host picked. It holds for the whole connection.
+    pub fn seat(&self) -> SeatCarrier {
+        self.seat
+    }
+
     /// The provider-specific challenge parser validates links. Only a
     /// provider requiring a pasted code receives a single response.
     pub async fn sign_in(
@@ -189,6 +237,7 @@ impl Carrier {
         let Self {
             endpoint,
             link,
+            seat: _,
             mut send,
             mut recv,
         } = self;

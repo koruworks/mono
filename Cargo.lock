@@ -7138,6 +7138,7 @@ dependencies = [
  "koru-pairing",
  "koru-relay-test-support",
  "koru-replication",
+ "koru-session-protocol",
  "koru-store-core",
  "koru-sync-control",
  "loro",
