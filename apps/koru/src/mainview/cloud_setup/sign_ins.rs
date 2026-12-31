@@ -281,17 +281,25 @@ pub(in crate::mainview) fn chosen(dialog: &koru_ui::Confirm, accounts: &[Shared]
 }
 
 impl MainView {
+    /// By the Move picker's own list when it has one for this Pod, which
+    /// can be newer than the watcher's, and by the watcher's otherwise.
     fn pod_keeps_sign_ins(&self, pod: &str) -> bool {
-        self.current_cloud_pods().iter().any(|listed| {
-            listed.id == pod && crate::bots::cloud_pods::state::keeps_sign_ins(listed)
-        })
+        Uuid::parse_str(pod).is_ok_and(|id| self.cloud_watch.sign_in_pods.contains_key(&id))
+            || self.current_cloud_pods().iter().any(|listed| {
+                listed.id == pod && crate::bots::cloud_pods::state::keeps_sign_ins(listed)
+            })
     }
 
     fn pod_label(&self, pod: &str) -> String {
         self.current_cloud_pods()
             .iter()
             .find(|listed| listed.id == pod)
-            .map_or_else(String::new, |listed| listed.name.clone())
+            .map(|listed| listed.name.clone())
+            .or_else(|| {
+                let id = Uuid::parse_str(pod).ok()?;
+                self.cloud_watch.sign_in_pods.get(&id).cloned()
+            })
+            .unwrap_or_default()
     }
 
     fn pod_of(&self, bot: BotId) -> Option<String> {

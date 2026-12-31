@@ -872,6 +872,15 @@ impl MainView {
                 return self.open_cloud_setup(Err(reason));
             }
         };
+        // Which of the Pods just listed keep sign-ins: what the question
+        // before a move goes by, whatever the watcher has read so far.
+        if !pods.is_empty() {
+            self.cloud_watch.sign_in_pods = pods
+                .iter()
+                .filter(|pod| crate::bots::cloud_pods::state::keeps_sign_ins(pod))
+                .filter_map(|pod| Some((Uuid::parse_str(&pod.id).ok()?, pod.name.clone())))
+                .collect();
+        }
         match p.action {
             Action::Route { local_vm } => {
                 if self.confirm.is_some() {

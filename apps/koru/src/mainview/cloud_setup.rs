@@ -651,6 +651,9 @@ pub(super) struct Watch {
     cancelled_starts: Vec<koru_workspace_host::account_ui::CommandSubmissionId>,
     // Questions about a Pod's sign-ins the Agent has not answered yet.
     sign_ins: Vec<sign_ins::Pending>,
+    // The Pods of the last Move picker that keep sign-ins, by name: the
+    // picker reads its own list, which can be newer than the watcher's.
+    sign_in_pods: std::collections::BTreeMap<uuid::Uuid, String>,
     // Targeted session display data only. Never place this in a route or ticket.
     sync_email: Option<((u64, String), String)>,
     billing: Option<billing::Sandbox>,
@@ -925,6 +928,7 @@ impl Watch {
             account_prompt: None,
             cancelled_starts: Vec::new(),
             sign_ins: Vec::new(),
+            sign_in_pods: Default::default(),
             move_accounts: Default::default(),
             sync_email: None,
             attempts: Default::default(),

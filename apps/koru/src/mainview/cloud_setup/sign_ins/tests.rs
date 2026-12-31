@@ -605,6 +605,28 @@ fn a_move_to_a_pod_shows_the_shared_sign_in_first_and_goes_on_only_after_a_yes()
         said(&view),
         "The bot or workspace changed. Try moving it again."
     );
+
+    // The Move picker read its own list, and that list says the Pod keeps
+    // sign-ins: the question is asked whatever the watcher has read.
+    view.cloud_watch.sign_in_pods.insert(pod, "Annex".into());
+    assert!(go(&mut view));
+    let (submission, _) = sent(&mut view).remove(0);
+    answer(&mut view, submission, 5, providers(&[(other, false)]));
+    assert_eq!(
+        view.confirm.as_ref().unwrap().0.title(),
+        "Use the sign-in on Studio?"
+    );
+    let state = view.account_state.clone();
+    view.cloud_watch
+        .routes
+        .set_pods_for_test(&state, Vec::new());
+    assert!(view.settle_confirm(false) && go(&mut view));
+    let (submission, _) = sent(&mut view).remove(0);
+    answer(&mut view, submission, 6, providers(&[(other, false)]));
+    assert_eq!(
+        view.confirm.as_ref().unwrap().0.title(),
+        "Use the sign-in on Annex?"
+    );
 }
 
 /// The three questions, in every language and with the longest names a Pod,
