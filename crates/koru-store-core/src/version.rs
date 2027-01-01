@@ -164,6 +164,15 @@ pub const CAPABILITIES: &[&str] = &[
     // it sends a batch, and stores one document per call on a Store without
     // it.
     "documents-import-batch-v1",
+    // The batch import is repeatable and decides whose page an id is before
+    // it writes, and takes `together`: every entry stored, or none. The web
+    // clipper's helper asks for this before it publishes; an older Store
+    // would ignore the field and store half a pair.
+    "documents-import-together-v1",
+    // `POST /v1/workspaces/{id}/documents/{document}/trash`: one listed page
+    // to Trash, answering `document_in_trash` or `document_removed` when
+    // there is nothing to do. The web clipper's Undo asks for this first.
+    "document-trash-v1",
     "seeded-document-create-v1",
     "profile-editing",
     "profile-units-v1",

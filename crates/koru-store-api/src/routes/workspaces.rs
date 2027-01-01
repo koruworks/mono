@@ -958,6 +958,10 @@ pub async fn create_document(
 /// the single-document route pays each of those per document. A document the
 /// Store refuses is answered in its own entry; the request fails only when
 /// the list itself could not be committed, and then nothing was stored.
+///
+/// With `together`, a malformed entry refuses the whole request here,
+/// before the Store sees any of it: nothing is written and nothing is sent
+/// to the room.
 pub async fn import_documents(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
@@ -966,6 +970,22 @@ pub async fn import_documents(
 ) -> ApiResult<Json<ImportedDocuments>> {
     caller.require(Scope::EditDocuments)?;
     let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
+    let together = body.together;
+    let malformed = || ImportedDocument {
+        id: None,
+        code: Some(Code::InvalidRequest.as_str().to_owned()),
+        message: Some("a batch import entry needs an id and a snapshot".to_owned()),
+    };
+    if together
+        && body
+            .documents
+            .iter()
+            .any(|document| document.id.is_none() || document.snapshot.is_none())
+    {
+        return Ok(Json(ImportedDocuments {
+            documents: body.documents.iter().map(|_| malformed()).collect(),
+        }));
+    }
     // An entry without an id or a snapshot is refused in its own slot; the
     // rest keep their order.
     let mut answers: Vec<Option<ImportedDocument>> = Vec::with_capacity(body.documents.len());
@@ -985,15 +1005,24 @@ pub async fn import_documents(
                     snapshot,
                 });
             }
-            _ => answers.push(Some(ImportedDocument {
-                id: None,
-                code: Some(Code::InvalidRequest.as_str().to_owned()),
-                message: Some("a batch import entry needs an id and a snapshot".to_owned()),
-            })),
+            _ => answers.push(Some(malformed())),
         }
     }
-    let (outcomes, delta) = lock(&state)?.import_documents(workspace, taken, now())?;
-    let mut outcomes = outcomes.into_iter();
+    let mode = if together {
+        koru_store_core::service::BatchImportMode::Together
+    } else {
+        koru_store_core::service::BatchImportMode::EachOnItsOwn
+    };
+    let answer = lock(&state)?.import_documents_answered(workspace, taken, mode, now())?;
+    // To everyone in the manifest room, as a single create does; nothing when
+    // the list did not change. When the Store first wrote an earlier change
+    // that was never sent on, this carries it too, **whatever the answer**:
+    // every later room message starts after it.
+    if !answer.room.is_empty() {
+        state.broadcast_manifest(workspace, answer.room);
+        state.notify_replication();
+    }
+    let mut outcomes = answer.outcome?.into_iter();
     let documents = answers
         .into_iter()
         .map(|answer| {
@@ -1016,13 +1045,35 @@ pub async fn import_documents(
             })
         })
         .collect();
-    // After the commit, to everyone in the manifest room, as a single
-    // create does; nothing when nothing was added.
-    if !delta.is_empty() {
-        state.broadcast_manifest(workspace, delta);
+    Ok(Json(ImportedDocuments { documents }))
+}
+
+/// Move one listed document to Trash (`document-trash-v1`; the web clipper's
+/// Undo, `docs/features/web-clipper/TECHNICAL.final.md` §10 "Trash").
+///
+/// The Store writes the list's earlier changes first and answers
+/// `document_in_trash`, `document_removed` or `document_not_found` from the
+/// written list. The room gets any earlier change that write drained, with
+/// the deletion when it was made, so an open window sees the page leave.
+pub async fn trash_document(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path((workspace, document)): Path<(String, String)>,
+) -> ApiResult<Json<()>> {
+    caller.require(Scope::EditDocuments)?;
+    let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
+    let document = DocumentId::parse(&document).ok_or_else(invalid_id)?;
+    // Who, as Trash shows it: a window records the person's name, and a
+    // token's label is not one, so nothing is recorded (as the phone does).
+    let answer = lock(&state)?.trash_listed_document(workspace, document, now(), None)?;
+    // Whatever the answer: earlier changes this call wrote reach open
+    // windows now, or no later message would carry them.
+    if !answer.room.is_empty() {
+        state.broadcast_manifest(workspace, answer.room);
         state.notify_replication();
     }
-    Ok(Json(ImportedDocuments { documents }))
+    answer.outcome?;
+    Ok(Json(()))
 }
 
 /// The one note a file carries, creating it when it has none.
@@ -2220,3 +2271,5 @@ pub use transport_settings::{
 };
 #[cfg(test)]
 mod version_tests;
+#[cfg(test)]
+mod web_clip_import_tests;

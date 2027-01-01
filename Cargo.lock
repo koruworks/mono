@@ -5219,6 +5219,7 @@ dependencies = [
  "koru-artifact-wire",
  "koru-artifacts-ui",
  "koru-autostart",
+ "koru-browser-host",
  "koru-canvas-flow",
  "koru-canvas-ui",
  "koru-channel",
@@ -5445,6 +5446,7 @@ dependencies = [
  "koru-artifact-sqlite",
  "koru-artifact-wire",
  "koru-bots-engine",
+ "koru-browser-host",
  "koru-channel",
  "koru-cli-updates",
  "koru-core",
@@ -6159,6 +6161,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "koru-browser-host"
+version = "0.0.3"
+dependencies = [
+ "koru-channel",
+ "koru-env",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "koru-canvas-flow"
 version = "0.0.3"
 dependencies = [
@@ -6213,6 +6227,48 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "koru-clip"
+version = "0.0.3"
+dependencies = [
+ "axum",
+ "koru-agent",
+ "koru-agent-wire",
+ "koru-api-client",
+ "koru-browser-host",
+ "koru-channel",
+ "koru-clip-core",
+ "koru-core",
+ "koru-env",
+ "koru-i18n",
+ "koru-ipc",
+ "koru-log",
+ "koru-store-api",
+ "koru-store-client",
+ "koru-store-core",
+ "koru-store-sqlite",
+ "koru-store-wire",
+ "koru-system-locale",
+ "loro",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "koru-clip-core"
+version = "0.0.3"
+dependencies = [
+ "base64 0.22.1",
+ "koru-core",
+ "koru-import-markdown",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -8024,6 +8080,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "koru-system-locale"
+version = "0.0.3"
+dependencies = [
+ "objc2-foundation 0.3.2",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "koru-tagname"
 version = "0.0.3"
 dependencies = [
@@ -8289,6 +8353,7 @@ dependencies = [
  "koru-draw",
  "koru-env",
  "koru-settings",
+ "koru-system-locale",
  "koru-voice-consent",
  "libc",
  "objc2 0.6.4",

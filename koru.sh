@@ -369,6 +369,7 @@ usage: ./koru.sh <command> [cargo args...]
   backup     copy your workspace somewhere safe, right now
   build      compile without running
   test       run the test suite
+  test-extension  run the browser extension's tests (Node's own test runner)
   fmt        format the source
   check      type-check only
   fonts      download the bundled fonts into assets/fonts/
@@ -476,7 +477,7 @@ worktree_stack_running() {
   local bin="$1" name
   # The retired standalone images are still swept: an older build of this
   # worktree may have left one running, and it holds the same root.
-  for name in koru koru-ai-chat koru-agent koru-session-host koru-api-gateway koru-mcp koru-voice-worker koru-read-worker koru-store-server; do
+  for name in koru koru-ai-chat koru-agent koru-session-host koru-api-gateway koru-mcp koru-clip koru-voice-worker koru-read-worker koru-store-server; do
     image_running "$bin/$name" && return 0
   done
   return 1
@@ -504,7 +505,7 @@ run_all_stop() {
     sleep 0.1 || true
   done
   local name
-  for name in koru koru-ai-chat koru-agent koru-session-host koru-api-gateway koru-mcp koru-voice-worker koru-read-worker koru-store-server; do
+  for name in koru koru-ai-chat koru-agent koru-session-host koru-api-gateway koru-mcp koru-clip koru-voice-worker koru-read-worker koru-store-server; do
     stop_exact_image "$bin/$name"
   done
 }
@@ -515,6 +516,10 @@ run_all_verb() {
   # koru-agent hosts the gateway and the session host as roles of its own
   # image, so building it builds them.
   local -a packages=(-p koru-agent -p koru)
+  # The web clipper's helper, always: a browser starts the koru-clip beside the
+  # Agent that registered it, and a stale one would speak an older protocol to
+  # the build under review.
+  packages+=(-p koru-clip)
   builds_voice_worker && packages+=(-p koru-voice-worker)
   # The read worker is the Store's sibling (resolved beside koru-agent, whose
   # gateway worker hosts the Store). Every platform builds it, and where an
@@ -673,10 +678,10 @@ stop_all_verb() {
   "$bin/koru-agent" stop >/dev/null 2>&1 || true
   "$bin/koru-voice-worker" stop >/dev/null 2>&1 || true
   sleep 1
-  for name in koru koru-ai-chat koru-agent koru-session-host koru-api-gateway koru-mcp koru-voice-worker koru-read-worker koru-store-server; do
+  for name in koru koru-ai-chat koru-agent koru-session-host koru-api-gateway koru-mcp koru-clip koru-voice-worker koru-read-worker koru-store-server; do
     stop_exact_image "$bin/$name"
   done
-  echo "[Koru] this worktree's Agent and its gateway and sessions workers, MCP, voice worker, read worker, diagnostic Store host and Koru are stopped."
+  echo "[Koru] this worktree's Agent and its gateway and sessions workers, MCP, web-clip helper, voice worker, read worker, diagnostic Store host and Koru are stopped."
 }
 
 # A stdio MCP server belongs to the client that starts it, so a detached launch
@@ -965,7 +970,7 @@ root_verb() {
     # Runtime chats launch the sibling MCP bridge, so it is built even
     # without --mcp; the read worker is the Store's sibling, with recognition
     # where an ONNX Runtime library is pinned.
-    local -a packages=(-p koru-agent -p koru -p koru-mcp -p koru-read-worker)
+    local -a packages=(-p koru-agent -p koru -p koru-mcp -p koru-clip -p koru-read-worker)
     builds_voice_worker && packages+=(-p koru-voice-worker)
     host_ort_lib_dir >/dev/null && packages+=(--features koru-read-worker/recognition)
     cargo build "${packages[@]}" || {
@@ -1131,6 +1136,14 @@ case "$sub" in
     fi
     ;;
   run-all)  run_all_verb "$@" ;;
+  # The browser extension is plain JavaScript with no build step and no
+  # package manager (web clipper TECHNICAL D4): Node's built-in runner, with
+  # the Node already on PATH. A directory argument is not a test file to
+  # `node --test`, so the files are named by pattern, which Node expands.
+  test-extension)
+    command -v node >/dev/null 2>&1 || { echo "koru: test-extension needs node on PATH" >&2; exit 1; }
+    exec node --test 'apps/browser-extension/test/*.test.mjs'
+    ;;
   root|root-open|root-stop) root_verbs "$sub" ;;
   stop-all) stop_all_verb "$@" ;;
   # The UI Lab: this binary as `koru --ui`, in its own process. Not a kind of
