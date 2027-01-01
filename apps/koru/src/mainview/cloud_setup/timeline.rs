@@ -150,6 +150,9 @@ impl History {
             format!(
                 "If {provider} gives you a code, copy it in your browser and paste it here. Otherwise, wait for verification."
             )
+        } else if let Some(code) = signin.device.as_ref().filter(|_| provider == "Muse") {
+            // Muse's page opens with the code in it and asks whether it matches.
+            format!("Open the sign-in page and check that it shows {code}. Keep this code private.")
         } else if let Some(code) = &signin.device {
             format!("Open the sign-in page and enter {code}. Keep this code private.")
         } else if signin.opened {

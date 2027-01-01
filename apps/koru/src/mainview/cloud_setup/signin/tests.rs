@@ -214,21 +214,92 @@ fn a_device_code_is_shown_only_beside_a_page_this_build_names() {
     }
 }
 
-/// Muse's sign-in page and code come from Meta's answer to a device
-/// request, and neither is written in its launcher: until one real sign-in
-/// on a Pod is captured, nothing a Pod sends for Muse is shown.
 #[test]
-fn every_muse_sign_in_link_and_code_is_refused_until_one_is_captured() {
-    // The launcher names only where the program itself asks (the first two
-    // below). The page a person opens is whatever Meta's answer says, so
-    // no guess at it is allowed, on that host or on any other.
+fn a_line_from_a_pod_is_shown_only_as_what_this_build_allows_that_agent() {
+    type Shown = Option<(String, Option<String>, Option<String>)>;
+    let code = |page: &str, code: &str| -> Shown { Some((page.into(), Some(code.into()), None)) };
+    assert_eq!(
+        challenge("codex", None, "KORU_DEVICE XY12-ABCDE"),
+        code("https://auth.openai.com/codex/device", "XY12-ABCDE")
+    );
+    assert_eq!(
+        challenge("opencode", Some("opencode"), "KORU_DEVICE XY12-ABCD"),
+        code("https://opencode.ai/console/device", "XY12-ABCD")
+    );
+    assert_eq!(
+        challenge("opencode", Some("deepseek"), "KORU_KEY_REQUIRED"),
+        Some((String::new(), None, Some("deepseek".into())))
+    );
+    let link = "https://cursor.com/api/auth/login?state=example";
+    let opened: Shown = Some((link.into(), None, None));
+    assert_eq!(
+        challenge("grok", None, &format!("KORU_LINK {link}")),
+        opened
+    );
+    assert_eq!(challenge("grok", None, link), opened);
+    for (provider, integration, line) in [
+        // No key is asked for an integration that signs in with a code, or
+        // for any other agent.
+        ("opencode", Some("openai"), "KORU_KEY_REQUIRED"),
+        ("opencode", Some("opencode"), "KORU_KEY_REQUIRED"),
+        ("opencode", None, "KORU_KEY_REQUIRED"),
+        ("codex", None, "KORU_KEY_REQUIRED"),
+        // A code for an agent or an integration with no page.
+        ("opencode", Some("deepseek"), "KORU_DEVICE XY12-ABCD"),
+        ("grok", None, "KORU_DEVICE XY12-ABCD"),
+        ("claude", None, "KORU_DEVICE XY12-ABCD"),
+        // A code that is not one, and a page sent in place of this build's.
+        ("codex", None, "KORU_DEVICE xy12-abcd"),
+        ("codex", None, "KORU_DEVICE XY12-ABCD extra"),
+        (
+            "codex",
+            None,
+            "KORU_LINK https://auth.openai.com/codex/device",
+        ),
+        // Another agent's link, and the lines that are nobody's.
+        (
+            "grok",
+            None,
+            "KORU_LINK https://claude.ai/oauth/authorize?state=test",
+        ),
+        ("grok", None, "KORU_SIGNED_IN"),
+        ("grok", None, ""),
+    ] {
+        assert_eq!(
+            challenge(provider, integration, line),
+            None,
+            "{provider} {line}"
+        );
+    }
+}
+
+/// Muse signs in on a Pod with a short code. `muse login`, run on a Pod's
+/// image on 2027-01-01, printed the page with the code in its address and
+/// the code alone on the next line but one. The app shows the code beside
+/// that page, and builds the address itself from the code.
+#[test]
+fn muse_signs_in_with_a_code_at_the_page_this_build_names() {
+    assert_eq!(
+        device_page("muse", None),
+        Some("https://auth.meta.com/oauth/device/")
+    );
+    assert_eq!(device_page("muse", Some("meta")), device_page("muse", None));
+    assert_eq!(
+        challenge("muse", None, "KORU_DEVICE ABCD-EFGH"),
+        Some((
+            "https://auth.meta.com/oauth/device/?code=ABCD-EFGH".into(),
+            Some("ABCD-EFGH".into()),
+            None
+        ))
+    );
+    // The address is never a Pod's: the page itself, sent as a link, is
+    // dropped, and so is every other link.
     for link in [
+        "https://auth.meta.com/oauth/device/?code=ABCD-EFGH",
+        "https://auth.meta.com/oauth/device/?code=ABCD-EFGH&next=https://evil.test",
         "https://auth.meta.com/oidc/device/authorization/?user_code=ABCD-EFGH",
-        "https://auth.meta.com/oidc/device/token/",
-        "https://auth.meta.com/device?user_code=ABCD-EFGH",
         "https://auth.meta.com/?x",
         "https://www.meta.ai/device?code=ABCD-EFGH",
-        "https://api.meta.ai/muse-code/channels/stable?x",
         "https://www.facebook.com/device?user_code=ABCD-EFGH",
         // What the other agents' sign-ins are allowed is not Muse's.
         "https://cursor.com/api/auth/login?state=example",
@@ -237,10 +308,27 @@ fn every_muse_sign_in_link_and_code_is_refused_until_one_is_captured() {
         "https://auth.openai.com/codex/device",
     ] {
         assert!(!allowed("muse", link), "{link}");
+        assert_eq!(
+            challenge("muse", None, &format!("KORU_LINK {link}")),
+            None,
+            "{link}"
+        );
     }
-    // A code is shown only beside a page, and Muse has none.
-    assert_eq!(device_page("muse", None), None);
-    assert_eq!(device_page("muse", Some("meta")), None);
+    // Only a code of the one shape reaches the address.
+    for code in [
+        "abcd-efgh",
+        "ABCDEFGH",
+        "ABCD-EFGH-IJKL",
+        "ABCD-EFGH&next=https://evil.test",
+        "ABCD-EF/H",
+        "",
+    ] {
+        assert_eq!(
+            challenge("muse", None, &format!("KORU_DEVICE {code}")),
+            None,
+            "{code}"
+        );
+    }
     // Nothing is pasted back to a Pod for Muse.
     let long = "a".repeat(40);
     for pasted in ["ABCD-EFGH", "4/abcdefghijklmnopqr", long.as_str()] {

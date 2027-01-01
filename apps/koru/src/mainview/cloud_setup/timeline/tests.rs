@@ -78,6 +78,39 @@ fn device() -> SignIn {
     }
 }
 #[test]
+fn a_code_card_says_what_the_agents_page_asks_for() {
+    let mut h = History::default();
+    h.begin(false, Some(Uuid::new_v4()), 1, "Test");
+    // Codex's page asks for the code to be typed.
+    h.challenge(&device(), None);
+    let card = h.ui.events.last().unwrap();
+    assert_eq!(
+        (card.title.as_str(), card.body.as_str(), card.primary),
+        (
+            "Sign in to Codex",
+            "Open the sign-in page and enter TEST-1234. Keep this code private.",
+            Some(Action::Browser)
+        )
+    );
+    // Muse's opens with the code in it and asks whether it matches.
+    let mut signin = device();
+    signin.provider = "muse".into();
+    signin.url = "https://auth.meta.com/oauth/device/?code=ABCD-EFGH".into();
+    signin.device = Some("ABCD-EFGH".into());
+    h.challenge(&signin, None);
+    let card = h.ui.events.last().unwrap();
+    assert_eq!(
+        (card.title.as_str(), card.body.as_str(), card.primary),
+        (
+            "Sign in to Muse",
+            "Open the sign-in page and check that it shows ABCD-EFGH. Keep this code private.",
+            Some(Action::Browser)
+        )
+    );
+    assert_eq!(card.provider, Some("muse"));
+}
+
+#[test]
 fn deepseek_offers_the_device_connection_and_keeps_paste_after_a_failed_lookup() {
     let mut h = History::default();
     h.begin(false, Some(Uuid::new_v4()), 1, "Deep");

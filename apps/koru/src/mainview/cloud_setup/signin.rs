@@ -125,16 +125,9 @@ fn device_deepseek_key() -> Option<String> {
 /// only, with no port, user or fragment, and only at a host and path this
 /// build names for that agent.
 ///
-/// **Muse has no row here and none in [`device_page`], on purpose.** On a
-/// Pod, `muse login` prints a page to open and a short code to type there.
-/// The one device sign-in of Muse's that can be read, its launcher
-/// script's own, takes both from Meta's answer to the device request
-/// (`verification_uri`, `verification_uri_complete`, `user_code`). The
-/// script names only where the program asks, never the page a person opens
-/// or the shape of the code, so neither is known to this build. Until one
-/// real sign-in on a Pod is captured and a row is added, every link and
-/// every code a Pod sends for Muse is dropped, and a Muse Bot moves only to
-/// a Pod where Muse is signed in already.
+/// The agents that sign in with a short code have no row here: Codex,
+/// OpenCode and Muse. Their page is this build's own ([`device_page`]), and
+/// a link a Pod sends for one of them is dropped even when it is that page.
 fn allowed(kind: &str, text: &str) -> bool {
     if text.len() > 8192 || !text.bytes().all(|c| c.is_ascii_graphic() && c != b'\\') {
         return false;
@@ -178,13 +171,52 @@ fn device(value: &str) -> bool {
 /// sent, so a Pod cannot put a real-looking code beside a page of its
 /// choosing. `integration` is the part of an OpenCode model before the `/`.
 ///
-/// An agent with no page here is shown no code. Muse is one: see [`allowed`].
+/// An agent with no page here is shown no code.
+///
+/// Muse's is what `muse login` printed on a Pod's image on 2027-01-01: the
+/// page, with the code in its address, and under it the code alone
+/// (`ABCD-EFGH`, four capitals or digits either side of a hyphen).
 fn device_page(provider: &str, integration: Option<&str>) -> Option<&'static str> {
     match (provider, integration) {
         ("codex", _) | ("opencode", Some("openai")) => Some("https://auth.openai.com/codex/device"),
         ("opencode", Some("opencode")) => Some("https://opencode.ai/console/device"),
+        ("muse", _) => Some("https://auth.meta.com/oauth/device/"),
         _ => None,
     }
+}
+
+/// The address a person opens for a device code. Meta's page takes the code
+/// in its address and asks the person to confirm it is the one they were
+/// shown; the others ask for it to be typed. The code has passed [`device`],
+/// so it is capitals, digits and one hyphen, and nothing of the address is
+/// a Pod's.
+fn device_address(provider: &str, integration: Option<&str>, code: &str) -> Option<String> {
+    let page = device_page(provider, integration)?;
+    Some(if provider == "muse" {
+        format!("{page}?code={code}")
+    } else {
+        page.to_owned()
+    })
+}
+
+/// What one line of a Pod's sign-in asks of the person, when this build
+/// lets it be shown: the address to open, the code to use there, or the
+/// OpenCode integration that wants an API key. Every other line is dropped.
+fn challenge(
+    provider: &str,
+    integration: Option<&str>,
+    line: &str,
+) -> Option<(String, Option<String>, Option<String>)> {
+    if provider == "opencode" && line == "KORU_KEY_REQUIRED" {
+        let name = integration.filter(|id| !matches!(*id, "opencode" | "openai"))?;
+        return Some((String::new(), None, Some(name.to_owned())));
+    }
+    if let Some(code) = line.strip_prefix("KORU_DEVICE ").filter(|v| device(v)) {
+        let address = device_address(provider, integration, code)?;
+        return Some((address, Some(code.to_owned()), None));
+    }
+    let url = line.strip_prefix("KORU_LINK ").unwrap_or(line);
+    allowed(provider, url).then(|| (url.to_owned(), None, None))
 }
 
 #[cfg(not(test))]
@@ -241,23 +273,8 @@ pub(super) fn run(
             .lines()
             .map_while(Result::ok)
         {
-            let url = line.strip_prefix("KORU_LINK ").unwrap_or(&line);
-            if provider == "opencode" && line == "KORU_KEY_REQUIRED" {
-                if let Some(name) = integration
-                    .as_ref()
-                    .filter(|id| !matches!(id.as_str(), "opencode" | "openai"))
-                {
-                    let _ = tx.try_send((String::new(), None, Some(name.clone())));
-                }
-            } else if provider == "codex" || provider == "opencode" {
-                if let Some(code) = line.strip_prefix("KORU_DEVICE ").filter(|v| device(v)) {
-                    let Some(address) = device_page(&provider, integration.as_deref()) else {
-                        continue;
-                    };
-                    let _ = tx.try_send((address.to_owned(), Some(code.to_owned()), None));
-                }
-            } else if allowed(&provider, url) {
-                let _ = tx.try_send((url.to_owned(), None, None));
+            if let Some(shown) = challenge(&provider, integration.as_deref(), &line) {
+                let _ = tx.try_send(shown);
             }
         }
     });
