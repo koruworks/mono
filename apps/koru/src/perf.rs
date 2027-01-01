@@ -147,41 +147,52 @@ fn typing_does_not_get_slower_as_the_document_grows() {
 /// database is now built once per process and cloned per view
 /// (`koru_draw::text::prototype`), which costs 375 ns.
 ///
-/// Measured on the dev machine, debug build, this test run on its own:
-/// **7.3 ms for the first tab, 384 µs for every one after it** on Windows before
-/// the change; **3.4 µs** for every tab after the first on macOS since. The
-/// first tab is still where the discovery happens, so it stays slow and stays
-/// un-asserted.
+/// Measured on the dev machine, debug build: **7.3 ms for the first tab, 384 µs
+/// for every one after it** on Windows before the change; **3.4 µs** for every
+/// tab after the first on macOS since.
 ///
-/// The first construction is not asserted on, deliberately: it is the one that
-/// legitimately reads the disk, and how long that takes says more about the
-/// page cache than about this code. The **steady state** is what is asserted —
-/// what every tab after the first costs — because that is what the user feels
-/// when they press `+`.
+/// **What is asserted is the sharing, not the time.** This held a tab to 5 ms
+/// once, and a busy machine failed it with nothing wrong. A font database gives
+/// each family an id nothing else in the process has, and each registered file
+/// one too, so two tabs that agree on them have one database between them: the
+/// second discovered nothing and read nothing.
 #[test]
 fn opening_a_tab_does_not_re_read_the_fonts() {
+    /// The id of every family a tab knows, and of the files behind Koru's own.
+    fn fonts(tab: Leaf) -> (Vec<(String, u64)>, Vec<u64>) {
+        let Leaf::Document(mut document) = tab;
+        let fonts = &mut document.editor.view.engine.font_cx.collection;
+        let mut names: Vec<String> = fonts.family_names().map(str::to_owned).collect();
+        names.sort();
+        let families = names
+            .into_iter()
+            .map(|name| {
+                let id = fonts.family_id(&name).expect("a family it named").to_u64();
+                (name, id)
+            })
+            .collect();
+        let files = fonts
+            .family_by_name("Inter")
+            .iter()
+            .flat_map(|family| family.fonts())
+            .map(|font| font.source().id().to_u64())
+            .collect();
+        (families, files)
+    }
+
     let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
     let doc = ws
         .insert(Parent::Root, Node::document("Doc").unwrap())
         .unwrap();
 
-    let cold = Instant::now();
-    drop(Leaf::document(&ws, doc));
-    let cold = cold.elapsed();
-
-    const TABS: u32 = 8;
-    let warm = Instant::now();
-    for _ in 0..TABS {
-        drop(Leaf::document(&ws, doc));
-    }
-    let warm = warm.elapsed() / TABS;
-
-    println!("first tab {cold:?}   every tab after {warm:?}");
+    let first = fonts(Leaf::document(&ws, doc));
+    assert!(!first.0.is_empty(), "a tab knows no fonts at all");
+    let second = fonts(Leaf::document(&ws, doc));
     assert!(
-        warm < Duration::from_millis(5),
-        "opening a tab cost {warm:?}; sharing the font database makes it \
-         microseconds — something is either reading the ~15 MB of assets again \
-         or calling `FontContext::new` per view (see `koru_draw::text`)"
+        first == second,
+        "the second tab has a font database of its own: something is either \
+         reading the ~15 MB of assets again or calling `FontContext::new` per \
+         view (see `koru_draw::text`)"
     );
 }
 

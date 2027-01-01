@@ -30,6 +30,9 @@ fn with_capture(capture: Capture, run: impl FnOnce()) {
     INSTALLED.get_or_init(|| {
         tracing::subscriber::set_global_default(CaptureSubscriber)
             .expect("runtime tests own their capture subscriber");
+        // A parallel test that reaches a callsite first, before the subscriber
+        // is in place, caches "nobody is listening" for the whole process.
+        tracing::callsite::rebuild_interest_cache();
     });
     struct Restore(Option<Capture>);
     impl Drop for Restore {

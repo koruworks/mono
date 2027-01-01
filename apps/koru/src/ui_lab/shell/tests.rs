@@ -1715,6 +1715,8 @@ fn a_column_toggle_is_the_shared_icon_button_lit_by_nothing_but_its_glyph() {
 /// the shared segmented control.
 #[test]
 fn a_dropdown_and_a_choice_are_the_shared_controls_with_nothing_round_them() {
+    // The theme's dropdown is drawn, then compared with the theme in force.
+    let _theme = crate::tests::lock_theme();
     english(|| {
         let (mut lab, mut engine) = drawn(SIZE);
         let records = inspected(&mut lab, &mut engine, SIZE);

@@ -31,9 +31,41 @@ static CURRENT: Mutex<Option<TerminalSettings>> = Mutex::new(None);
 /// **The look each agent's terminals override Settings with** (ADR-475), keyed
 /// by the profile's stable key. Process-wide like [`CURRENT`], loaded from the
 /// profile file at restore and written back at capture.
+#[cfg(not(test))]
 static AGENTS: Mutex<std::collections::BTreeMap<String, koru_workspace_host::TerminalLook>> =
     Mutex::new(std::collections::BTreeMap::new());
+/// **In tests, a table for each test.** Restoring a session replaces the whole
+/// table, and many tests restore one beside those that set a look and read it
+/// back. Each test has a thread of its own, so that is what the table belongs to.
+#[cfg(test)]
+static AGENTS: tests_table::PerThread = tests_table::PerThread;
 static VERSION: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+mod tests_table {
+    use std::collections::BTreeMap;
+    use std::sync::{LockResult, Mutex, MutexGuard};
+
+    use koru_workspace_host::TerminalLook;
+
+    type Looks = Mutex<BTreeMap<String, TerminalLook>>;
+
+    thread_local! {
+        /// Leaked, so a guard can outlive the borrow as a `static`'s does. It is
+        /// one small map for each test that asks.
+        static MINE: &'static Looks = Box::leak(Box::default());
+    }
+
+    pub(super) struct PerThread;
+
+    impl PerThread {
+        pub(super) fn lock(
+            &self,
+        ) -> LockResult<MutexGuard<'static, BTreeMap<String, TerminalLook>>> {
+            MINE.with(|mine| *mine).lock()
+        }
+    }
+}
 
 /// Take a Terminal section. Bumps the version only when it differs.
 pub fn adopt(section: &TerminalSettings) {

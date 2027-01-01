@@ -116,12 +116,14 @@ fn a_change_made_in_another_window_reaches_the_fields_this_one_holds() {
 fn the_caret_globals_round_trip_through_capture() {
     let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
     let was = (
-        theme::caret_color(),
+        // The light theme's by name: `caret_color` is the theme in force, and
+        // another test may have turned dark on.
+        theme::caret_color_for(false),
         theme::caret_width(),
         theme::caret_height(),
     );
     let view = settings_view();
-    theme::set_caret_color(theme::CaretColor::Amber);
+    theme::set_caret_color_for(false, theme::CaretColor::Amber);
     theme::set_caret_width(theme::CaretWidth::Thick);
     theme::set_caret_height(theme::CaretHeight::Tall);
     let mut back = Settings::default();
@@ -129,7 +131,7 @@ fn the_caret_globals_round_trip_through_capture() {
     assert_eq!(back.caret_color, theme::CaretColor::Amber);
     assert_eq!(back.caret_width, theme::CaretWidth::Thick);
     assert_eq!(back.caret_height, theme::CaretHeight::Tall);
-    theme::set_caret_color(was.0);
+    theme::set_caret_color_for(false, was.0);
     theme::set_caret_width(was.1);
     theme::set_caret_height(was.2);
 }
