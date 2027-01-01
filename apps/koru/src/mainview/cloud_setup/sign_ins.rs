@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The sign-ins a Pod keeps for its Bots' agents.
 //!
-//! A Pod holds one shared sign-in for each agent, and every Bot of that
-//! agent on the Pod uses it unless it was given one of its own. Three
-//! things a person does with that are here:
+//! A Pod holds one sign-in for each agent. The first Bot of an agent signs
+//! in on the Pod, and every later Bot of that agent uses that sign-in unless
+//! it has one of its own. Three things a person does with that are here:
 //!
-//! - **Before a Bot moves to a Pod**, they are shown the shared sign-in it
-//!   would start using and what that exposes, and say yes once. The Pod's
-//!   own list is the record: a Bot it already lists is not asked about
-//!   again.
+//! - **Before a Bot moves to a Pod**, they are shown the sign-in it would
+//!   start using and what that exposes, and say yes once. The Pod's own
+//!   list is the record: a Bot it already lists is not asked about again.
 //! - **Disconnect one Bot** from its sign-in. The Pod's other Bots keep it.
 //! - **Sign a shared account out** for every Bot that shares it. The list
 //!   is read first, the request repeats the generation the list showed, and
@@ -99,26 +98,41 @@ enum Asked {
     },
 }
 
-/// The shared sign-in a Bot would start using on a Pod: the one the Pod
-/// keeps for its agent, unless the Pod already lists the Bot under an
-/// account for that agent. A Bot it lists was asked about before, or has a
-/// sign-in of its own, and neither is asked about again.
+/// The sign-in a Bot would start using on a Pod: the one the Pod keeps for
+/// its agent, unless the Pod already lists the Bot under an account for
+/// that agent. A Bot it lists was asked about before, or has a sign-in of
+/// its own, and neither is asked about again.
+///
+/// The Pod keeps the account its Bots share. While none is shared it keeps
+/// the account one Bot uses, which is how the first Bot's sign-in becomes
+/// the Pod's. Of several it is the first by its id, and an account no Bot
+/// uses is not on the Pod any more. The Pod picks by this same rule when
+/// the Bot arrives, so the account named here is the one the Bot is given.
 pub(super) fn would_use<'a>(
     providers: &'a [PodProviderAccount],
     agent: &str,
     bot: Uuid,
 ) -> Option<&'a PodProviderAccount> {
-    let mut of_agent = providers.iter().filter(|account| account.provider == agent);
+    let of_agent = || {
+        providers
+            .iter()
+            .filter(|account| account.provider == agent && !account.bots.is_empty())
+    };
     let listed = |account: &PodProviderAccount| {
         account
             .bots
             .iter()
             .any(|bound| Uuid::parse_str(&bound.bot_id).ok() == Some(bot))
     };
-    if of_agent.clone().any(listed) {
+    if of_agent().any(listed) {
         return None;
     }
-    of_agent.find(|account| account.shared)
+    let first = |shared: bool| {
+        of_agent()
+            .filter(|account| account.shared == shared)
+            .min_by(|a, b| a.account_id.cmp(&b.account_id))
+    };
+    first(true).or_else(|| first(false))
 }
 
 /// The accounts the Bots of a Pod share, as the dialog lists them. A Bot
@@ -232,8 +246,8 @@ pub(super) fn revoke_question(
     }
 }
 
-/// The question before a Bot starts using a Pod's shared sign-in: which
-/// one, by its alias, and what that exposes.
+/// The question before a Bot starts using a sign-in already on a Pod:
+/// which one, by its alias, and what that exposes.
 pub(super) fn use_question(
     lang: koru_i18n::Lang,
     pod_name: &str,

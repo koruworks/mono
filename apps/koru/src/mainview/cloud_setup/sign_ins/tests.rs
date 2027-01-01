@@ -108,9 +108,11 @@ fn question(view: &MainView) -> String {
 }
 
 #[test]
-fn a_bot_is_asked_once_about_the_shared_sign_in_it_would_use() {
+fn a_bot_is_asked_once_about_the_sign_in_it_would_use() {
     let bot = Uuid::from_u128(7);
     let other = Uuid::from_u128(8);
+    let alias =
+        |found: Option<&PodProviderAccount>| found.map(|account| account.account_alias.clone());
     // No sign-in for its agent on the Pod: nothing to be shown.
     assert!(would_use(&[], "codex", bot).is_none());
     let grok = account("a-1", "grok", "team", 1, true, &[(other, false)]);
@@ -138,9 +140,46 @@ fn a_bot_is_asked_once_about_the_shared_sign_in_it_would_use() {
     let own = account("a-3", "codex", "solo", 1, false, &[(bot, true)]);
     assert!(would_use(&[shared.clone(), own], "codex", bot).is_none());
 
-    // An account only one other Bot uses on its own is not the Pod's.
-    let theirs = account("a-4", "codex", "theirs", 1, false, &[(other, true)]);
-    assert!(would_use(&[theirs], "codex", bot).is_none());
+    // The first Bot of an agent signed in on the Pod and nobody shares that
+    // sign-in yet: it is the Pod's sign-in for the agent, so the next Bot
+    // would start using it. Another agent's Bot would not.
+    let first = account("a-5", "codex", "first", 1, false, &[(other, false)]);
+    let list = [grok.clone(), first.clone()];
+    assert_eq!(alias(would_use(&list, "codex", bot)), Some("first".into()));
+    assert!(would_use(&list, "muse", bot).is_none());
+    // The Bot that made it is not asked about its own sign-in.
+    assert!(would_use(&list, "codex", other).is_none());
+
+    // Of two accounts one Bot each uses, the first by its id, wherever the
+    // list has it: the Pod picks the same one when the Bot arrives.
+    let sooner = account(
+        "a-4",
+        "codex",
+        "sooner",
+        1,
+        false,
+        &[(Uuid::from_u128(9), false)],
+    );
+    for list in [
+        [first.clone(), sooner.clone()],
+        [sooner.clone(), first.clone()],
+    ] {
+        assert_eq!(alias(would_use(&list, "codex", bot)), Some("sooner".into()));
+    }
+    // The account Bots share comes before one a single Bot uses, whatever
+    // its id.
+    let last = account("a-9", "codex", "shared", 2, true, &[(other, false)]);
+    let list = [sooner.clone(), first.clone(), last];
+    assert_eq!(alias(would_use(&list, "codex", bot)), Some("shared".into()));
+
+    // An account no Bot uses is not on the Pod any more: it is not offered,
+    // and it does not stand in front of one that is.
+    let gone = account("a-0", "codex", "gone", 5, false, &[]);
+    assert!(would_use(std::slice::from_ref(&gone), "codex", bot).is_none());
+    assert_eq!(
+        alias(would_use(&[gone, first], "codex", bot)),
+        Some("first".into())
+    );
 }
 
 #[test]
