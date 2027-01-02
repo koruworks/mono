@@ -230,9 +230,16 @@ fn exchange(
     // The listing asked before a session is opened, to learn which protocol
     // the Pod being opened speaks: its generation, and the pages read. That
     // Pod is the one the caller named, or else the one that hosts the Bot
-    // the selector is for. A Bot no Pod hosts yet has none to ask about.
+    // the selector is for.
+    //
+    // A Bot no Pod hosts yet is on its first move, and the service picks the
+    // Pod. There is then no one Pod to ask about, so the answer is taken from
+    // all of them: when every Pod of the account speaks protocol 4, whichever
+    // one the service picks does. `unplaced` holds that, over the pages read:
+    // whether a Pod was listed, and whether every one listed speaks it.
     let mut probe = None;
     let mut pages = 0u8;
+    let mut unplaced = (false, true);
     let hosted = match &operation {
         Operation::Connect {
             pod_id: None,
@@ -247,10 +254,16 @@ fn exchange(
         _ => None,
     };
     // The session open. `protocol` is 4 only for a Pod whose listing says it
-    // speaks protocol 4. A protocol 3 Pod, a listing with no version, a Pod
-    // the listing does not hold and an open with no Pod named all send the
-    // request every service already answers, byte for byte. Nothing here
-    // wakes a Pod or claims a chat.
+    // speaks protocol 4, and for a first move of an account whose Pods all
+    // do. A protocol 3 Pod, a listing with no version, a named Pod the
+    // listing does not hold, a first move of an account with any other Pod
+    // and an open with no Bot named all send the request every service
+    // already answers, byte for byte. Nothing here wakes a Pod or claims a
+    // chat.
+    //
+    // The first move matters because the older request cannot name every
+    // agent: the service answers it as it always did, for the agents it
+    // always knew, and turns away one that runs only on a protocol 4 Pod.
     let open = |account: &str, protocol: Option<u32>| match &operation {
         Operation::Connect {
             intent,
@@ -327,11 +340,17 @@ fn exchange(
                 let Operation::Connect { pod_id: named, .. } = &operation else {
                     return Err(denied());
                 };
-                // A listing that failed says nothing about the Pod.
+                // A listing that failed says nothing about the Pod, and
+                // nothing about the Pods of the account either.
                 let pods = match result {
                     AccountOperationResult::BotPods { pods } => pods,
-                    _ => Vec::new(),
+                    _ => {
+                        unplaced.1 = false;
+                        Vec::new()
+                    }
                 };
+                unplaced.0 |= !pods.is_empty();
+                unplaced.1 &= pods.iter().all(|pod| pod.protocol_version == Some(4));
                 let found = pods.iter().find(|pod| match named {
                     Some(id) => &pod.id == id,
                     None => pod
@@ -357,7 +376,14 @@ fn exchange(
                             4,
                         )
                     }
-                    (None, _) => (open(&account, None)?, 2),
+                    (None, last) => {
+                        // Every page was read (the last one was not full),
+                        // no Pod was named, and none hosts the Bot.
+                        let every_pod_speaks_4 = named.is_none()
+                            && last.is_none_or(|_| pods.len() < 64)
+                            && unplaced == (true, true);
+                        (open(&account, every_pod_speaks_4.then_some(4))?, 2)
+                    }
                 };
                 send(&mut w, command, Some(scope), id)?;
             }

@@ -693,11 +693,10 @@ fn an_open_that_names_no_pod_asks_about_the_pod_that_hosts_the_bot() {
     assert!(exchange(&answer[..], &mut written, clone_of(&rejoining)).is_ok());
     assert_eq!(written, open_written(&rejoining, &[None], Some(4)));
 
-    // It lives on a protocol 3 Pod, or on none yet (a first move, where the
-    // service picks the Pod): today's request, byte for byte.
+    // It lives on a protocol 3 Pod, or the account has no Pod: today's
+    // request, byte for byte.
     for pods in [
         vec![listed(POD, std::slice::from_ref(&bot), Some(3))],
-        vec![listed(POD, &[], Some(4))],
         Vec::new(),
     ] {
         let mut written = Vec::new();
@@ -735,6 +734,89 @@ fn an_open_that_names_no_pod_asks_about_the_pod_that_hosts_the_bot() {
     let answer = agent_answers(Vec::new());
     assert!(exchange(&answer[..], &mut written, rejoin()).is_ok());
     assert_eq!(written, open_written(&rejoin(), &[], None));
+}
+
+/// A Bot's first move names no Pod and no Pod hosts the Bot yet: the service
+/// picks the Pod. The older request cannot name Muse at all, so a first move
+/// that sent it could never start a Muse Bot.
+#[test]
+fn a_first_move_speaks_protocol_4_when_every_pod_of_the_account_does() {
+    const OTHER: &str = "00000000-0000-4000-8000-000000000002";
+    let first_move = |provider: &str| Operation::Connect {
+        intent: BotSessionIntent::Offer,
+        desktop: false,
+        selector: sample_selector("m1", provider, "default", ""),
+        client: "a".repeat(64),
+        pod_id: None,
+    };
+    let sent = |operation: &Operation, listings: Vec<AccountOperationResult>| {
+        let mut written = Vec::new();
+        let answer = agent_answers(listings);
+        assert!(exchange(&answer[..], &mut written, clone_of(operation)).is_ok());
+        written
+    };
+    let pods = |pods| AccountOperationResult::BotPods { pods };
+
+    // One protocol 4 Pod, or several: whichever the service picks speaks it.
+    // The rule is about the Pods, not the agent.
+    for provider in ["muse", "claude"] {
+        let moving = first_move(provider);
+        for listing in [
+            vec![listed(POD, &[], Some(4))],
+            vec![listed(POD, &[], Some(4)), listed(OTHER, &[], Some(4))],
+        ] {
+            assert_eq!(
+                sent(&moving, vec![pods(listing)]),
+                open_written(&moving, &[None], Some(4)),
+                "{provider}"
+            );
+        }
+    }
+
+    // Any Pod that does not speak it, or does not say: the service may pick
+    // that one, so the request is the one every service answers.
+    let moving = first_move("muse");
+    for other in [Some(3), None, Some(5)] {
+        let listing = vec![listed(POD, &[], Some(4)), listed(OTHER, &[], other)];
+        assert_eq!(
+            sent(&moving, vec![pods(listing)]),
+            open_written(&moving, &[None], None),
+            "{other:?}"
+        );
+    }
+
+    // No Pod at all, and a listing that could not be read, say nothing.
+    for listing in [pods(Vec::new()), AccountOperationResult::Cancelled] {
+        assert_eq!(
+            sent(&moving, vec![listing]),
+            open_written(&moving, &[None], None)
+        );
+    }
+
+    // Every page counts: a later page with an older Pod decides it, and so
+    // does a later page that could not be read.
+    let page: Vec<_> = (0..64)
+        .map(|n| {
+            listed(
+                &format!("00000000-0000-4000-8000-0000000001{n:02x}"),
+                &[],
+                Some(4),
+            )
+        })
+        .collect();
+    let last = page.last().unwrap().id.clone();
+    for (second, protocol) in [
+        (pods(vec![listed(POD, &[], Some(4))]), Some(4)),
+        (pods(Vec::new()), Some(4)),
+        (pods(vec![listed(POD, &[], Some(3))]), None),
+        (AccountOperationResult::Cancelled, None),
+    ] {
+        assert_eq!(
+            sent(&moving, vec![pods(page.clone()), second]),
+            open_written(&moving, &[None, Some(&last)], protocol),
+            "{protocol:?}"
+        );
+    }
 }
 
 fn clone_of(operation: &Operation) -> Operation {
