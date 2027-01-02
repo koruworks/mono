@@ -258,14 +258,14 @@ batch's counts.
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
 | domain crate source files | 424 |
-| domain crate lib.rs modules | 317 |
+| domain crate lib.rs modules | 318 |
 | domain crate lib.rs public modules | 136 |
-| domain crate modules excluded | 105 |
+| domain crate modules excluded | 106 |
 | app crates baselined | 5 |
 | app source files | 448 |
 | app files baselined | 31 |
-| app modules classified | 361 |
-| app modules excluded | 200 |
+| app modules classified | 362 |
+| app modules excluded | 201 |
 | records: app crates | 69 |
 | native files: Android | 30 |
 | native files: iOS | 10 |

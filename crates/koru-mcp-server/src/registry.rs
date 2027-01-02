@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::{
     HostCapabilities, ToolError, ToolSafety, Toolset, Toolsets, WorkspaceAccess, WorkspaceTool,
-    apps, hosted, mini_apps, workspace_tool_catalog,
+    app_call, apps, hosted, mini_apps, workspace_tool_catalog,
 };
 
 /// Trusted execution caller kind. Constructed only from authenticated local
@@ -63,6 +63,10 @@ pub enum HandlerFamily {
     /// (`external_folders`): the local MCP bridge over its own connection,
     /// Koru chats and Bots in process. A host with no disk leaves it out.
     DiskFolders,
+    /// `save_app`: a call the AI worker holds until the Koru window that
+    /// shows the app answers it (`app_call`). Only a bridge on this computer
+    /// can reach that window; Koru AI's in-process dispatcher cannot yet.
+    App,
 }
 
 impl HandlerFamily {
@@ -87,6 +91,7 @@ impl HandlerFamilies {
     pub const VIEW: Self = Self(HandlerFamily::View.bit());
     pub const HOSTED_CLAIM: Self = Self(HandlerFamily::HostedClaim.bit());
     pub const DISK_FOLDERS: Self = Self(HandlerFamily::DiskFolders.bit());
+    pub const APP: Self = Self(HandlerFamily::App.bit());
 
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -103,6 +108,7 @@ impl HandlerFamilies {
             .union(Self::MINI_APP)
             .union(Self::VIEW)
             .union(Self::DISK_FOLDERS)
+            .union(Self::APP)
     }
 
     /// Local desktop MCP with M3 Bot service adapters enabled.
@@ -756,6 +762,16 @@ pub const REGISTRY: &[ToolSpec] = &[
         safety: READ_SAFETY,
         bot_supported: false,
     },
+    // ── the app a chat is open over ─────────────────────────────────────────
+    ToolSpec {
+        name: koru_ai_core::app_calls::TOOL,
+        group: Toolset::Apps,
+        callers: Callers::PersonOnly,
+        family: HandlerFamily::App,
+        policy: None,
+        safety: CREATE_NON_IDEMPOTENT,
+        bot_supported: false,
+    },
     // ── routines ────────────────────────────────────────────────────────────
     ToolSpec {
         name: "list_routines",
@@ -1017,7 +1033,9 @@ pub fn is_eligible(entry: &ToolSpec, selection: &CatalogSelection) -> bool {
 /// Includes the internal `mini_app_tool` gateway route alongside registered
 /// executor tools so `KoruMcp::mini_app_call` keeps its exact chat-domain gate.
 pub(crate) fn tool_policy(name: &str) -> Option<ToolPolicy> {
-    if name == "mini_app_tool" {
+    // Both are internal gateway routes, not tools a client lists: the one
+    // that hands Koru a mini app and the one that waits for an app's answer.
+    if name == "mini_app_tool" || name == "app_tool" {
         return CHAT_READ;
     }
     spec(name).and_then(|entry| entry.policy)
@@ -1138,6 +1156,12 @@ pub fn koru_ai_store_catalog_for(disk_folders: bool) -> Vec<WorkspaceTool> {
 pub(crate) fn is_mini_app(name: &str) -> bool {
     spec(name).is_some_and(|entry| entry.family == HandlerFamily::MiniApp)
         && mini_apps::NAMES.contains(&name)
+}
+
+/// Whether `name` is the tool a chat over a Koru app sends the app through.
+pub(crate) fn is_app_call(name: &str) -> bool {
+    spec(name).is_some_and(|entry| entry.family == HandlerFamily::App)
+        && app_call::NAMES.contains(&name)
 }
 
 #[cfg(test)]

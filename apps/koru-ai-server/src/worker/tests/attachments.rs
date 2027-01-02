@@ -150,6 +150,7 @@ fn send_with(
         SendTurnRequest {
             destination_workspace: None,
             mini_app_host: None,
+            app_host: None,
             mini_app_refinement: None,
             operation_id: Uuid::new_v4(),
             chat_id,

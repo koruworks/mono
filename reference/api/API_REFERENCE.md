@@ -854,6 +854,18 @@ Invoke a bounded mini-app tool for an exact live desktop attempt
 
 Returns: A validated result offered to the live native host; not a host acknowledgement.
 
+## POST `/v1/ai/tools/app`
+
+Send an app to the Koru window that shows it, for an exact live desktop attempt
+
+Returns: The window's answer: shown, or refused with what is wrong. Held until the window answers, the turn ends, or 30 seconds pass.
+
+## POST `/v1/ai/app-calls/answer`
+
+Answer an app call, from the Koru window that shows the app
+
+Returns: Whether the call was still waiting, so the agent heard this answer.
+
 ## POST `/v1/ai/tools/chats/read`
 
 Read a non-private AI chat for a trusted tool caller

@@ -408,7 +408,8 @@ fn cross_consumer_catalogs_agree_on_common_tools_and_account_for_every_differenc
     let bot_names: BTreeSet<&str> = bot_catalog.iter().map(|t| t.name.as_str()).collect();
 
     // Every difference between external MCP and Koru AI is strictly the 3 View
-    // tools and the 4 that read folders on disk through the Agent's gateway.
+    // tools, the folders on disk through the Agent's gateway, and `save_app`,
+    // which waits for a Koru window and so needs the bridge of this computer.
     let ext_only_vs_ai: BTreeSet<&str> =
         external_names.difference(&koru_ai_names).copied().collect();
     let mut expected = BTreeSet::from([
@@ -417,6 +418,7 @@ fn cross_consumer_catalogs_agree_on_common_tools_and_account_for_every_differenc
         crate::apps::WATCH_DOCUMENT,
     ]);
     expected.extend(crate::external_folders::NAMES);
+    expected.extend(crate::app_call::NAMES);
     assert_eq!(ext_only_vs_ai, expected);
     assert!(koru_ai_names.difference(&external_names).next().is_none());
 
@@ -461,10 +463,11 @@ fn cross_consumer_catalogs_agree_on_common_tools_and_account_for_every_differenc
     assert_eq!(bot_only_vs_ext, expected_bot_only);
 
     // Every external-only tool vs Bot is explicitly accounted for:
-    // Rung-4 writes (5) + Versions (4) + MiniApps (3) + Views (3) = 15 tools.
+    // Rung-4 writes (5) + Versions (4) + MiniApps (3) + Views (3) + `save_app`
+    // (1) = 16 tools.
     // The eight for folders on disk are a Bot's too since 2026-12-22.
     let ext_only_vs_bot: BTreeSet<&str> = external_names.difference(&bot_names).copied().collect();
-    assert_eq!(ext_only_vs_bot.len(), 15);
+    assert_eq!(ext_only_vs_bot.len(), 16);
     for name in &ext_only_vs_bot {
         let entry = registry::spec(name).unwrap();
         assert!(

@@ -295,6 +295,11 @@ pub struct AiRequestOptions {
     #[serde(skip)]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub mini_app: Option<crate::mini_apps::RuntimeContext>,
+    /// The permission to change the app this message was sent over. Runtime
+    /// only: never chat continuity.
+    #[serde(skip)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub app: Option<crate::app_calls::RuntimeContext>,
     pub stream: bool,
     pub capture_usage: bool,
     pub provider_storage: bool,
@@ -343,6 +348,7 @@ impl Default for AiRequestOptions {
     fn default() -> Self {
         Self {
             mini_app: None,
+            app: None,
             stream: true,
             capture_usage: true,
             provider_storage: false,

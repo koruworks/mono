@@ -1198,6 +1198,34 @@ impl AiClient<'_> {
             Some(json_body(request)?),
         )
     }
+    /// The agent's call to the app its message was sent over. The gateway
+    /// holds it until the window answers, at most 30 seconds, so this waits
+    /// with the stream adapter's longer limit: a request that timed out here
+    /// would be sent a second time.
+    pub fn app_tool(
+        &self,
+        request: &koru_ai_wire::AppToolRequest,
+    ) -> AiResult<koru_ai_wire::AppToolResponse> {
+        checked(self.execute(
+            reqwest::Method::POST,
+            "/v1/ai/tools/app".into(),
+            Some(json_body(request)?),
+            true,
+        )?)?
+        .json()
+        .map_err(|_| protocol_failure("The AI response body was invalid."))
+    }
+    /// The window's answer to one app call.
+    pub fn app_call_answer(
+        &self,
+        request: &koru_ai_wire::AppCallAnswerRequest,
+    ) -> AiResult<koru_ai_wire::AppCallAnswerResponse> {
+        self.json(
+            reqwest::Method::POST,
+            "/v1/ai/app-calls/answer".into(),
+            Some(json_body(request)?),
+        )
+    }
     pub fn tool_list_chats(
         &self,
         request: &ListChatsToolRequest,
@@ -1712,6 +1740,7 @@ fn decode_ai_event(data: &str) -> AiResult<Option<StreamEvent>> {
         "started"
             | "mini_app_created"
             | "mini_app_updated"
+            | "app_call"
             | "text_delta"
             | "usage"
             | "tool_activity"

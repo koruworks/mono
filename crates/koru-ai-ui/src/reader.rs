@@ -206,6 +206,9 @@ pub(crate) enum Command {
     ClearHistory(Option<ProfileId>),
     ClearUsage(Option<ChatId>),
     Send(SendTurnRequest),
+    /// The window's answer to a `save_app` call that waits for it
+    /// (`app_calls`). Posted off the command thread: the agent is waiting.
+    AnswerAppCall(koru_ai_wire::AppCallAnswerRequest),
     Cancel(InferenceAttemptId),
     /// Send a queued message into the running reply (`queue`).
     Steer(InferenceAttemptId, koru_ai_wire::SteerAttemptRequest),
@@ -260,6 +263,7 @@ impl Command {
             Self::ClearHistory(_) => "clear_history",
             Self::ClearUsage(_) => "clear_usage",
             Self::Send(_) => "send",
+            Self::AnswerAppCall(_) => "answer_app_call",
             Self::Cancel(_) => "cancel",
             Self::Steer(..) => "steer",
             Self::Branch(_, _) => "branch",
@@ -1004,6 +1008,31 @@ fn run(root: Option<PathBuf>, scopes: Scopes, commands: Receiver<Command>, updat
                     let _ = updates.send(Update::SendFailed(failure));
                 }
             },
+            Command::AnswerAppCall(request) => {
+                let client = client.clone();
+                off_thread("koru-ai-app-call-answer", move || {
+                    // Only the ids and a code are logged: the answer can
+                    // hold the app's own text.
+                    match client.ai().app_call_answer(&request) {
+                        Ok(response) if response.accepted => {}
+                        Ok(_) => tracing::info!(
+                            target: "koru_ai::app_calls",
+                            event = "app_call.answer_late",
+                            attempt = %request.attempt_id,
+                            call = %request.call,
+                            "the app call had ended before the window answered"
+                        ),
+                        Err(failure) => tracing::warn!(
+                            target: "koru_ai::app_calls",
+                            event = "app_call.answer_failed",
+                            attempt = %request.attempt_id,
+                            call = %request.call,
+                            code = %failure.code,
+                            "the window's answer to an app call did not arrive"
+                        ),
+                    }
+                });
+            }
             Command::Cancel(attempt) => {
                 if let Err(failure) = client.ai().cancel_attempt(attempt) {
                     let _ = updates.send(Update::Failure(failure.message));
@@ -1741,6 +1770,7 @@ mod tests {
                 destination_workspace: None,
                 mini_app_refinement: None,
                 mini_app_host: None,
+                app_host: None,
                 operation_id: uuid::Uuid::new_v4(),
                 chat_id,
                 surface: koru_ai_core::AiSurface::ContextPane,

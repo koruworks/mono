@@ -193,6 +193,20 @@ pub trait AiServerPort: Send + Sync {
         context: RequestContext,
         request: koru_ai_wire::MiniAppToolRequest,
     ) -> Result<koru_ai_wire::MiniAppToolResponse>;
+    /// The agent's call to the app its message was sent over. It returns
+    /// when the window that shows the app has answered, the turn has ended,
+    /// or the call's limit has passed.
+    fn app_tool(
+        &self,
+        context: RequestContext,
+        request: koru_ai_wire::AppToolRequest,
+    ) -> Result<koru_ai_wire::AppToolResponse>;
+    /// The window's answer to a held [`Self::app_tool`] call.
+    fn app_call_answer(
+        &self,
+        context: RequestContext,
+        request: koru_ai_wire::AppCallAnswerRequest,
+    ) -> Result<koru_ai_wire::AppCallAnswerResponse>;
     fn tool_list_chats(
         &self,
         context: RequestContext,

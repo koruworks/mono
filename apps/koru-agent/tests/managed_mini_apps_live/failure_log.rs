@@ -272,7 +272,7 @@ fn filename(name: &str) -> bool {
         })
 }
 
-pub(super) fn report(root: &Path, provider: &str) {
+pub(in super::super) fn report(root: &Path, provider: &str) {
     let Some(provider) = provider
         .strip_prefix("agent-")
         .filter(|kind| matches!(*kind, "codex" | "claude"))

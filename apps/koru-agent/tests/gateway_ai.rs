@@ -10,6 +10,7 @@
 //! other build. Everything below the fixture is the suite as it stood.
 
 mod gateway_process;
+mod managed_app_call_live;
 mod managed_mini_apps_live;
 
 use std::path::Path;
@@ -133,6 +134,7 @@ fn public_client_streams_and_recovers_ai_through_one_gateway_session() {
         .send_turn(&SendTurnRequest {
             destination_workspace: None,
             mini_app_host: None,
+            app_host: None,
             mini_app_refinement: None,
             operation_id,
             chat_id,
@@ -183,6 +185,7 @@ fn public_client_streams_and_recovers_ai_through_one_gateway_session() {
         .send_turn(&SendTurnRequest {
             destination_workspace: None,
             mini_app_host: None,
+            app_host: None,
             mini_app_refinement: None,
             operation_id,
             chat_id,
@@ -206,6 +209,7 @@ fn public_client_streams_and_recovers_ai_through_one_gateway_session() {
         .send_turn(&SendTurnRequest {
             destination_workspace: None,
             mini_app_host: None,
+            app_host: None,
             mini_app_refinement: None,
             operation_id: Uuid::new_v4(),
             chat_id,
@@ -268,6 +272,7 @@ fn public_stream_disconnect_then_cancel_is_durable_and_not_duplicated() {
         .send_turn(&SendTurnRequest {
             destination_workspace: None,
             mini_app_host: None,
+            app_host: None,
             mini_app_refinement: None,
             operation_id: Uuid::new_v4(),
             chat_id,
@@ -328,6 +333,7 @@ fn an_existing_client_recovers_interrupted_history_after_gateway_restart() {
         .send_turn(&SendTurnRequest {
             destination_workspace: None,
             mini_app_host: None,
+            app_host: None,
             mini_app_refinement: None,
             operation_id: Uuid::new_v4(),
             chat_id,
@@ -434,6 +440,7 @@ fn every_in_flight_stream_reaches_one_terminal_outcome_when_the_host_dies() {
                 .send_turn(&SendTurnRequest {
                     destination_workspace: None,
                     mini_app_host: None,
+                    app_host: None,
                     mini_app_refinement: None,
                     operation_id: Uuid::new_v4(),
                     chat_id,

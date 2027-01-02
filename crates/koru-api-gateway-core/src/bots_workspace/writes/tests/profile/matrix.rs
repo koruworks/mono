@@ -51,6 +51,8 @@ const EXCLUDED: &[&str] = &[
     "create_task_document_app",
     "find_task_app_lists",
     "update_task_document_app",
+    // A chat sends an app; a Bot has no window to show one in.
+    "save_app",
 ];
 
 /// Two folders on disk attached to the Bot's home workspace, as the gateway
@@ -304,8 +306,8 @@ impl ChatReader for Chats {
 
 #[test]
 fn all_registered_tools_have_one_dispatcher_for_each_reach() {
-    // 62 on main, and this branch's eight for folders on disk.
-    assert_eq!(REGISTRY.len(), 70);
+    // 62 on main, this branch's eight for folders on disk, and `save_app`.
+    assert_eq!(REGISTRY.len(), 71);
     for reach in [Some(Reach::Profile), Some(Reach::Workspace), None] {
         let c = Case::new(true);
         c.local.session.lock().unwrap().set_test_reach(reach);

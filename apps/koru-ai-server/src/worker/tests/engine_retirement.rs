@@ -82,6 +82,7 @@ fn retired_chats_are_hidden_and_rejected_even_with_manage_bots_scope() {
         SendTurnRequest {
             destination_workspace: None,
             mini_app_host: None,
+            app_host: None,
             mini_app_refinement: None,
             operation_id: Uuid::new_v4(),
             chat_id,

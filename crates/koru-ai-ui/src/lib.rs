@@ -113,6 +113,8 @@ fn paint_turning_caret(
 
 pub mod agent_catalog;
 mod agents;
+mod app_calls;
+pub use app_calls::{AppCall, AppTarget};
 mod allowance_banner;
 pub use allowance_banner::{AllowanceBannerAction, AllowanceBannerView};
 mod approval_modes;
@@ -714,6 +716,8 @@ pub fn set_routine_card_height(height: Option<f32>) {
 /// column. Constructing it in tests starts no service client.
 pub struct ChatSurface {
     native_apps: mini_apps::NativeApps,
+    /// The Koru app this chat is open over, and its waiting calls.
+    app_calls: app_calls::AppCalls,
     viewport: Rect,
     engine: TextEngine,
     root: Option<PathBuf>,
@@ -1481,6 +1485,7 @@ impl ChatSurface {
         Self {
             find,
             native_apps: Default::default(),
+            app_calls: Default::default(),
             viewport: Rect::new(0.0, 0.0, 460.0, 680.0),
             engine,
             root,
@@ -5716,6 +5721,13 @@ impl ChatSurface {
                     PublicAiEvent::MiniAppCreated { .. } | PublicAiEvent::MiniAppUpdated { .. } => {
                         self.receive_mini_app(&event.event)
                     }
+                    PublicAiEvent::AppCall {
+                        attempt_id,
+                        call,
+                        host,
+                        app,
+                        ..
+                    } => self.receive_app_call(*attempt_id, *call, host, app),
                     PublicAiEvent::TextDelta { text, .. } => {
                         self.pulse = None;
                         self.draft.push_str(text);
@@ -5836,6 +5848,7 @@ impl ChatSurface {
                     _ => {}
                 }
                 if terminal {
+                    self.end_app_calls(event.event.attempt_id());
                     if let Some(chat) = self.shown_chat_id() {
                         if self.mini_app_attempt_matches(event.event.attempt_id()) {
                             if matches!(event.event, PublicAiEvent::Completed { .. }) {
@@ -7159,6 +7172,7 @@ impl ChatSurface {
             destination_workspace: self.owned_destination(),
             mini_app_refinement: self.mini_app_request_refinement(mini_app_host),
             mini_app_host,
+            app_host: self.app_call_host(),
             operation_id: uuid::Uuid::new_v4(),
             chat_id,
             surface: SURFACE,
@@ -12728,6 +12742,7 @@ impl ChatSurface {
                         destination_workspace: self.owned_destination(),
                         mini_app_refinement: self.mini_app_request_refinement(mini_app_host),
                         mini_app_host,
+                        app_host: self.app_call_host(),
                         operation_id: uuid::Uuid::new_v4(),
                         message_id: message,
                         surface: SURFACE,

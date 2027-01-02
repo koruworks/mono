@@ -4,12 +4,13 @@ use super::*;
 use crate::{KoruMcp, published_schema};
 
 /// Every tool as the supervised M3 bridge publishes it (router + mini-apps +
-/// Person Bot-domain tools), compacted, by name.
+/// the app tool + Person Bot-domain tools), compacted, by name.
 fn published() -> Vec<rmcp::model::Tool> {
     let mut router = KoruMcp::tool_router();
     published_schema::compact_router(&mut router);
     let mut tools = router.list_all();
     tools.extend(crate::mini_apps::tools());
+    tools.extend(crate::app_call::tools());
     tools.extend(crate::bot_tools::rmcp_tools(crate::CallerKind::Person));
     tools
 }
@@ -81,7 +82,7 @@ fn toolsets_parse_strictly_and_always_include_core() {
     );
     assert!(
         Toolsets::parse(
-            "core,docs,files,versions,tasks,chat,mini-apps,folders,routines,memory,bots"
+            "core,docs,files,versions,tasks,chat,mini-apps,folders,routines,memory,bots,apps"
         )
         .expect("every name")
         .is_all()
@@ -135,7 +136,9 @@ fn the_note_says_which_toolsets_are_on_only_when_some_are_off() {
         .expect("narrowed");
     assert!(note.contains("core, docs, tasks"), "{note}");
     assert!(
-        note.contains("files, versions, chat, mini-apps, folders, routines, memory, bots are off"),
+        note.contains(
+            "files, versions, chat, mini-apps, folders, routines, memory, bots, apps are off"
+        ),
         "{note}"
     );
 }

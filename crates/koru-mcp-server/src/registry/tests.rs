@@ -88,8 +88,8 @@ fn registry_names_are_unique_and_cover_every_published_tool_family() {
 }
 
 #[test]
-fn eleven_toolset_bits_are_distinct_and_bot_defaults_match_q4() {
-    assert_eq!(Toolset::ALL.len(), 11);
+fn twelve_toolset_bits_are_distinct_and_bot_defaults_match_q4() {
+    assert_eq!(Toolset::ALL.len(), 12);
     let mut bits = BTreeSet::new();
     for set in Toolset::ALL {
         let single = Toolsets::from_toolsets([set]);
@@ -110,7 +110,7 @@ fn eleven_toolset_bits_are_distinct_and_bot_defaults_match_q4() {
     ] {
         assert!(bot.contains(on), "{on} must be enabled in bot_defaults");
     }
-    for off in [Toolset::Versions, Toolset::MiniApps] {
+    for off in [Toolset::Versions, Toolset::MiniApps, Toolset::Apps] {
         assert!(!bot.contains(off), "{off} must be off in bot_defaults");
     }
 }

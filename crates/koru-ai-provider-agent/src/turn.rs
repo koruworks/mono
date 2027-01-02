@@ -714,6 +714,26 @@ pub(crate) fn compose_prompt(request: &AiRequest, fresh: bool) -> String {
     text
 }
 
+/// What an agent is told when its message was sent over an open app: which
+/// tool changes the app, and the permission that is good for this message.
+fn app_call_instructions(
+    request: &AiRequest,
+    app: &koru_ai_core::app_calls::RuntimeContext,
+) -> String {
+    let server = if request.provider.as_str() == "agent-codex" {
+        koru_session_profiles::CODEX_DESKTOP_MCP_SERVER_NAME
+    } else {
+        koru_session_profiles::MCP_SERVER_NAME
+    };
+    format!(
+        "A Koru app is open beside this chat (app id {app}, workspace_id {workspace}). To change it, call the {server} MCP server's {tool} tool with capability {capability} and the whole app, every file, in one call. Koru checks the app, shows it, and answers `shown`; or it answers `refused` with what is wrong and leaves the app as it was. Do not edit files to change the app, and do not say it changed unless the answer was `shown`. The capability is for this message only: after three refusals in a row it ends. Do not repeat it in your reply. Older capabilities are expired.\n\n",
+        app = app.app,
+        workspace = app.workspace_id,
+        tool = koru_ai_core::app_calls::TOOL,
+        capability = app.capability.0,
+    )
+}
+
 /// Context/history/task only, also used by legacy Bots whose mode and common
 /// instructions are composed by the delegate owner before input fingerprinting.
 pub(crate) fn compose_content(request: &AiRequest, fresh: bool) -> String {
@@ -730,6 +750,9 @@ pub(crate) fn compose_content(request: &AiRequest, fresh: bool) -> String {
         {
             text.push_str(&format!("For this message use update_task_document_app with capability {}. {instructions}\n\n", host.capability.0));
         }
+    }
+    if let Some(app) = &request.options.app {
+        text.push_str(&app_call_instructions(request, app));
     }
     if !request.context.is_empty() {
         text.push_str(

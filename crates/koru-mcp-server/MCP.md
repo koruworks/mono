@@ -300,6 +300,40 @@ in-memory session replay may retain an expired permission; expiry still
 prevents reuse. Install `koru-mcp` beside the Agent: an absent bridge leaves
 ordinary chat available and reports mini-app tools unavailable.
 
+## Koru apps
+
+`save_app` sends a Koru app to the Koru window that shows it: every file of
+the app in `files`, in one call of at most 64 KB, with an optional `name`,
+`icon` and `base_revision`
+([ADR-000](../../docs/decisions/ADR-000-koruapps-call.md)). It exists only
+while Koru apps are switched on in the build, and only for a chat of Koru's
+own that is over an open app, on a managed agent. Koru gives that chat's
+message a permission for one app, one workspace and one turn, and the tool
+takes it as `capability`. An agent connected from outside has no such
+permission and is not listed the tool.
+
+The call waits. The AI worker holds it for at most 30 seconds while the
+window answers, and the agent reads one of two results:
+
+- `{"status": "shown"}`: the window that shows the app took it.
+- a tool error `{code, message}`: nothing changed. The codes are
+  `app_unavailable` (no permission, a used-up one, or apps switched off),
+  `app_not_open` (no window shows this app in this workspace),
+  `app_too_slow` (no answer in 30 seconds), `app_turn_ended` (the message
+  was cancelled or ended first), `app_too_large` (over 64 KB) and `app_busy`
+  (eight calls are already waiting). Each message says that nothing was
+  saved. They are written for the agent, in English.
+
+Three refused calls end the permission for that message. As of 2027-01-02
+the window answers *shown* or *not open* and keeps nothing: checking an app
+and saving it are the next step of the feature, and this section changes
+with it.
+
+What an agent sends, what Koru answers and the permission are private. Koru
+keeps none of them in a chat's history, a log or an activity label, and
+removes the permission from any text the agent echoes, as it does for
+[native mini apps](#native-mini-apps).
+
 ## Keeping this contract current
 
 The provisional native mini-app tools are described under
@@ -337,6 +371,8 @@ The tool surface is:
 - `create_task_document_app`, `find_task_app_lists`, and
   `update_task_document_app` for a live native Koru chat host, under its
   expiring per-message permission; and
+- `save_app` for a Koru chat that is over an open app, under the same kind
+  of permission ([Koru apps](#koru-apps)); and
 - `show_document`, which shows a person a document in an interactive view,
   for hosts that render MCP Apps, with `read_image` and `watch_document`,
   which that view draws a document's images from and hears of a change
@@ -448,8 +484,9 @@ group (maintainers, 2026-11-02).
 | `routines` | `list_routines` (external Person — read-only) | 512 | 128 | 560 |
 | `memory` | `read_bot_memory`, `list_seen` (external Person — read-only) | 999 | 250 | 1,095 |
 | `bots` | `list_bots`, `create_bot`, `message_bot`, `list_conversations`, `read_conversation` | 3,227 | 807 | 3,520 |
+| `apps` — listed only to a chat of Koru's own, while Koru apps are on | `save_app` | 892 | 223 | 1,000 |
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
-| every external toolset on (52 tools) | the whole `tools/list` reply, envelope included | 51,783 | 12,946 | 56,005 |
+| every toolset on, as a chat of Koru's own is listed it (53 tools; an agent connected from outside is listed 52) | the whole `tools/list` reply, envelope included | 52,675 | 13,169 | 57,005 |
 | native Bot default catalog (51 tools, including Room handoffs) | `core` (548), `docs` (6,560), `files` (1,377), `tasks` (6,899), `chat` (1,219), `folders` (3,770), `routines` (6,991), `memory` (1,860), `bots` (4,567) | 33,791 | 8,448 | 37,000 |
 | native global Bot catalog (61 tools) | `core` (548), `docs` (10,862), `files` (1,877), `tasks` (6,899), `chat` (1,219), `folders` (3,770), `routines` (6,924), `memory` (1,890), `bots` (5,210), `versions` (1,893) | 41,092 | 10,273 | 43,000 |
 
@@ -465,6 +502,19 @@ and `bot_global_catalog_is_measured_separately`. Raising
 one is a decision recorded here. Both native rows were measured on
 2026-12-17 with the actual required operation ids, two in the default
 catalog and four in the global one. Both remain within the existing limit.
+
+**The `apps` toolset was added on 2027-01-02** with a budget of 1,000
+bytes, and the whole list went with it from 56,005 to 57,005. It holds one
+tool, `save_app`, by which a chat sends a Koru app to the window that shows
+it ([ADR-000](../../docs/decisions/ADR-000-koruapps-call.md)). The tool
+measures 892 bytes. It is listed, and a call to it is passed on, only when
+three things hold: Koru apps are switched on in this build
+(`koru_features::frond()`), the bridge was started by Koru for one of its own
+chats (`--internal`), and the `apps` toolset is on. An agent connected from
+outside can never hold the permission the tool asks for, so it is not listed
+the tool and its reply stays at 51,783 bytes. With apps switched off, the
+toolset is off for everybody and is left out of the sentence that names the
+toolsets that are on.
 
 **`folders` was raised from 2,410 to 5,250 on 2026-12-22**, and the whole
 list with it from 53,165 to 56,005. The toolset went from four tools that

@@ -51,11 +51,14 @@ pub enum Toolset {
     Memory,
     /// Bot discovery, creation, messaging, conversations and terminals.
     Bots,
+    /// The Koru app a chat is open over: `save_app`. Last, so the toolsets
+    /// before it keep the bits they had.
+    Apps,
 }
 
 impl Toolset {
     /// Every toolset, in the order they are listed and named.
-    pub const ALL: [Toolset; 11] = [
+    pub const ALL: [Toolset; 12] = [
         Toolset::Core,
         Toolset::Docs,
         Toolset::Files,
@@ -67,6 +70,7 @@ impl Toolset {
         Toolset::Routines,
         Toolset::Memory,
         Toolset::Bots,
+        Toolset::Apps,
     ];
 
     /// The name `--toolsets` takes.
@@ -83,6 +87,18 @@ impl Toolset {
             Toolset::Routines => "routines",
             Toolset::Memory => "memory",
             Toolset::Bots => "bots",
+            Toolset::Apps => "apps",
+        }
+    }
+
+    /// Whether this build serves the toolset at all. Two follow a feature
+    /// switch: off, the toolset is not named among the ones that are on or
+    /// off, and a call to one of its tools says the feature is off.
+    fn switched_on(self) -> bool {
+        match self {
+            Toolset::MiniApps => koru_features::mini_apps(),
+            Toolset::Apps => koru_features::frond(),
+            _ => true,
         }
     }
 
@@ -133,6 +149,7 @@ impl Toolset {
             Toolset::MiniApps => crate::mini_apps::NAMES,
             Toolset::Folders => &crate::external_folders::NAMES,
             Toolset::Routines | Toolset::Memory | Toolset::Bots => &[],
+            Toolset::Apps => crate::app_call::NAMES,
         }
     }
 
@@ -240,16 +257,16 @@ impl Toolsets {
 
     /// The toolsets that are on, in [`Toolset::ALL`]'s order.
     pub fn enabled(self) -> impl Iterator<Item = Toolset> {
-        Toolset::ALL.into_iter().filter(move |set| {
-            self.contains(*set) && (*set != Toolset::MiniApps || koru_features::mini_apps())
-        })
+        Toolset::ALL
+            .into_iter()
+            .filter(move |set| self.contains(*set) && set.switched_on())
     }
 
     /// The toolsets that are off.
     pub fn disabled(self) -> impl Iterator<Item = Toolset> {
-        Toolset::ALL.into_iter().filter(move |set| {
-            !self.contains(*set) && (*set != Toolset::MiniApps || koru_features::mini_apps())
-        })
+        Toolset::ALL
+            .into_iter()
+            .filter(move |set| !self.contains(*set) && set.switched_on())
     }
 
     /// Why `tool` is not served, when its toolset is off: a tool result with
@@ -265,6 +282,13 @@ impl Toolsets {
             return Some(CallToolResult::structured_error(json!({
                 "code": "mini_app_unavailable",
                 "message": "Mini-apps are disabled in this build.",
+            })));
+        }
+        if set == Toolset::Apps && !koru_features::frond() {
+            let code = koru_ai_core::app_calls::codes::UNAVAILABLE;
+            return Some(CallToolResult::structured_error(json!({
+                "code": code,
+                "message": "Koru apps are switched off in this build. Nothing was saved.",
             })));
         }
         if self.contains(set) {
@@ -325,7 +349,7 @@ impl fmt::Display for Toolsets {
 /// 2026-12-03 when every read-only tool began publishing `destructiveHint:
 /// false` for OpenAI's app directory (783 and 1,555 bytes measured).
 #[cfg(test)]
-pub(crate) const BUDGETS: [(Toolset, usize); 11] = [
+pub(crate) const BUDGETS: [(Toolset, usize); 12] = [
     (Toolset::Core, 860),
     (Toolset::Docs, 15_010),
     (Toolset::Files, 2_500),
@@ -348,6 +372,10 @@ pub(crate) const BUDGETS: [(Toolset, usize); 11] = [
     (Toolset::Routines, 560),
     (Toolset::Memory, 1_095),
     (Toolset::Bots, 3_520),
+    // `save_app` alone, listed only to a chat of Koru's own while Koru apps
+    // are switched on. Measured 2027-01-02, plus about 10%. Recorded in
+    // MCP.md.
+    (Toolset::Apps, 1_000),
 ];
 
 /// What a `tools/list` reply line spends outside its tools: the JSON-RPC

@@ -45,6 +45,37 @@ pub struct MiniAppToolResponse {
     pub is_error: bool,
 }
 
+/// The desktop MCP bridge passes the one app tool to an exact live attempt,
+/// and waits for the answer of the window that shows the app.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AppToolRequest {
+    pub capability: koru_ai_core::app_calls::Capability,
+    pub call_id: String,
+    pub arguments: koru_ai_core::app_calls::Private,
+}
+/// What the agent reads: `shown`, or `refused` with what is wrong.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct AppToolResponse {
+    pub content: koru_ai_core::app_calls::Private,
+    pub is_error: bool,
+}
+/// The window's answer to one [`PublicAiEvent::AppCall`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AppCallAnswerRequest {
+    pub attempt_id: InferenceAttemptId,
+    #[schemars(with = "String")]
+    pub call: Uuid,
+    pub outcome: koru_ai_core::app_calls::Outcome,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AppCallAnswerResponse {
+    /// Whether the call was still waiting, so the agent heard this answer.
+    /// False when it had ended first: the agent was told nothing was saved.
+    pub accepted: bool,
+}
+
 /// The stable failure codes of the attachment routes and of a send that
 /// names attachments. Product UI renders localized copy by code.
 pub mod attachment_codes {
@@ -569,6 +600,10 @@ pub struct RetryTurnRequest {
     /// Exact captured declaration paired with the live target; never persisted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mini_app_refinement: Option<koru_ai_core::mini_apps::RefinementContext>,
+    /// The app this message was sent over, said by the window that shows it.
+    /// For this live request only; never kept with the chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_host: Option<koru_ai_core::app_calls::Host>,
     #[schemars(with = "String")]
     pub operation_id: Uuid,
     pub message_id: MessageId,
@@ -647,6 +682,10 @@ pub struct SendTurnRequest {
     /// Exact captured declaration paired with the live target; never persisted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mini_app_refinement: Option<koru_ai_core::mini_apps::RefinementContext>,
+    /// The app this message was sent over, said by the window that shows it.
+    /// For this live request only; never kept with the chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_host: Option<koru_ai_core::app_calls::Host>,
     #[schemars(with = "String")]
     pub operation_id: Uuid,
     pub chat_id: ChatId,
@@ -750,6 +789,23 @@ pub struct StreamEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PublicAiEvent {
+    /// The agent sent the app this message was sent over, and waits. The
+    /// window named by `host` checks it and answers with
+    /// [`AppCallAnswerRequest`]. Live only: never kept, never replayed.
+    ///
+    /// **The one event that carries what an agent sent**, and it carries one
+    /// thing: `app`, the person's own app on its way to the window that
+    /// shows it. No provider's tool payload is public in any other event
+    /// (`public_stream_schema_cannot_expose_provider_tool_payloads`).
+    AppCall {
+        attempt_id: InferenceAttemptId,
+        #[schemars(with = "String")]
+        call: Uuid,
+        host: koru_ai_core::app_calls::Host,
+        /// The whole app as the agent sent it, without the permission.
+        app: koru_ai_core::app_calls::Private,
+        at: Timestamp,
+    },
     /// A live-only arrangement proposal. Native revision ownership is external
     /// to the upstream A2UI envelope and must be rechecked before application.
     MiniAppUpdated {
@@ -882,7 +938,8 @@ impl PublicAiEvent {
             Self::MiniAppCreated { attempt_id, .. } | Self::MiniAppUpdated { attempt_id, .. } => {
                 *attempt_id
             }
-            Self::Started { attempt_id, .. }
+            Self::AppCall { attempt_id, .. }
+            | Self::Started { attempt_id, .. }
             | Self::Notice { attempt_id, .. }
             | Self::TextDelta { attempt_id, .. }
             | Self::ReasoningDelta { attempt_id, .. }
@@ -1840,6 +1897,33 @@ mod tests {
                 "{private_property}"
             );
         }
+        // One event carries what an agent sent, on purpose: the person's own
+        // app, on its way to the window that shows it. It is one named
+        // property of one event, typed so that it prints nothing of itself.
+        let text = schema.to_string();
+        assert_eq!(text.matches("AppCallPrivate").count(), 2, "{text}");
+        let call = PublicAiEvent::AppCall {
+            attempt_id: InferenceAttemptId::new(),
+            call: Uuid::new_v4(),
+            host: koru_ai_core::app_calls::Host {
+                renderer_id: Uuid::new_v4(),
+                request_id: Uuid::new_v4(),
+                workspace_id: koru_ai_core::WorkspaceId::new(),
+                app: "app-one".into(),
+            },
+            app: koru_ai_core::app_calls::Private(serde_json::json!({
+                "files": {"app.js": "// MARKED"},
+            })),
+            at: Timestamp::now(),
+        };
+        assert!(!format!("{call:?}").contains("MARKED"));
+        let value = serde_json::to_value(&call).unwrap();
+        assert_eq!(value["type"], "app_call");
+        assert_eq!(value["app"]["files"]["app.js"], "// MARKED");
+        assert_eq!(
+            serde_json::from_value::<PublicAiEvent>(value).unwrap(),
+            call
+        );
 
         let attempt_id = InferenceAttemptId::new();
         let internal = AiEvent::ToolCalls {

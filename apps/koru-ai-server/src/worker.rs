@@ -60,6 +60,7 @@ pub const EXPORT_QUEUE_CAPACITY: usize = 8;
 pub const TOOL_QUEUE_CAPACITY: usize = 8;
 pub const STREAM_CAPACITY: usize = 32;
 mod agents;
+mod app_calls;
 mod attachments;
 pub(crate) mod catalog;
 mod mini_apps;
@@ -752,6 +753,34 @@ impl AiServerPort for AiWorkerClient {
         })?;
         receive_api(response)
     }
+    fn app_tool(
+        &self,
+        context: RequestContext,
+        request: koru_ai_wire::AppToolRequest,
+    ) -> ApiResult<koru_ai_wire::AppToolResponse> {
+        let (reply, response) = sync_channel(1);
+        self.send(WorkerCommand::AppTool {
+            context,
+            request,
+            reply,
+        })?;
+        // The worker holds this call for the window's answer, longer than
+        // any other command waits.
+        receive_api_within(response, app_calls::REPLY_LIMIT)
+    }
+    fn app_call_answer(
+        &self,
+        context: RequestContext,
+        request: koru_ai_wire::AppCallAnswerRequest,
+    ) -> ApiResult<koru_ai_wire::AppCallAnswerResponse> {
+        let (reply, response) = sync_channel(1);
+        self.send(WorkerCommand::AppCallAnswer {
+            context,
+            request,
+            reply,
+        })?;
+        receive_api(response)
+    }
     fn tool_list_chats(
         &self,
         context: RequestContext,
@@ -1166,6 +1195,16 @@ enum WorkerCommand {
         request: koru_ai_wire::MiniAppToolRequest,
         reply: SyncSender<ApiResult<koru_ai_wire::MiniAppToolResponse>>,
     },
+    AppTool {
+        context: RequestContext,
+        request: koru_ai_wire::AppToolRequest,
+        reply: SyncSender<ApiResult<koru_ai_wire::AppToolResponse>>,
+    },
+    AppCallAnswer {
+        context: RequestContext,
+        request: koru_ai_wire::AppCallAnswerRequest,
+        reply: SyncSender<ApiResult<koru_ai_wire::AppCallAnswerResponse>>,
+    },
     Ping(SyncSender<()>),
     Info(SyncSender<AiWorkerInfo>),
     ProviderSettings {
@@ -1426,6 +1465,8 @@ impl WorkerCommand {
     fn diagnostic_name(&self) -> &'static str {
         match self {
             Self::MiniAppTool { .. } => "mini_app_tool",
+            Self::AppTool { .. } => "app_tool",
+            Self::AppCallAnswer { .. } => "app_call_answer",
             Self::Ping(_) => "ping",
             Self::Info(_) => "info",
             Self::ProviderSettings { .. } => "provider_settings",
@@ -1515,6 +1556,9 @@ fn accept_command_listing(
 
 struct WorkerState {
     managed_mini_apps: bool,
+    /// Whether a managed agent can be given the app tool: apps are switched
+    /// on, there is a session host, and the MCP bridge is beside this program.
+    managed_app_calls: bool,
     repository: Repository,
     /// The worker's stop flag, the one the pools' threads watch too.
     shutdown: Arc<AtomicBool>,
@@ -1526,6 +1570,7 @@ struct WorkerState {
     tool_definitions: Vec<AiToolDefinition>,
     tool_loops: HashMap<InferenceAttemptId, AiToolLoop>,
     mini_apps: mini_apps::Deliveries,
+    app_calls: app_calls::AppCalls,
     tool_batches: HashMap<InferenceAttemptId, PendingToolBatch>,
     tool_attempts: HashMap<ToolInvocationId, InferenceAttemptId>,
     provider_admin: Option<ProviderAdminPool>,
@@ -1665,6 +1710,9 @@ fn run_worker(
         enabled = managed_mini_apps,
         "managed mini-app startup eligibility checked"
     );
+    // A test build has no bridge to look for; its agents are stand-ins.
+    let managed_app_calls =
+        koru_features::frond() && (cfg!(test) || session_host_present && bridge_present);
     let agents = match config.session_host {
         Some(endpoint) => match AgentSessions::spawn_with_accounts(
             endpoint,
@@ -1776,6 +1824,7 @@ fn run_worker(
 
     let mut state = WorkerState {
         managed_mini_apps,
+        managed_app_calls,
         repository,
         shutdown: Arc::clone(&shutdown),
         provider_runtime: config.provider_runtime,
@@ -1786,6 +1835,7 @@ fn run_worker(
         tool_definitions,
         tool_loops: HashMap::new(),
         mini_apps: Default::default(),
+        app_calls: Default::default(),
         tool_batches: HashMap::new(),
         tool_attempts: HashMap::new(),
         provider_admin,
@@ -1826,6 +1876,7 @@ fn run_worker(
     state.place_unplaced_chats();
     while !shutdown.load(Ordering::Acquire) {
         state.drain_agent_commands();
+        state.sweep_app_calls();
         match receiver.recv_timeout(LOOP_INTERVAL) {
             Ok(Envelope::Command(command)) => {
                 let command_name = command.diagnostic_name();
@@ -2132,6 +2183,18 @@ impl WorkerState {
                 request,
                 reply,
             } => self.begin_mcp_mini_app(context, request, reply),
+            WorkerCommand::AppTool {
+                context,
+                request,
+                reply,
+            } => self.begin_app_call(context, request, reply),
+            WorkerCommand::AppCallAnswer {
+                context,
+                request,
+                reply,
+            } => {
+                let _ = reply.send(self.answer_app_call(&context, request));
+            }
             WorkerCommand::UpdateChatToolPolicy {
                 context,
                 chat,
@@ -3996,6 +4059,7 @@ impl WorkerState {
             request.mini_app_host,
             request.mini_app_refinement,
         );
+        self.admit_app_call(attempt_id, &attempt.provider, request.app_host.clone());
         let base_request = AiRequest {
             attempt_id,
             provider: attempt.provider.clone(),
@@ -4009,6 +4073,7 @@ impl WorkerState {
             tool_history: Vec::new(),
             options: AiRequestOptions {
                 mini_app: self.mini_app_runtime(attempt_id),
+                app: self.app_call_runtime(attempt_id),
                 web_search: request.web_search,
                 chat_id: Some(chat.id),
                 working_folder: chat.agent_working_folder.clone(),
@@ -4226,6 +4291,7 @@ impl WorkerState {
             request.mini_app_host,
             request.mini_app_refinement,
         );
+        self.admit_app_call(attempt_id, &attempt.provider, request.app_host.clone());
         let base_request = AiRequest {
             attempt_id,
             provider: attempt.provider.clone(),
@@ -4239,6 +4305,7 @@ impl WorkerState {
             tool_history: Vec::new(),
             options: AiRequestOptions {
                 mini_app: self.mini_app_runtime(attempt_id),
+                app: self.app_call_runtime(attempt_id),
                 web_search: request.web_search,
                 chat_id: Some(chat_id),
                 working_folder: chat.agent_working_folder.clone(),
@@ -4568,6 +4635,7 @@ impl WorkerState {
         self.cancellations.remove(&attempt_id);
         self.tool_loops.remove(&attempt_id);
         self.retire_mini_app(attempt_id);
+        self.retire_app_call(attempt_id);
         self.work_terminal(attempt_id);
         log_terminal_attempt(&updated);
         tracing::info!(attempt = %attempt_id, status = "cancelled", "AI attempt finished");
@@ -4688,6 +4756,7 @@ impl WorkerState {
                     self.cancellations.remove(&attempt_id);
                     self.tool_loops.remove(&attempt_id);
                     self.retire_mini_app(attempt_id);
+                    self.retire_app_call(attempt_id);
                     self.work_terminal(attempt_id);
                     log_terminal_attempt(&updated);
                     tracing::info!(
@@ -5203,6 +5272,7 @@ impl WorkerState {
         }
         self.tool_loops.remove(&attempt_id);
         self.retire_mini_app(attempt_id);
+        self.retire_app_call(attempt_id);
         if let Some(batch) = self.tool_batches.remove(&attempt_id) {
             for slot in batch.slots {
                 self.tool_attempts.remove(&slot.activity.id);
@@ -6961,16 +7031,18 @@ fn authorize(context: &RequestContext, required: AiScope) -> ApiResult<()> {
 }
 
 fn receive_api<T>(receiver: Receiver<ApiResult<T>>) -> ApiResult<T> {
-    receiver
-        .recv_timeout(RESPONSE_TIMEOUT)
-        .map_err(|error| match error {
-            RecvTimeoutError::Timeout => failure(
-                "ai_worker_timeout",
-                "The AI service did not answer in time.",
-                true,
-            ),
-            RecvTimeoutError::Disconnected => unavailable_failure(),
-        })?
+    receive_api_within(receiver, RESPONSE_TIMEOUT)
+}
+
+fn receive_api_within<T>(receiver: Receiver<ApiResult<T>>, limit: Duration) -> ApiResult<T> {
+    receiver.recv_timeout(limit).map_err(|error| match error {
+        RecvTimeoutError::Timeout => failure(
+            "ai_worker_timeout",
+            "The AI service did not answer in time.",
+            true,
+        ),
+        RecvTimeoutError::Disconnected => unavailable_failure(),
+    })?
 }
 
 fn queue_failure<T>(error: TrySendError<T>) -> Failure {

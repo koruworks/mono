@@ -367,6 +367,7 @@ fn attachment_send_keeps_ids_and_receipt_identity_on_the_engine_carrier() {
         answers: None,
         skills: vec!["review-doc".into()],
         mini_app_host: None,
+        app_host: None,
         mini_app_refinement: None,
     };
     let Some(Command::Engine {

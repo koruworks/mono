@@ -84,7 +84,9 @@ pub fn sanitize_agent_event(event: crate::AiEvent) -> crate::AiEvent {
             }
         }
         result.push_str(rest);
-        result
+        // The app road's permission is taken out by the same pass, so one
+        // adapter cleans every event of both.
+        crate::app_calls::redact(&result)
     }
     fn visit(value: &mut Value) {
         match value {
@@ -123,6 +125,11 @@ pub use composition::Composition;
 /// representation merely to discover that it exceeds this catalog's limit.
 pub fn bounded_json<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, &'static str> {
     bounded_json_with_limit(value, MAX_BYTES)
+}
+/// Whether a parsed value is at most `limit` bytes as JSON, found without
+/// writing more than `limit` of it.
+pub fn bounded_json_within<T: Serialize + ?Sized>(value: &T, limit: usize) -> bool {
+    bounded_json_with_limit(value, limit).is_ok()
 }
 fn bounded_json_with_limit<T: Serialize + ?Sized>(
     value: &T,

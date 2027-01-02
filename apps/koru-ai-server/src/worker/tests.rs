@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 mod active_attempt;
+mod app_calls;
 mod engine_retirement;
 
 use std::sync::Arc;
@@ -117,6 +118,7 @@ fn send(client: &AiWorkerClient, chat_id: ChatId, operation_id: Uuid) -> AiRespo
             SendTurnRequest {
                 destination_workspace: None,
                 mini_app_host: None,
+                app_host: None,
                 mini_app_refinement: None,
                 operation_id,
                 chat_id,
@@ -700,6 +702,7 @@ fn armed_web_search_is_audited_and_citations_reach_transcript_and_usage() {
             SendTurnRequest {
                 destination_workspace: None,
                 mini_app_host: None,
+                app_host: None,
                 mini_app_refinement: None,
                 operation_id: Uuid::new_v4(),
                 chat_id,
@@ -783,6 +786,7 @@ fn unsupported_web_search_is_rejected_before_an_attempt_or_provider_call() {
         SendTurnRequest {
             destination_workspace: None,
             mini_app_host: None,
+            app_host: None,
             mini_app_refinement: None,
             operation_id: Uuid::new_v4(),
             chat_id,
@@ -857,6 +861,7 @@ fn document_and_message_block_context_reach_provider_with_durable_provenance() {
             SendTurnRequest {
                 destination_workspace: None,
                 mini_app_host: None,
+                app_host: None,
                 mini_app_refinement: None,
                 operation_id: Uuid::new_v4(),
                 chat_id,
@@ -959,6 +964,7 @@ fn replace_pinned_documents_cleans_prior_context_for_context_pane() {
             SendTurnRequest {
                 destination_workspace: None,
                 mini_app_host: None,
+                app_host: None,
                 mini_app_refinement: None,
                 operation_id: Uuid::new_v4(),
                 chat_id,
@@ -990,6 +996,7 @@ fn replace_pinned_documents_cleans_prior_context_for_context_pane() {
             SendTurnRequest {
                 destination_workspace: None,
                 mini_app_host: None,
+                app_host: None,
                 mini_app_refinement: None,
                 operation_id: Uuid::new_v4(),
                 chat_id,
@@ -1055,6 +1062,7 @@ fn private_message_blocks_are_available_only_to_their_own_chat() {
             SendTurnRequest {
                 destination_workspace: None,
                 mini_app_host: None,
+                app_host: None,
                 mini_app_refinement: None,
                 operation_id: Uuid::new_v4(),
                 chat_id: target,
@@ -1091,6 +1099,7 @@ fn private_message_blocks_are_available_only_to_their_own_chat() {
             SendTurnRequest {
                 destination_workspace: None,
                 mini_app_host: None,
+                app_host: None,
                 mini_app_refinement: None,
                 operation_id: Uuid::new_v4(),
                 chat_id: source,
@@ -1120,6 +1129,7 @@ fn private_message_blocks_are_available_only_to_their_own_chat() {
             SendTurnRequest {
                 destination_workspace: None,
                 mini_app_host: None,
+                app_host: None,
                 mini_app_refinement: None,
                 operation_id: Uuid::new_v4(),
                 chat_id: target,
@@ -1174,6 +1184,7 @@ fn context_failure_is_durable_and_never_calls_the_provider() {
             SendTurnRequest {
                 destination_workspace: None,
                 mini_app_host: None,
+                app_host: None,
                 mini_app_refinement: None,
                 operation_id: Uuid::new_v4(),
                 chat_id,
@@ -1216,6 +1227,7 @@ fn context_failure_is_durable_and_never_calls_the_provider() {
             RetryTurnRequest {
                 destination_workspace: None,
                 mini_app_host: None,
+                app_host: None,
                 mini_app_refinement: None,
                 operation_id: Uuid::new_v4(),
                 message_id: response.accepted.assistant_message_id,
@@ -2279,6 +2291,7 @@ fn debug_lifecycle_logs_exclude_chat_content_titles_and_paths() {
             SendTurnRequest {
                 destination_workspace: None,
                 mini_app_host: None,
+                app_host: None,
                 mini_app_refinement: None,
                 operation_id: Uuid::new_v4(),
                 chat_id,
@@ -2367,6 +2380,7 @@ fn payload_debug_logs_one_marked_request_and_terminal_response() {
             SendTurnRequest {
                 destination_workspace: None,
                 mini_app_host: None,
+                app_host: None,
                 mini_app_refinement: None,
                 operation_id: Uuid::new_v4(),
                 chat_id,
@@ -2725,6 +2739,7 @@ fn picked_skills_ride_an_agent_message_and_nothing_else() {
         SendTurnRequest {
         destination_workspace: None,
         mini_app_host: None,
+        app_host: None,
         mini_app_refinement: None,
         operation_id: Uuid::new_v4(),
         chat_id,
@@ -3814,6 +3829,7 @@ fn answers_as_a_message_are_refused_for_anything_but_an_open_set() {
     let answers = |invocation: ToolInvocationId, markdown: &str| SendTurnRequest {
         destination_workspace: None,
         mini_app_host: None,
+        app_host: None,
         mini_app_refinement: None,
         operation_id: Uuid::new_v4(),
         chat_id: chat,

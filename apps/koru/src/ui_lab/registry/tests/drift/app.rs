@@ -2559,6 +2559,12 @@ pub(super) const ROOTS: &[Root] = &[
                 ),
             ),
             (
+                "app_calls",
+                Module::Excluded(
+                    "orchestration: tells the side panel's chat which app is in front and answers an agent's call to it; draws nothing",
+                ),
+            ),
+            (
                 "app_tab",
                 Module::Excluded(
                     "plumbing: passes the shell's calls on to an app in a tab; the app draws itself",

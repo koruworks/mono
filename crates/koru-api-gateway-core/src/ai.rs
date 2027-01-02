@@ -407,6 +407,40 @@ pub const ROUTES: &[AiRoute] = &[
         path_parameters: &[],
     },
     AiRoute {
+        operation_id: "ai_app_tool",
+        method: "POST",
+        path: "/v1/ai/tools/app",
+        scope: AiScope::Chat,
+        summary: "Send an app to the Koru window that shows it, for an exact live desktop attempt",
+        returns: "The window's answer: shown, or refused with what is wrong. Held until the window answers, the turn ends, or 30 seconds pass.",
+        handler: || post(app_tool),
+        request: AiBody::Json(|generator| {
+            generator.subschema_for::<koru_ai_wire::AppToolRequest>()
+        }),
+        response: AiBody::Json(|generator| {
+            generator.subschema_for::<koru_ai_wire::AppToolResponse>()
+        }),
+        stream: false,
+        path_parameters: &[],
+    },
+    AiRoute {
+        operation_id: "ai_app_call_answer",
+        method: "POST",
+        path: "/v1/ai/app-calls/answer",
+        scope: AiScope::Chat,
+        summary: "Answer an app call, from the Koru window that shows the app",
+        returns: "Whether the call was still waiting, so the agent heard this answer.",
+        handler: || post(app_call_answer),
+        request: AiBody::Json(|generator| {
+            generator.subschema_for::<koru_ai_wire::AppCallAnswerRequest>()
+        }),
+        response: AiBody::Json(|generator| {
+            generator.subschema_for::<koru_ai_wire::AppCallAnswerResponse>()
+        }),
+        stream: false,
+        path_parameters: &[],
+    },
+    AiRoute {
         operation_id: "ai_tool_read_chat",
         method: "POST",
         path: "/v1/ai/tools/chats/read",
@@ -1365,6 +1399,36 @@ async fn mini_app_tool(
         Err(response) => return response,
     };
     answer(call(move || client.mini_app_tool(context, request)).await)
+}
+async fn app_tool(
+    State(state): State<Arc<GatewayState>>,
+    Extension(principal): Extension<GatewayPrincipal>,
+    payload: Result<Json<koru_ai_wire::AppToolRequest>, JsonRejection>,
+) -> Response {
+    let request = match json_request(payload) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    let (client, context) = match admitted(&state, principal, AiScope::Chat) {
+        Ok(values) => values,
+        Err(response) => return response,
+    };
+    answer(call(move || client.app_tool(context, request)).await)
+}
+async fn app_call_answer(
+    State(state): State<Arc<GatewayState>>,
+    Extension(principal): Extension<GatewayPrincipal>,
+    payload: Result<Json<koru_ai_wire::AppCallAnswerRequest>, JsonRejection>,
+) -> Response {
+    let request = match json_request(payload) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    let (client, context) = match admitted(&state, principal, AiScope::Chat) {
+        Ok(values) => values,
+        Err(response) => return response,
+    };
+    answer(call(move || client.app_call_answer(context, request)).await)
 }
 async fn tool_read_chat(
     State(state): State<Arc<GatewayState>>,

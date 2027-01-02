@@ -92,6 +92,7 @@ pub use shared_surface::{
     documentation_resource_templates, documentation_resources, read_documentation_resource,
     server_instructions,
 };
+mod app_call;
 mod mini_apps;
 pub mod tasks;
 /// This crate's in-memory Store. In no normal build: compiled for this crate's
@@ -3895,6 +3896,17 @@ impl Backend for LocalBackend {
                 }
                 Ok(result.content)
             }
+            // The AI worker holds this one until the window that shows the
+            // app answers, so it can take as long as the call may wait. What
+            // comes back is the app's own answer: passed on, never logged.
+            "app_tool" => {
+                let request: koru_ai_wire::AppToolRequest = from(arguments)?;
+                let result = self.ai(|client| client.ai().app_tool(&request))?;
+                if result.is_error {
+                    return Err(app_call::refused(result.content.0));
+                }
+                Ok(result.content.0)
+            }
             "list_chats" => {
                 let request: ListChatsToolRequest = from(arguments)?;
                 serde_json::to_value(self.ai(|client| client.ai().tool_list_chats(&request))?)
@@ -7690,6 +7702,33 @@ impl KoruMcp {
             }
         }
     }
+    /// `save_app`: the permission is taken out of the arguments and the app
+    /// is passed to the AI worker, which holds the call for the answer of the
+    /// window that shows the app. Slow by design, so `call_tool` runs it on a
+    /// blocking thread.
+    fn app_call(&self, name: &str, arguments: Value) -> CallToolResult {
+        if let Some(refusal) = self.toolsets.refusal(name) {
+            return refusal;
+        }
+        if !self.internal_session {
+            // An agent outside Koru's own chats is never given a permission.
+            let refusal =
+                koru_ai_core::app_calls::refusal(koru_ai_core::app_calls::codes::UNAVAILABLE);
+            return CallToolResult::structured_error(refusal.content());
+        }
+        match app_call::request(name, arguments) {
+            Ok(request) => self.call("app_tool", request),
+            Err(error) => {
+                CallToolResult::structured_error(json!({"code":error.code,"message":error.message}))
+            }
+        }
+    }
+    /// In-memory bridge seam for `save_app`, as `mini_app_call_for_test` is
+    /// for the mini-app tools.
+    #[cfg(feature = "test-support")]
+    pub fn app_call_for_test(&self, name: &str, arguments: Value) -> CallToolResult {
+        self.app_call(name, arguments)
+    }
     /// In-memory bridge seam: identical parser/authorization/backend dispatch
     /// as tools/call, without starting a transport or opening a Store.
     #[cfg(feature = "test-support")]
@@ -7745,7 +7784,9 @@ impl KoruMcp {
     pub fn with_toolsets(mut self, toolsets: Toolsets) -> Self {
         for set in Toolset::ALL {
             for tool in set.tools() {
-                if mini_apps::NAMES.contains(tool) {
+                // Neither is a route of the router: each is listed and
+                // called by its own module.
+                if mini_apps::NAMES.contains(tool) || app_call::NAMES.contains(tool) {
                     continue;
                 }
                 if toolsets.contains(set) {
@@ -8433,6 +8474,22 @@ impl ServerHandler for KoruMcp {
             );
             return Ok(rmcp::model::CallToolResponse::Complete(result));
         }
+        if registry::is_app_call(&request.name) {
+            // Held open until the app's window answers: on a blocking
+            // thread, so the calls made meanwhile are answered beside it.
+            let server = self.clone();
+            let name = request.name.to_string();
+            let arguments = Value::Object(request.arguments.unwrap_or_default());
+            let result = tokio::task::spawn_blocking(move || server.app_call(&name, arguments))
+                .await
+                .unwrap_or_else(|_| {
+                    CallToolResult::structured_error(json!({
+                        "code": "internal_error",
+                        "message": "the Koru app call worker stopped unexpectedly",
+                    }))
+                });
+            return Ok(rmcp::model::CallToolResponse::Complete(result));
+        }
         if registry::spec(&request.name).is_some_and(|spec| {
             spec.family == HandlerFamily::BotDomain && spec.callers.allows(CallerKind::Person)
         }) {
@@ -8575,6 +8632,19 @@ impl ServerHandler for KoruMcp {
         if koru_features::mini_apps() {
             tools.extend(
                 mini_apps::tools()
+                    .into_iter()
+                    .filter(|tool| self.toolsets.refusal(&tool.name).is_none()),
+            );
+        }
+        // `save_app` only where a call to it can be answered: Koru apps
+        // switched on, this host able to route it, and a chat of Koru's own,
+        // because no other client is ever given a permission.
+        if koru_features::frond()
+            && self.internal_session
+            && self.families.contains(HandlerFamily::App)
+        {
+            tools.extend(
+                app_call::tools()
                     .into_iter()
                     .filter(|tool| self.toolsets.refusal(&tool.name).is_none()),
             );
@@ -9221,9 +9291,9 @@ mod tests {
         server_task.abort();
 
         // The router's 38 (eight of them for folders on disk), three view
-        // tools, three live mini-app tools, and eight Person Bot-domain tools
-        // (routines: 1, memory: 2, bots: 5).
-        assert_eq!(listed.tools.len(), 52);
+        // tools, three live mini-app tools, `save_app`, and eight Person
+        // Bot-domain tools (routines: 1, memory: 2, bots: 5).
+        assert_eq!(listed.tools.len(), 53);
         assert!(listed.next_cursor.is_none(), "one page when paging is off");
         let line = serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 2, "result": &listed}))
             .expect("reply JSON");
@@ -9359,10 +9429,11 @@ mod tests {
             .into_iter()
             .chain(apps::app_tools())
             .chain(mini_apps::tools())
+            .chain(app_call::tools())
             .map(|tool| tool.name.to_string())
             .collect();
         expected.sort();
-        assert_eq!(expected.len(), 44);
+        assert_eq!(expected.len(), 45);
         assert_eq!(seen, expected, "each tool once, in the router's order");
     }
 
@@ -14192,7 +14263,8 @@ mod tests {
             .await
             .expect("tools/list over stdio");
 
-        assert_eq!(tools.len(), 44);
+        // 44 and `save_app`, listed to a chat of Koru's own.
+        assert_eq!(tools.len(), 45);
         assert!(
             tools
                 .iter()

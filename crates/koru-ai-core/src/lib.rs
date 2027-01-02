@@ -7,6 +7,7 @@
 //! no HTTP, SQLite, OS credential API, provider SDK, window, or worker host.
 
 pub mod agent;
+pub mod app_calls;
 pub mod attachments;
 pub mod blocks;
 pub mod bots;

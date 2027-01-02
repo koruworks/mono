@@ -1037,6 +1037,7 @@ impl AiGatewayPort for RealAiGatewayPort {
         let id = ChatId::parse(chat_id).ok_or_else(|| format!("invalid chat id: {chat_id}"))?;
         let req = SendTurnRequest {
             mini_app_host: None,
+            app_host: None,
             mini_app_refinement: None,
             operation_id: uuid::Uuid::new_v4(),
             chat_id: id,

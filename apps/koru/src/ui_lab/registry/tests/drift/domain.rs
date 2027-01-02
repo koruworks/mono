@@ -1782,6 +1782,12 @@ pub(super) const CRATES: &[Crate] = &[
                     "C-AI-PROVIDER-SETUP",
                 ]),
             ),
+            (
+                "app_calls",
+                Module::Excluded(
+                    "orchestration: keeps the calls by which a chat's agent sends a Koru app until the window answers them (AppCall, AppTarget and the ChatSurface methods that hand them over); draws nothing",
+                ),
+            ),
             ("allowance_banner", Module::Records(&["C-AI-CHAT-SURFACE"])),
             (
                 "approval_modes",

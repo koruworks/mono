@@ -498,6 +498,18 @@ pub const MOBILE_UNAVAILABLE_OPERATIONS: &[MobileUnavailableOperation] = &[
         reason: "Mini-app tools require an exact live desktop host capability",
     },
     MobileUnavailableOperation {
+        id: "ai.app_tool",
+        client: "client.ai().app_tool",
+        http: "POST /v1/ai/tools/app",
+        reason: "The app tool is answered by the desktop window that shows the app",
+    },
+    MobileUnavailableOperation {
+        id: "ai.app_call_answer",
+        client: "client.ai().app_call_answer",
+        http: "POST /v1/ai/app-calls/answer",
+        reason: "Only the desktop window that shows an app answers a call to it",
+    },
+    MobileUnavailableOperation {
         id: "ai.tool_read_chat",
         client: "client.ai().tool_read_chat",
         http: "POST /v1/ai/tools/chats/read",

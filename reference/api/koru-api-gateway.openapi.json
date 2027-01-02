@@ -1988,6 +1988,125 @@
           }
         ]
       },
+      "AppCallAnswerRequest": {
+        "additionalProperties": false,
+        "description": "The window's answer to one [`PublicAiEvent::AppCall`].",
+        "properties": {
+          "attempt_id": {
+            "$ref": "#/components/schemas/InferenceAttemptId"
+          },
+          "call": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/AppCallOutcome"
+          }
+        },
+        "required": [
+          "attempt_id",
+          "call",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "AppCallAnswerResponse": {
+        "properties": {
+          "accepted": {
+            "description": "Whether the call was still waiting, so the agent heard this answer.\nFalse when it had ended first: the agent was told nothing was saved.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "accepted"
+        ],
+        "type": "object"
+      },
+      "AppCallCapability": {
+        "description": "The permission of one turn, as the agent is given it. Minted by the AI\nworker, it names no app and no workspace, and `Debug` never prints it.",
+        "maxLength": 45,
+        "minLength": 45,
+        "type": "string"
+      },
+      "AppCallHost": {
+        "additionalProperties": false,
+        "description": "Which app a message was sent over, said by the window that shows it.\nNever a tool argument, and never kept with the chat.",
+        "properties": {
+          "app": {
+            "description": "The app's id.",
+            "maxLength": 64,
+            "minLength": 2,
+            "type": "string"
+          },
+          "renderer_id": {
+            "description": "The chat surface that sent the message, and that will be told.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "request_id": {
+            "description": "This message.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "workspace_id": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          }
+        },
+        "required": [
+          "renderer_id",
+          "request_id",
+          "workspace_id",
+          "app"
+        ],
+        "type": "object"
+      },
+      "AppCallOutcome": {
+        "description": "What the window answers.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The app is on screen as the agent sent it.",
+            "properties": {
+              "status": {
+                "enum": [
+                  "shown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Nothing changed. `code` is one of [`codes`]; `message` is for the\nagent and may hold the app's own text.",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "refused"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "message"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "AppCallPrivate": {
+        "description": "What a private tool was given, or what it answered: an app's own text,\nwhich can quote a person's titles. It travels as it is and is never\nprinted, so a `{:?}` in a log line cannot leak it."
+      },
       "AppTextSize": {
         "enum": [
           14,
@@ -2022,6 +2141,43 @@
             "type": "object"
           }
         ]
+      },
+      "AppToolRequest": {
+        "additionalProperties": false,
+        "description": "The desktop MCP bridge passes the one app tool to an exact live attempt,\nand waits for the answer of the window that shows the app.",
+        "properties": {
+          "arguments": {
+            "$ref": "#/components/schemas/AppCallPrivate"
+          },
+          "call_id": {
+            "type": "string"
+          },
+          "capability": {
+            "$ref": "#/components/schemas/AppCallCapability"
+          }
+        },
+        "required": [
+          "capability",
+          "call_id",
+          "arguments"
+        ],
+        "type": "object"
+      },
+      "AppToolResponse": {
+        "description": "What the agent reads: `shown`, or `refused` with what is wrong.",
+        "properties": {
+          "content": {
+            "$ref": "#/components/schemas/AppCallPrivate"
+          },
+          "is_error": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "content",
+          "is_error"
+        ],
+        "type": "object"
       },
       "AppendReceipt": {
         "description": "What `POST /v1/events` answers. Duplicates are success — that is what\nmakes retrying under the same `event_id` idempotent.",
@@ -27216,6 +27372,46 @@
         "description": "An event safe to expose across Koru's public AI boundary.\n\nProvider tool calls are deliberately absent: their arguments and reasoning\ncontinuity data remain inside the worker. Clients observe only the minimal\n[`ToolActivity`] projection: stable target ids and a bounded public failure\nsummary, never raw tool arguments or general tool results. The registered\nreference-only mini-app result has a separate bounded, transient variant.",
         "oneOf": [
           {
+            "description": "The agent sent the app this message was sent over, and waits. The\nwindow named by `host` checks it and answers with\n[`AppCallAnswerRequest`]. Live only: never kept, never replayed.\n\n**The one event that carries what an agent sent**, and it carries one\nthing: `app`, the person's own app on its way to the window that\nshows it. No provider's tool payload is public in any other event\n(`public_stream_schema_cannot_expose_provider_tool_payloads`).",
+            "properties": {
+              "app": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/AppCallPrivate"
+                  }
+                ],
+                "description": "The whole app as the agent sent it, without the permission."
+              },
+              "at": {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              "attempt_id": {
+                "$ref": "#/components/schemas/InferenceAttemptId"
+              },
+              "call": {
+                "type": "string"
+              },
+              "host": {
+                "$ref": "#/components/schemas/AppCallHost"
+              },
+              "type": {
+                "enum": [
+                  "app_call"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "attempt_id",
+              "call",
+              "host",
+              "app",
+              "at"
+            ],
+            "type": "object"
+          },
+          {
             "description": "A live-only arrangement proposal. Native revision ownership is external\nto the upstream A2UI envelope and must be rechecked before application.",
             "properties": {
               "attempt_id": {
@@ -31673,6 +31869,20 @@
       "RetryTurnRequest": {
         "additionalProperties": false,
         "properties": {
+          "app_host": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppCallHost"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "The app this message was sent over, said by the window that shows it.\nFor this live request only; never kept with the chat."
+          },
           "destination_workspace": {
             "anyOf": [
               {
@@ -34882,6 +35092,20 @@
               }
             ],
             "description": "**A local agent's questions answered by this message** (koru-ai\nD108): a set the agent asked in its reply and moved on from, whose\nanswers go to it as the person's next message. The message is the\nanswers alone — `markdown`, `explicit_refs` and `attachment_ids`\nempty — and is recorded as no message of the person's: the answers\nare read on the set's card, and the agent's reply follows the one\nthat asked. `user_message_id` in the answer is the message the\nasking reply answered. A set that can no longer be answered is\nrefused (`questions_closed`)."
+          },
+          "app_host": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppCallHost"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "The app this message was sent over, said by the window that shows it.\nFor this live request only; never kept with the chat."
           },
           "attachment_ids": {
             "description": "Attachments already stored for this chat and not yet sent, in the\norder they go with the message. Only an agent chat takes any.",
@@ -40740,6 +40964,92 @@
         "summary": "Offline streaming API documentation"
       }
     },
+    "/v1/ai/app-calls/answer": {
+      "post": {
+        "description": "Whether the call was still waiting, so the agent heard this answer.",
+        "operationId": "ai_app_call_answer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppCallAnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppCallAnswerResponse"
+                }
+              }
+            },
+            "description": "Whether the call was still waiting, so the agent heard this answer."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The request body or path identity is invalid"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The gateway bearer is absent or invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The bearer lacks the operation's declared AI scope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The operation conflicts with durable chat state"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The AI worker is unavailable or saturated"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "ai.chat"
+            ]
+          }
+        ],
+        "summary": "Answer an app call, from the Koru window that shows the app"
+      }
+    },
     "/v1/ai/attempts/{attempt}": {
       "get": {
         "description": "The durable attempt state used to recover after stream loss.",
@@ -45371,6 +45681,92 @@
           }
         ],
         "summary": "Deny a pending workspace-tool call"
+      }
+    },
+    "/v1/ai/tools/app": {
+      "post": {
+        "description": "The window's answer: shown, or refused with what is wrong. Held until the window answers, the turn ends, or 30 seconds pass.",
+        "operationId": "ai_app_tool",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppToolRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppToolResponse"
+                }
+              }
+            },
+            "description": "The window's answer: shown, or refused with what is wrong. Held until the window answers, the turn ends, or 30 seconds pass."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The request body or path identity is invalid"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The gateway bearer is absent or invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The bearer lacks the operation's declared AI scope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The operation conflicts with durable chat state"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The AI worker is unavailable or saturated"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "ai.chat"
+            ]
+          }
+        ],
+        "summary": "Send an app to the Koru window that shows it, for an exact live desktop attempt"
       }
     },
     "/v1/ai/tools/chats/list": {

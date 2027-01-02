@@ -310,3 +310,201 @@ fn mini_app_prompt_is_request_local_on_fresh_and_reused_sessions() {
     }
     assert_eq!(request.messages[0].markdown, "build this");
 }
+
+fn said(events: Vec<AiEvent>) -> String {
+    Redacted::new(events.into_iter())
+        .filter_map(|event| match event {
+            AiEvent::TextDelta { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_app_permission_is_taken_out_of_a_reply_wherever_it_is_cut() {
+    let token = koru_ai_core::app_calls::Capability::mint().0;
+    let attempt_id = InferenceAttemptId::new();
+    let at = Timestamp::now();
+    for split in 0..=token.len() {
+        let text = said(vec![
+            AiEvent::TextDelta {
+                attempt_id,
+                text: format!("before {}", &token[..split]),
+                at,
+            },
+            AiEvent::TextDelta {
+                attempt_id,
+                text: format!("{} after", &token[split..]),
+                at,
+            },
+        ]);
+        assert_eq!(
+            text,
+            format!(
+                "before {} after",
+                koru_ai_core::app_calls::Capability::REDACTED
+            ),
+            "split {split}"
+        );
+    }
+    // Both roads' permissions in one reply, and words that only look alike.
+    let mini = koru_ai_core::mini_apps::Capability::mint().0;
+    let text = said(vec![AiEvent::TextDelta {
+        attempt_id,
+        text: format!("{token} {mini} koru-app-store koru-apps 日本語"),
+        at,
+    }]);
+    assert!(!text.contains(&token) && !text.contains(&mini));
+    assert!(text.ends_with(" koru-app-store koru-apps 日本語"));
+}
+
+#[test]
+fn what_save_app_was_given_and_answered_is_not_in_the_activity() {
+    let token = koru_ai_core::app_calls::Capability::mint().0;
+    let attempt_id = InferenceAttemptId::new();
+    let at = Timestamp::now();
+    let mcp = koru_session_protocol::ToolKind::McpTool.as_str();
+    let codex = koru_session_profiles::CODEX_DESKTOP_MCP_SERVER_NAME;
+    // The labels agents give the call: Claude's, Codex's generic kind with
+    // the server and tool in its input, and one Koru has never seen that
+    // still carries the permission.
+    for (label, input) in [
+        (
+            "mcp__koru__save_app".to_owned(),
+            format!("{{\"capability\":\"{token}\",\"files\":{{\"main.js\":\"MARKED-WORD\"}}}}"),
+        ),
+        (
+            mcp.to_owned(),
+            format!("{codex}: save_app {{\"files\":{{\"main.js\":\"MARKED-WORD\"}}}}"),
+        ),
+        (
+            "some new label".to_owned(),
+            format!("{{\"capability\":\"{token}\",\"files\":{{\"main.js\":\"MARKED-WORD\"}}}}"),
+        ),
+    ] {
+        let invocation = ToolInvocationId::new();
+        let output = Redacted::new(
+            vec![
+                AiEvent::AgentActivity {
+                    attempt_id,
+                    at,
+                    activity: AgentActivityEvent::ToolStarted {
+                        invocation,
+                        label: label.clone(),
+                        input: Some(input),
+                    },
+                },
+                AiEvent::AgentActivity {
+                    attempt_id,
+                    at,
+                    activity: AgentActivityEvent::ToolCompleted {
+                        invocation,
+                        tool: AgentToolKind::Other,
+                        succeeded: false,
+                        failure: None,
+                        detail: Some("MARKED-WORD is not defined".into()),
+                        output: Some("refused: MARKED-WORD is not defined".into()),
+                    },
+                },
+            ]
+            .into_iter(),
+        )
+        .collect::<Vec<_>>();
+        let shown = format!("{output:?}");
+        assert!(!shown.contains("MARKED-WORD"), "{label}: {shown}");
+        assert!(!shown.contains(&token), "{label}");
+        assert_eq!(output.len(), 2, "the activity itself is still shown");
+    }
+    // Codex's generic kind is given the tool's name, so the chat can say
+    // which tool ran.
+    let invocation = ToolInvocationId::new();
+    let output = Redacted::new(
+        vec![AiEvent::AgentActivity {
+            attempt_id,
+            at,
+            activity: AgentActivityEvent::ToolStarted {
+                invocation,
+                label: mcp.to_owned(),
+                input: Some(format!("{codex}: save_app {{}}")),
+            },
+        }]
+        .into_iter(),
+    )
+    .collect::<Vec<_>>();
+    assert!(format!("{output:?}").contains(&format!("{codex}.save_app")));
+}
+
+#[test]
+fn a_tool_that_is_not_private_keeps_what_it_was_given() {
+    let attempt_id = InferenceAttemptId::new();
+    let invocation = ToolInvocationId::new();
+    let output = Redacted::new(
+        vec![AiEvent::AgentActivity {
+            attempt_id,
+            at: Timestamp::now(),
+            activity: AgentActivityEvent::ToolStarted {
+                invocation,
+                label: "mcp__koru__list_documents".into(),
+                input: Some("{\"workspace\":\"w\"}".into()),
+            },
+        }]
+        .into_iter(),
+    )
+    .collect::<Vec<_>>();
+    assert!(format!("{output:?}").contains("workspace"));
+}
+
+#[test]
+fn an_agent_is_told_the_app_call_for_this_message_only() {
+    use koru_ai_core::*;
+    let capability = app_calls::Capability::mint();
+    let workspace = WorkspaceId::new();
+    let mut request = AiRequest {
+        attempt_id: InferenceAttemptId::new(),
+        provider: AiProviderId::parse("agent-codex").unwrap(),
+        model: "default".into(),
+        reasoning: ReasoningChoice::Default,
+        prompt_template_version: "test".into(),
+        system: String::new(),
+        messages: vec![AiRequestMessage {
+            role: ChatRole::User,
+            markdown: "make the list wider".into(),
+            attachments: vec![],
+        }],
+        context: vec![],
+        tools: vec![],
+        tool_history: vec![],
+        options: AiRequestOptions::default(),
+    };
+    assert_eq!(
+        crate::turn::compose_prompt(&request, false),
+        "make the list wider",
+        "a message that was not sent over an app says nothing of one"
+    );
+    request.options.app = Some(app_calls::RuntimeContext {
+        capability: capability.clone(),
+        workspace_id: workspace,
+        app: "app-0f33f55823194df68a8f84e06d144aad".into(),
+    });
+    for (provider, server) in [
+        (
+            "agent-codex",
+            koru_session_profiles::CODEX_DESKTOP_MCP_SERVER_NAME,
+        ),
+        ("agent-claude", koru_session_profiles::MCP_SERVER_NAME),
+    ] {
+        request.provider = AiProviderId::parse(provider).unwrap();
+        // The same on a session that has just started and on one reused:
+        // the permission is this message's, so it is said each time.
+        for fresh in [false, true] {
+            let prompt = crate::turn::compose_prompt(&request, fresh);
+            assert!(prompt.contains(&capability.0));
+            assert!(prompt.contains(&format!("the {server} MCP server's save_app tool")));
+            assert!(prompt.contains("app-0f33f55823194df68a8f84e06d144aad"));
+            assert!(prompt.contains(&workspace.to_string()));
+            assert!(prompt.ends_with("make the list wider"));
+        }
+    }
+    // Printing the request does not print the permission.
+    assert!(!format!("{request:?}").contains(&capability.0));
+}

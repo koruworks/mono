@@ -257,6 +257,7 @@ fn send_with(
             SendTurnRequest {
                 destination_workspace: None,
                 mini_app_host: None,
+                app_host: None,
                 mini_app_refinement: None,
                 operation_id: Uuid::new_v4(),
                 chat_id,
@@ -883,6 +884,7 @@ fn a_removed_profiles_chats_are_hidden_everywhere_until_it_is_restored() {
                 SendTurnRequest {
                     destination_workspace: None,
                     mini_app_host: None,
+                    app_host: None,
                     mini_app_refinement: None,
                     operation_id: Uuid::new_v4(),
                     chat_id: gone_chat,

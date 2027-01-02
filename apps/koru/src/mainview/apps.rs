@@ -432,7 +432,7 @@ impl MainView {
     // ------------------------------------------------------------- opening
 
     /// Where the tab over `wanted` is, if one is open.
-    fn app_tab_where(
+    pub(super) fn app_tab_where(
         &self,
         wanted: impl Fn(&Kind) -> bool,
     ) -> Option<(super::panes::PanePath, usize)> {

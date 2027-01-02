@@ -187,6 +187,20 @@ impl Client {
     ) -> Result<koru_ai_wire::MiniAppToolResponse> {
         self.server.mini_app_tool(context, request)
     }
+    pub fn app_tool(
+        &self,
+        context: RequestContext,
+        request: koru_ai_wire::AppToolRequest,
+    ) -> Result<koru_ai_wire::AppToolResponse> {
+        self.server.app_tool(context, request)
+    }
+    pub fn app_call_answer(
+        &self,
+        context: RequestContext,
+        request: koru_ai_wire::AppCallAnswerRequest,
+    ) -> Result<koru_ai_wire::AppCallAnswerResponse> {
+        self.server.app_call_answer(context, request)
+    }
     pub fn tool_list_chats(
         &self,
         context: RequestContext,

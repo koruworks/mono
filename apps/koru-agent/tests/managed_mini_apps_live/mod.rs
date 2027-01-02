@@ -33,7 +33,7 @@ use std::{
 };
 
 mod diagnostics;
-mod failure_log;
+pub(super) mod failure_log;
 #[path = "../sessions_harness/mod.rs"]
 mod sessions_harness;
 
@@ -59,17 +59,17 @@ fn live_claude_creates_and_refines_over_stdio_mcp() {
 /// Keep this composition in koru-agent's integration target. The explicit
 /// telemetry-off gate also covers a production Agent replacing the test build
 /// at the same compiled child path. Both roles dispatch before native UI.
-struct Stack {
+pub(super) struct Stack {
     client: Option<Client>,
     gateway: Option<Gateway>,
     sessions: Option<sessions_harness::Host>,
-    active: Option<koru_ai_core::InferenceAttemptId>,
+    pub(super) active: Option<koru_ai_core::InferenceAttemptId>,
     pump: Option<Pump>,
-    root: tempfile::TempDir,
+    pub(super) root: tempfile::TempDir,
 }
 
 impl Stack {
-    fn start(provider: &str) -> Self {
+    pub(super) fn start(provider: &str) -> Self {
         let bridge = gateway_process::agent_exe().with_file_name(if cfg!(windows) {
             "koru-mcp.exe"
         } else {
@@ -100,7 +100,7 @@ impl Stack {
         }
     }
 
-    fn client(&self) -> &Client {
+    pub(super) fn client(&self) -> &Client {
         self.client.as_ref().expect("live client")
     }
 
@@ -120,7 +120,7 @@ impl Stack {
             .map_err(|_| "stream reader panicked")
     }
 
-    fn cancel_active(&mut self) -> bool {
+    pub(super) fn cancel_active(&mut self) -> bool {
         let Some(attempt) = self.active else {
             return true;
         };
@@ -134,7 +134,7 @@ impl Stack {
         cancelled
     }
 
-    fn shutdown(&mut self) -> Result<(), &'static str> {
+    pub(super) fn shutdown(&mut self) -> Result<(), &'static str> {
         self.cancel_active();
         // Kill/reap only these exact owned children. Ask the session role to
         // dispose its provider trees before the host itself exits, including
@@ -425,7 +425,7 @@ fn audit_tool(
 
 /// Classify only messages owned by the adapter. Never echo an unrecognized
 /// provider message: it may contain text, paths, arguments or credentials.
-fn terminal_reason(error: &koru_ai_core::AiError) -> &'static str {
+pub(super) fn terminal_reason(error: &koru_ai_core::AiError) -> &'static str {
     match error.public_message.as_str() {
         "The agent could not be started." => "agent_start_refused",
         "The agent refused that model." => "agent_model_refused",
@@ -469,7 +469,7 @@ fn safe_session_code(code: &koru_session_protocol::ErrorCode) -> String {
 /// Diagnostic queries are exact-provider, root-qualified and prompt-free.
 /// They run only after a failed exercise, before its owned host is disposed.
 /// The catalog request has the client's existing 30-second request deadline.
-fn report_failure_diagnostics(stack: &Stack, provider: &str) {
+pub(super) fn report_failure_diagnostics(stack: &Stack, provider: &str) {
     use koru_session_protocol::{ExecutableAvailability, ProcessState};
     let Some(host) = &stack.sessions else { return };
     let client = match sessions_harness::client(&host.endpoint, "managed-mini-app-diagnostics") {
@@ -593,6 +593,7 @@ fn turn(
         .send_turn(&SendTurnRequest {
             destination_workspace: None,
             mini_app_host: Some(host),
+            app_host: None,
             mini_app_refinement: refinement,
             operation_id: Uuid::new_v4(),
             chat_id: seed.chat,

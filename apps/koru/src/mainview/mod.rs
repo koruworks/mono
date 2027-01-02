@@ -68,6 +68,7 @@ mod agent_cli_updates;
 mod agent_install;
 mod agent_mcp;
 mod agent_providers;
+mod app_calls;
 mod app_tab;
 mod apps;
 mod assign_observer;
@@ -8071,6 +8072,9 @@ impl MainView {
         let step_changed = self.step_chats();
         let elsewhere = self.open_chats_elsewhere();
         let mini_apps_changed = self.open_pending_mini_apps();
+        // After the chats stepped: a call that arrived in this pass is
+        // answered in it, and the agent is not kept waiting for the next.
+        let app_calls_answered = self.answer_app_calls();
         let mut list_changed = self.ai_chat.take_chat_list_changed();
         let mut relabeled = false;
         for (_, group) in self.panes.iter_groups_mut() {
@@ -8102,8 +8106,12 @@ impl MainView {
         }
         // A Bot tab wears its Bot's name, and says its home by name.
         relabeled |= self.refresh_bot_tabs();
-        let mut changed =
-            relabeled || status_structural || step_changed || elsewhere || mini_apps_changed;
+        let mut changed = relabeled
+            || status_structural
+            || step_changed
+            || elsewhere
+            || mini_apps_changed
+            || app_calls_answered;
         let showing_chats = self.explore.showing_chats();
         let showing_code = self.explore.showing_code();
         // A page that links to a chat, or an `@` picker that can, needs the

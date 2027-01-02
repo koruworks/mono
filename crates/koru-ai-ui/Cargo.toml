@@ -67,6 +67,9 @@ uuid.workspace = true
 
 [dev-dependencies]
 koru-diagram = { path = "../koru-diagram" }
+# Every surface on in the suite, whatever the shell says, and one test can
+# switch a feature off on its own thread (`app_calls`).
+koru-features = { path = "../koru-features", features = ["testing"] }
 # `cfg(test)` here cannot reach these crates' own guards — a dependency is
 # never compiled with it — so the suite turns them on by feature.
 koru-search-ui = { path = "../koru-search-ui", features = ["no-reader"] }
