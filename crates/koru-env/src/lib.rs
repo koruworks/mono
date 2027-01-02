@@ -752,6 +752,12 @@ pub const VARS: &[EnvVar] = &[
     ),
     // -------------------------------------------------- value-typed options
     value_var(
+        name::KORU_FROND_TABS,
+        "folders, separated by `;`",
+        "For developers, until apps have a list of their own: each folder is a Frond, and the first Koru window opens it as a tab when it starts. Read only while KORU_ENABLE_FROND is on; a folder that is not a Frond is passed over.",
+        "koru.exe",
+    ),
+    value_var(
         name::KORU_JANK_MS,
         "milliseconds",
         "Raises the stall watch's floor; a non-number falls back to 50 ms rather than disabling the watch.",
@@ -1075,6 +1081,7 @@ pub mod name {
     pub const KORU_ENABLE_MINI_APPS: &str = "KORU_ENABLE_MINI_APPS";
     pub const KORU_ENABLE_FROND: &str = "KORU_ENABLE_FROND";
     pub const KORU_FROND_DEBUG: &str = "KORU_FROND_DEBUG";
+    pub const KORU_FROND_TABS: &str = "KORU_FROND_TABS";
     pub const KORU_INPUT_DEBUG: &str = "KORU_INPUT_DEBUG";
     pub const KORU_RECORDING_DEBUG: &str = "KORU_RECORDING_DEBUG";
     pub const KORU_WORKER_OWNS_GROUP: &str = "KORU_WORKER_OWNS_GROUP";

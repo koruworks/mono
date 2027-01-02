@@ -2548,6 +2548,12 @@ pub(super) const ROOTS: &[Root] = &[
                 ),
             ),
             (
+                "app_tab",
+                Module::Excluded(
+                    "plumbing: passes the shell's calls on to an app in a tab; the app draws itself",
+                ),
+            ),
+            (
                 "assign_observer",
                 Module::Excluded(
                     "orchestration: observes durable document changes and refreshes visible assignment summaries on the worker",

@@ -87,6 +87,8 @@ enum ToWorker {
     Event(u64, FrondEvent),
     /// Read the folder again and start over.
     Reload,
+    /// Whether anybody is looking. The folder is not read while nobody is.
+    Watched(bool),
 }
 
 /// The window's end. Dropping it stops the thread, whatever it is doing.
@@ -135,6 +137,7 @@ impl FrondWorker {
                     running: None,
                     generation: 0,
                     watch: Watch::default(),
+                    unwatched: false,
                     load_failed: false,
                     run_failed: None,
                     breaker: Breaker::default(),
@@ -173,6 +176,13 @@ impl FrondWorker {
 
     pub fn reload(&self) {
         self.send(ToWorker::Reload);
+    }
+
+    /// Whether the window this draws is on screen. **While it is not, the
+    /// folder is not read**: a hidden app costs a sleeping thread and nothing
+    /// else. A change saved meanwhile is found at the first look after.
+    pub fn set_watched(&self, watched: bool) {
+        self.send(ToWorker::Watched(watched));
     }
 
     /// Everything said since the last call. Never waits.
@@ -276,6 +286,8 @@ struct Turn {
     running: Option<Running>,
     generation: u64,
     watch: Watch,
+    /// Nobody is looking, so the folder is left alone.
+    unwatched: bool,
     /// What the window was told of and not yet told is over.
     load_failed: bool,
     run_failed: Option<Call>,
@@ -289,7 +301,7 @@ impl Turn {
         loop {
             // Nothing is loaded before there is a workspace, so there is
             // nothing to look after either.
-            let first = if self.data.is_none() {
+            let first = if self.data.is_none() || self.unwatched {
                 match inbox.recv() {
                     Ok(message) => Some(message),
                     Err(_) => return,
@@ -302,12 +314,18 @@ impl Turn {
                 }
             };
             if let Some(first) = first {
+                let was = self.unwatched;
                 self.hear(std::iter::once(first).chain(inbox.try_iter()));
+                // Looked at again: what was saved meanwhile is found now, and
+                // acted on at the look after, as any change is.
+                if was && !self.unwatched {
+                    look_at = Instant::now();
+                }
             }
             if self.cancel.load(Ordering::Relaxed) {
                 return;
             }
-            if self.data.is_some() && Instant::now() >= look_at {
+            if !self.unwatched && self.data.is_some() && Instant::now() >= look_at {
                 self.look();
                 look_at = Instant::now() + LOOK_EVERY;
             }
@@ -320,8 +338,11 @@ impl Turn {
         let mut data = None;
         let mut reload = false;
         let mut events = Vec::new();
+        let mut work = false;
         for message in messages {
+            work |= !matches!(message, ToWorker::Watched(_));
             match message {
+                ToWorker::Watched(watched) => self.unwatched = !watched,
                 ToWorker::Data(new) => data = Some(new),
                 ToWorker::Event(generation, event) => {
                     // Typing goes faster than some scripts: only what the
@@ -338,7 +359,8 @@ impl Turn {
                 ToWorker::Reload => reload = true,
             }
         }
-        if self.cancel.load(Ordering::Relaxed) {
+        // Being looked at or not is nothing to draw again for.
+        if self.cancel.load(Ordering::Relaxed) || !work {
             return;
         }
         if let Some(data) = data {

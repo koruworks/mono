@@ -47,6 +47,13 @@ pub enum TabView {
     /// Trash arm's reason: it has no `Body` and no rows, so `Editing::parts`
     /// could only be `unreachable!()` down in [`Leaf`].
     Tasks(crate::tasks_view::TasksView),
+    /// An app: a Frond in a tab, the same pane its own window shows (Koru
+    /// Apps, D1 and D2). **It is talked to as a `View`**, and what the window
+    /// does for a page in a tab it does for the page in an app by asking the
+    /// pane for it — its editor, its documents — never by reaching into it.
+    /// Its tasks are the one part not asked for: the pane is given what a
+    /// task list needs through the same `View` calls its own window makes.
+    App(Box<crate::frond_view::FrondPane>),
     /// A transient declared composition; source documents retain their sessions.
     MiniApp(Box<crate::mini_app::MiniApp>),
     /// The All Reminders page — the bell popover's management surface hosted
@@ -177,6 +184,12 @@ impl TabView {
         }
     }
 
+    // **Its editor, its tasks, its documents.** The window's passes over
+    // every tab — input methods, paste, text edits, the refresh after one —
+    // ask these rather than matching an arm, and none of them has a wildcard:
+    // a new kind of tab has to say here what it holds, or it does not compile
+    // (`the_helpers_every_pass_asks_name_every_kind_of_tab`).
+
     /// Retained document child for compare-first presentation context pushes.
     /// Input routing still uses the focused, document-qualified route.
     pub(super) fn retained_leaf_mut(&mut self) -> Option<&mut Leaf> {
@@ -184,14 +197,67 @@ impl TabView {
             Self::Leaf(leaf) => Some(leaf),
             Self::Tasks(tasks) => tasks.body_leaf_mut(),
             Self::MiniApp(app) => app.leaf_mut(),
-            _ => None,
+            Self::App(pane) => pane.leaf_mut(),
+            Self::Welcome(_)
+            | Self::Home(_)
+            | Self::NewTab(_)
+            | Self::Trash(_)
+            | Self::Reminders(_)
+            | Self::Feedback(_)
+            | Self::Library(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_)
+            | Self::BotQueue(_)
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_)
+            | Self::Settings(_)
+            | Self::Diff(_)
+            | Self::Notepad(_)
+            | Self::AiChat(_)
+            | Self::Bot(_)
+            | Self::Socials(_)
+            | Self::Run(_)
+            | Self::Session(_)
+            | Self::Result(_)
+            | Self::RoutineNote(_)
+            | Self::Ocr(_)
+            | Self::Canvas(_) => None,
         }
     }
+    /// The task list the window refreshes for this tab. **Not an app's:** an
+    /// app is given the listing, the lists and the tags as a `View`
+    /// (`MainView::feed_apps`), and refreshes what it shows itself.
     pub(crate) fn tasks(&self) -> Option<&crate::tasks_view::TasksView> {
         match self {
             Self::Tasks(tasks) => Some(tasks),
             Self::MiniApp(app) if app.has_tasks() => Some(&app.tasks),
-            _ => None,
+            Self::MiniApp(_) | Self::App(_) | Self::Leaf(_) => None,
+            Self::Welcome(_)
+            | Self::Home(_)
+            | Self::NewTab(_)
+            | Self::Trash(_)
+            | Self::Reminders(_)
+            | Self::Feedback(_)
+            | Self::Library(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_)
+            | Self::BotQueue(_)
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_)
+            | Self::Settings(_)
+            | Self::Diff(_)
+            | Self::Notepad(_)
+            | Self::AiChat(_)
+            | Self::Bot(_)
+            | Self::Socials(_)
+            | Self::Run(_)
+            | Self::Session(_)
+            | Self::Result(_)
+            | Self::RoutineNote(_)
+            | Self::Ocr(_)
+            | Self::Canvas(_) => None,
         }
     }
     /// Whether a shown tab has a task region in the current workspace.
@@ -201,14 +267,100 @@ impl TabView {
                 app.has_tasks() && app.regions.tasks.w > 0.0 && workspace == Some(app.workspace)
             }
             Self::Tasks(_) => true,
-            _ => false,
+            Self::App(_) | Self::Leaf(_) => false,
+            Self::Welcome(_)
+            | Self::Home(_)
+            | Self::NewTab(_)
+            | Self::Trash(_)
+            | Self::Reminders(_)
+            | Self::Feedback(_)
+            | Self::Library(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_)
+            | Self::BotQueue(_)
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_)
+            | Self::Settings(_)
+            | Self::Diff(_)
+            | Self::Notepad(_)
+            | Self::AiChat(_)
+            | Self::Bot(_)
+            | Self::Socials(_)
+            | Self::Run(_)
+            | Self::Session(_)
+            | Self::Result(_)
+            | Self::RoutineNote(_)
+            | Self::Ocr(_)
+            | Self::Canvas(_) => false,
         }
     }
     pub(crate) fn tasks_mut(&mut self) -> Option<&mut crate::tasks_view::TasksView> {
         match self {
             Self::Tasks(tasks) => Some(tasks),
             Self::MiniApp(app) if app.has_tasks() => Some(&mut app.tasks),
-            _ => None,
+            Self::MiniApp(_) | Self::App(_) | Self::Leaf(_) => None,
+            Self::Welcome(_)
+            | Self::Home(_)
+            | Self::NewTab(_)
+            | Self::Trash(_)
+            | Self::Reminders(_)
+            | Self::Feedback(_)
+            | Self::Library(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_)
+            | Self::BotQueue(_)
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_)
+            | Self::Settings(_)
+            | Self::Diff(_)
+            | Self::Notepad(_)
+            | Self::AiChat(_)
+            | Self::Bot(_)
+            | Self::Socials(_)
+            | Self::Run(_)
+            | Self::Session(_)
+            | Self::Result(_)
+            | Self::RoutineNote(_)
+            | Self::Ocr(_)
+            | Self::Canvas(_) => None,
+        }
+    }
+    /// Every document a tab that holds several keeps open, in front or not;
+    /// `None` for a tab that holds at most the one it edits
+    /// ([`Tab::edits`]).
+    pub(super) fn held_documents(&self) -> Option<Vec<koru_core::DocumentId>> {
+        match self {
+            Self::MiniApp(app) => Some(app.retained_documents().collect()),
+            // Every page in the app's own strip.
+            Self::App(pane) => Some(pane.retained_documents()),
+            Self::Leaf(_) | Self::Tasks(_) => None,
+            Self::Welcome(_)
+            | Self::Home(_)
+            | Self::NewTab(_)
+            | Self::Trash(_)
+            | Self::Reminders(_)
+            | Self::Feedback(_)
+            | Self::Library(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_)
+            | Self::BotQueue(_)
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_)
+            | Self::Settings(_)
+            | Self::Diff(_)
+            | Self::Notepad(_)
+            | Self::AiChat(_)
+            | Self::Bot(_)
+            | Self::Socials(_)
+            | Self::Run(_)
+            | Self::Session(_)
+            | Self::Result(_)
+            | Self::RoutineNote(_)
+            | Self::Ocr(_)
+            | Self::Canvas(_) => None,
         }
     }
     /// Whether a drag this view owns is in flight.
@@ -220,6 +372,7 @@ impl TabView {
     /// regression against behaviour the editor already has.
     pub fn is_dragging(&self) -> bool {
         match self {
+            Self::App(pane) => pane.is_dragging(),
             Self::MiniApp(app) => app.is_dragging(),
             // Nothing on the welcome screen is draggable, which is exactly the
             // sort of thing a typed seam should be able to say without a panic.
@@ -309,6 +462,7 @@ impl TabView {
     /// next shown. See the performance rules in AGENTS.md.
     pub fn adopt_cheap(&mut self, ws: &WorkspaceDoc) {
         match self {
+            Self::App(pane) => pane.adopt_cheap(ws),
             Self::MiniApp(app) => app.adopt_cheap(ws),
             Self::Welcome(w) => w.adopt(ws),
             Self::Trash(t) => koru_workspace_host::View::adopt(t, ws),
@@ -382,6 +536,7 @@ impl TabView {
     /// [`Editing::catch_up`]: koru_editor::Editing::catch_up
     pub fn catch_up(&mut self, ws: &WorkspaceDoc) -> bool {
         match self {
+            Self::App(pane) => pane.catch_up(ws),
             Self::MiniApp(app) => app.catch_up(ws),
             Self::Welcome(_)
             | Self::Settings(_)
@@ -437,6 +592,7 @@ impl TabView {
     /// [`koru_workspace_host::View::reseat`].
     pub fn reseat(&mut self, ws: &WorkspaceDoc) {
         match self {
+            Self::App(pane) => View::reseat(pane.as_mut(), ws),
             Self::MiniApp(app) => View::reseat(app.as_mut(), ws),
             Self::Welcome(w) => koru_workspace_host::View::reseat(w, ws),
             Self::Trash(t) => koru_workspace_host::View::reseat(t, ws),
@@ -487,6 +643,8 @@ impl TabView {
             Self::CloudPods(_) => Some(koru_draw::icons::CLOUD),
             Self::Feedback(_) => Some(koru_draw::icons::USER_SOUND),
             Self::CodeHome(_) => Some(koru_draw::icons::CUBE),
+            // Until an app carries a mark of its own (its `koru-app.json`).
+            Self::App(_) => Some(koru_draw::icons::CUBE),
             Self::CodeWorktree(_) => Some(koru_draw::icons::GIT_BRANCH),
             Self::CodeFile(f) => Some(crate::code::files_pane::file_icon_for_name(f.title())),
             Self::Diff(_) => Some(crate::diff::tab_icon()),
@@ -573,6 +731,7 @@ impl TabView {
 
     pub fn root(&self) -> Option<NodeId> {
         match self {
+            Self::App(_) => None,
             Self::MiniApp(_) => None,
             Self::Welcome(_)
             | Self::Settings(_)
@@ -611,6 +770,7 @@ impl TabView {
     /// image or line you actually pointed at.
     pub fn reveal(&mut self, id: NodeId) -> bool {
         match self {
+            Self::App(pane) => pane.leaf_mut().is_some_and(|leaf| leaf.reveal(id)),
             Self::MiniApp(app) => app.leaf_mut().is_some_and(|leaf| leaf.reveal(id)),
             // Nothing on the welcome screen is a node, so there is nothing to
             // reveal — the typed seam answering for itself again.
@@ -648,6 +808,7 @@ impl TabView {
     /// Focus a search match in the middle of its document viewport.
     pub fn reveal_centered(&mut self, id: NodeId) -> bool {
         match self {
+            Self::App(pane) => pane.leaf_mut().is_some_and(|leaf| leaf.reveal_centered(id)),
             Self::MiniApp(app) => app.leaf_mut().is_some_and(|leaf| leaf.reveal_centered(id)),
             Self::Welcome(_)
             | Self::Settings(_)
@@ -682,6 +843,9 @@ impl TabView {
 
     pub fn reveal_search_match(&mut self, id: NodeId, match_text: &str) -> bool {
         match self {
+            Self::App(pane) => pane
+                .leaf_mut()
+                .is_some_and(|leaf| leaf.reveal_search_match(id, match_text)),
             Self::MiniApp(app) => app
                 .leaf_mut()
                 .is_some_and(|leaf| leaf.reveal_search_match(id, match_text)),
@@ -719,6 +883,9 @@ impl TabView {
     /// Put a revealed image's display name into edit mode.
     pub fn start_image_rename(&mut self, ws: &WorkspaceDoc, id: NodeId) -> bool {
         match self {
+            Self::App(pane) => pane
+                .leaf_mut()
+                .is_some_and(|leaf| leaf.start_image_rename(ws, id)),
             Self::MiniApp(app) => app
                 .leaf_mut()
                 .is_some_and(|leaf| leaf.start_image_rename(ws, id)),
@@ -756,6 +923,7 @@ impl TabView {
     /// welcome screen, which is not a document and has no name.
     pub fn start_rename(&mut self, ws: &WorkspaceDoc) -> bool {
         match self {
+            Self::App(_) => false,
             Self::MiniApp(_) => false,
             Self::Welcome(_)
             | Self::Settings(_)
@@ -799,6 +967,9 @@ impl TabView {
     /// rename was silently dropped.
     pub fn is_prompting(&self) -> bool {
         match self {
+            Self::App(pane) => pane
+                .leaf()
+                .is_some_and(|leaf| leaf.view().overlay.is_open()),
             Self::MiniApp(app) => app.leaf().is_some_and(|leaf| leaf.view().overlay.is_open()),
             Self::Welcome(_)
             | Self::Settings(_)
@@ -843,6 +1014,11 @@ impl TabView {
     pub fn is_renaming(&self) -> bool {
         use koru_editor::trigger::Anchor;
         match self {
+            Self::App(pane) => pane.leaf().is_some_and(|leaf| {
+                leaf.view().overlay.trigger().is_some_and(|trigger| {
+                    matches!(trigger.anchor, Anchor::Rename(_) | Anchor::RenameImage(_))
+                })
+            }),
             Self::MiniApp(app) => app.leaf().is_some_and(|leaf| {
                 leaf.view().overlay.trigger().is_some_and(|trigger| {
                     matches!(trigger.anchor, Anchor::Rename(_) | Anchor::RenameImage(_))
@@ -887,6 +1063,10 @@ impl TabView {
     /// at and the question is about the body's focus instead.
     pub fn editing_title(&self) -> Option<NodeId> {
         match self {
+            Self::App(pane) => pane
+                .leaf()
+                .filter(|leaf| leaf.editing_title())
+                .and_then(View::document_root),
             Self::MiniApp(app) => app
                 .leaf()
                 .filter(|leaf| leaf.editing_title())
@@ -926,6 +1106,12 @@ impl TabView {
     pub fn is_setting_page_icon(&self) -> bool {
         use koru_editor::trigger::Anchor;
         match self {
+            Self::App(pane) => pane.leaf().is_some_and(|leaf| {
+                leaf.view()
+                    .overlay
+                    .trigger()
+                    .is_some_and(|trigger| matches!(trigger.anchor, Anchor::PageIcon(_)))
+            }),
             Self::MiniApp(app) => app.leaf().is_some_and(|leaf| {
                 leaf.view()
                     .overlay
@@ -973,6 +1159,7 @@ impl TabView {
     /// for the plain thing.
     pub fn take_wants_open(&mut self) -> Option<(NodeId, OpenWhere)> {
         match self {
+            Self::App(_) => None,
             Self::MiniApp(_) => None,
             // The welcome opens a *document* by stable id now, which the
             // container routes through the store — a different channel from the
@@ -1014,6 +1201,7 @@ impl TabView {
         match self {
             Self::Welcome(view) => view.scroll_offset(),
             Self::Settings(view) => view.navigation_scroll(),
+            Self::App(_) => 0.0,
             Self::MiniApp(_) => 0.0,
             Self::Home(_)
             | Self::NewTab(_)
@@ -1071,6 +1259,7 @@ impl TabView {
     /// fast-wake loop runs while any visible view reports this.
     pub fn is_animating(&self) -> bool {
         match self {
+            Self::App(pane) => View::animating(pane.as_ref()),
             Self::MiniApp(app) => app.leaf().is_some_and(View::animating),
             Self::Ocr(o) => View::animating(o),
             Self::Welcome(_)
@@ -1113,6 +1302,7 @@ impl TabView {
 
     pub fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
         match self {
+            Self::App(pane) => View::maintenance_clock(pane.as_ref()),
             Self::MiniApp(app) => View::maintenance_clock(app.as_ref()),
             Self::Ocr(o) => View::maintenance_deadline(o).map(|at| (at, "tab:ocr")),
             Self::Welcome(_)
@@ -1170,6 +1360,7 @@ impl TabView {
 
     pub fn maintain(&mut self, ws: &mut WorkspaceDoc, now: std::time::Instant) -> bool {
         match self {
+            Self::App(pane) => View::maintain(pane.as_mut(), ws, now),
             Self::MiniApp(app) => View::maintain(app.as_mut(), ws, now),
             Self::Ocr(o) => View::maintain(o, ws, now),
             Self::Welcome(_)
@@ -1481,6 +1672,17 @@ impl Tab {
     /// the outline is becoming a `TaskGroup` node *inside* a document rather
     /// than a view of its own, so there is nothing left that only a fixed tab
     /// could reach.
+    /// An app in a tab. It takes the tab's own identity, which is what tells
+    /// its parts from those of the same app in the tab beside it.
+    pub fn app(frond: crate::frond_view::Frond, wake: crate::frond_view::Wake) -> Self {
+        let mut tab = Self::welcome();
+        tab.label = frond.name.clone();
+        tab.view = TabView::App(Box::new(crate::frond_view::FrondPane::in_tab(
+            frond, wake, tab.id,
+        )));
+        tab
+    }
+
     pub fn welcome() -> Self {
         Self {
             id: mint_tab_id(),
@@ -2279,6 +2481,7 @@ impl Tab {
                     | TabView::Notepad(_)
                     | TabView::Bot(_)
                     | TabView::MiniApp(_)
+                    | TabView::App(_)
                     | TabView::Ocr(_)
             )
     }
@@ -2294,6 +2497,9 @@ impl Tab {
             // here, so its document need not be activated for the tab.
             TabView::Tasks(t) if t.page_is_local() && t.note_shown() => t.page_document(),
             TabView::MiniApp(app) => app.document,
+            TabView::App(pane) => {
+                View::editing_document(pane.as_ref()).map(|(_, document)| document)
+            }
             _ => None,
         })
     }
@@ -2381,6 +2587,7 @@ impl Tab {
             TabView::Trash(v) => v.set_viewport(w, h),
             TabView::Library(l) => View::set_viewport(l.as_mut(), w, h),
             TabView::Tasks(v) => v.set_viewport(w, h),
+            TabView::App(pane) => View::set_viewport(pane.as_mut(), w, h),
             TabView::MiniApp(app) => View::set_viewport(app.as_mut(), w, h),
             TabView::Reminders(v) => v.set_viewport(w, h),
             TabView::Diff(v) => View::set_viewport(v, w, h),
@@ -2464,6 +2671,45 @@ fn session_mark(view: &crate::session_tab::SessionView) -> Option<koru_draw::bra
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A new kind of tab cannot be left out of what the window does for
+    /// every tab.** Most places that look at a tab match one arm and let the
+    /// rest fall through, so the compiler names none of them when a kind is
+    /// added: an app in a tab would take no input method, no paste and no
+    /// refresh, and nothing would say so. The window asks these helpers
+    /// instead, and none of them may hold a wildcard (Koru Apps, D2).
+    #[test]
+    fn the_helpers_every_pass_asks_name_every_kind_of_tab() {
+        let source = include_str!("tab.rs");
+        for helper in [
+            "fn retained_leaf_mut(",
+            "fn tasks(",
+            "fn shows_tasks(",
+            "fn tasks_mut(",
+            "fn held_documents(",
+            "fn is_dragging(",
+        ] {
+            let start = source
+                .find(helper)
+                .unwrap_or_else(|| panic!("{helper} is gone: name what took its place"));
+            let body = &source[start..];
+            let body = &body[..body.find("\n    }").expect("the helper ends")];
+            assert!(
+                body.contains("match self"),
+                "{helper} no longer matches on the tab"
+            );
+            for wildcard in ["_ =>", "_ if "] {
+                let named = body
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .all(|line| !line.trim_start().starts_with(wildcard));
+                assert!(
+                    named,
+                    "{helper} has a `{wildcard}` arm: name the kinds it stands for"
+                );
+            }
+        }
+    }
 
     /// **A tab stays small.** Every [`TabView`] is as large as its largest
     /// arm, and tabs are moved by value through restore and the pane tree on

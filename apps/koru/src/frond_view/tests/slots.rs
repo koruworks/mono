@@ -571,7 +571,7 @@ fn every_method_of_an_editor_is_passed_on_or_accounted_for() {
     let leaf = include_str!("../../leaf.rs").replace("\r\n", "\n");
     let window = include_str!("../mod.rs").replace("\r\n", "\n");
     let leaf = methods(&leaf, "impl View for Leaf {");
-    let window = methods(&window, "impl View for FrondView {");
+    let window = methods(&window, "impl View for FrondPane {");
     assert_eq!(leaf.len(), 67, "decide what a Frond does with the new one");
     for method in &leaf {
         let off = FROND_LEAF_VIEW_OFF.iter().any(|(name, _)| name == method);

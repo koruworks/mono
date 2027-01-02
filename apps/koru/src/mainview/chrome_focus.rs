@@ -100,6 +100,10 @@ enum Stop {
     Page,
     Library,
     MiniApp,
+    /// The app in the tab in front. **One stop with several parts:** `F6`
+    /// goes through them first, and only on from the last (or back from the
+    /// first) does it leave for the next stop here.
+    App,
 }
 
 impl MainView {
@@ -136,6 +140,9 @@ impl MainView {
         }
         if matches!(self.tabs().active_tab().view, super::TabView::MiniApp(_)) {
             out.push(Stop::MiniApp);
+        }
+        if matches!(self.tabs().active_tab().view, super::TabView::App(_)) {
+            out.push(Stop::App);
         }
         out
     }
@@ -178,6 +185,14 @@ impl MainView {
                 file.editor_input_active() && !self.ai_focused && !self.explore.has_focus()
             })
             .map(|_| Stop::FileContent)
+            .or_else(|| match &self.tabs().active_tab().view {
+                TabView::App(pane)
+                    if pane.has_keyboard() && !self.ai_focused && !self.explore.has_focus() =>
+                {
+                    Some(Stop::App)
+                }
+                _ => None,
+            })
     }
 
     /// The tab in front has a header control the rotation can land on.
@@ -212,11 +227,24 @@ impl MainView {
     }
 
     fn rotate_chrome(&mut self, forward: bool) -> bool {
+        // Inside an app first: on to its next part, and out of it only from
+        // the last one. Read before the step, which lets the keyboard go at
+        // the end.
+        let in_app = self.current_stop() == Some(Stop::App);
+        if in_app
+            && let TabView::App(pane) = self.active_view()
+            && pane.step_region(!forward)
+        {
+            return true;
+        }
         let stops = self.standing_stops();
         let n = stops.len();
-        let here = self
-            .current_stop()
-            .and_then(|s| stops.iter().position(|x| *x == s));
+        let here = if in_app {
+            Some(Stop::App)
+        } else {
+            self.current_stop()
+        }
+        .and_then(|s| stops.iter().position(|x| *x == s));
         let first = match (here, forward) {
             (Some(i), true) => i + 1,
             (None, true) => 0,
@@ -252,6 +280,9 @@ impl MainView {
         if let super::TabView::MiniApp(app) = &mut self.tabs_mut().active_mut().view {
             app.blur_header();
         }
+        if let TabView::App(pane) = self.active_view() {
+            pane.drop_keyboard();
+        }
         // **The navigator's list, when it has something to land on**: one
         // that has not is passed over, never a dead press.
         let mut next = stops[at(0)];
@@ -283,6 +314,16 @@ impl MainView {
                 if let super::TabView::MiniApp(app) = &mut self.tabs_mut().active_mut().view {
                     app.focus_header();
                     moved = true;
+                }
+            }
+            Stop::App => {
+                // The keys go to the tab, which answers them from its own
+                // focus: nothing in front of it may claim them first.
+                self.ai_focused = false;
+                self.explore.clear_focus();
+                if let TabView::App(pane) = self.active_view() {
+                    // Into its first part, or its last coming backwards.
+                    moved |= pane.step_region(!forward);
                 }
             }
             Stop::Toast => {

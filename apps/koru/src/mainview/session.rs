@@ -135,6 +135,9 @@ impl MainView {
                 // offers, so it must not be skipped the way it used to be.
                 match &mut t.view {
                     TabView::MiniApp(_) => {}
+                    // An app keeps nothing of its own here: what it shows is
+                    // its script's to say again.
+                    TabView::App(_) => {}
                     TabView::Leaf(l) => View::restore(l, workspace, settings),
                     TabView::Welcome(w) => {
                         View::restore(w, workspace, settings);
@@ -278,6 +281,9 @@ impl MainView {
             for t in group.tabs().iter() {
                 match &t.view {
                     TabView::MiniApp(_) => {}
+                    // An app keeps nothing of its own here: what it shows is
+                    // its script's to say again.
+                    TabView::App(_) => {}
                     TabView::Leaf(l) => View::capture(l, settings),
                     TabView::Welcome(w) => View::capture(w, settings),
                     TabView::Trash(t) => View::capture(t, settings),
@@ -769,6 +775,9 @@ impl MainView {
                 relative_path: view.target().relative.clone(),
             },
             TabView::MiniApp(_) => return None,
+            // Opened by a developer's command for now, and so not kept. The
+            // Apps view brings the token that is (`app:<id>`).
+            TabView::App(_) => return None,
             _ if t.draft.is_some() => TabRef::Draft,
             // **Before the `Leaf` arm, and that ordering is the whole
             // of it.** A notes tab *is* a `Leaf`, so the arm below

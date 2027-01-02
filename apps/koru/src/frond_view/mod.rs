@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! **A window described by a script** (`koru --frond <folder>`).
+//! **A pane described by a script**: a window of its own
+//! (`koru --frond <folder>`), or an app in one of Koru's tabs.
 //!
-//! The script says what the window is made of and hears what a person did. It
+//! The script says what the pane is made of and hears what a person did. It
 //! never draws, never waits on this thread and never holds anything of
 //! Koru's: it runs on its own thread (`koru-frond-runtime`), is sent a copy
 //! of the workspace's listing, and answers with a tree. This module turns that
 //! tree into Koru's own elements and keeps what must not depend on a script:
-//! scrolling, the keyboard's place, the caption, and the way back to Classic
-//! Koru.
+//! scrolling, the keyboard's place, and the bar over it.
+//!
+//! **One pane, two hosts** ([`Host`]). Everything inside the rectangle is the
+//! same code in both, so a tab cannot drift from a window. What stands round
+//! the pane is the host's: a window has a caption, its buttons and the way
+//! back to Classic Koru; a tab has Koru round it already.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -47,14 +52,17 @@ use winit::window::CursorIcon;
 
 use crate::mainview::accessibility::Shell;
 use chrome::{CLASSIC, COPY, LEAVE, OFFLINE, RETRY, SURFACE};
+pub(crate) use host::{Host, TabFrame, WindowFrame};
 use host_slots::{Asked, HostSlots, forward_leaf_view};
 use inputs::Inputs;
 use lower::{Lists, Target};
 use tasks::{TasksPane, Wants};
 
 mod chrome;
+mod host;
 mod host_slots;
 mod inputs;
+mod limit;
 mod lower;
 mod snapshot_bridge;
 mod tasks;
@@ -185,6 +193,9 @@ enum FocusTarget {
     FrondControl(el::Key),
     /// A part of Koru inside the Frond, by the id the Frond gave its place.
     Slot(String),
+    /// The Frond's own strip of open pages. Only in a tab of Koru's, where
+    /// `Ctrl+Tab` and `Ctrl+W` are Koru's and the strip needs keys of its own.
+    Strip,
 }
 
 impl FocusTarget {
@@ -209,10 +220,22 @@ const TAB: &str = "frond-tab";
 const CLOSE_TAB: &str = "frond-tab-close";
 const WORDS: &str = "frond-editor-words";
 
-pub struct FrondView {
+pub struct FrondPane {
     frond: Frond,
+    host: Host,
     wake: Wake,
     worker: Option<FrondWorker>,
+    /// The worker's place among the apps running in this process. A tab's
+    /// only: a window of its own is a process of its own.
+    seat: Option<limit::Seat>,
+    /// Whether the pane is on screen. A window of its own always is; a tab is
+    /// told ([`Self::set_shown`]). **A hidden app is told nothing and its
+    /// folder is not read.**
+    shown: bool,
+    /// Something to tell the script came while it was hidden.
+    owed: bool,
+    /// Which state of Koru the pane was last given, by Koru's own count.
+    fed: u64,
     /// Whose listing `entries` is. The worker is for the same pair.
     scope: Option<(ProfileId, WorkspaceId)>,
     workspaces: Vec<WorkspaceEntry>,
@@ -243,7 +266,6 @@ pub struct FrondView {
 
     viewport: (f32, f32),
     pointer: (f32, f32),
-    maximized: bool,
     pressed: Option<el::Key>,
     focus: Option<FocusTarget>,
     /// The last thing a person used was the keyboard, so its place is shown.
@@ -255,14 +277,26 @@ pub struct FrondView {
     trouble_open: bool,
     window: WindowSlot,
 
-    leaving: bool,
     requests: VecDeque<PaneRequest>,
-    outgoing: Option<WindowRequest>,
     debug: bool,
 }
 
-impl FrondView {
-    pub(crate) fn new(frond: Frond, wake: Wake) -> Self {
+impl FrondPane {
+    /// A window of its own: `koru --frond`.
+    pub(crate) fn in_window(frond: Frond, wake: Wake) -> Self {
+        Self::new(frond, wake, Host::Window(WindowFrame::default()))
+    }
+
+    /// An app in one of Koru's tabs. `tab` is that tab's own identity.
+    pub(crate) fn in_tab(frond: Frond, wake: Wake, tab: u64) -> Self {
+        let frame = TabFrame {
+            tab,
+            origin: (0.0, 0.0),
+        };
+        Self::new(frond, wake, Host::Tab(frame))
+    }
+
+    fn new(frond: Frond, wake: Wake, host: Host) -> Self {
         let mut engine = TextEngine::new();
         let mut cache = el::TextCache::default();
         let tree = el::col("Frond window");
@@ -275,8 +309,13 @@ impl FrondView {
         let tasks = TasksPane::new(wake.clone());
         let mut view = Self {
             frond,
+            host,
             wake,
             worker: None,
+            seat: None,
+            shown: true,
+            owed: false,
+            fed: 0,
             scope: None,
             workspaces: Vec::new(),
             entries: Vec::new(),
@@ -300,7 +339,6 @@ impl FrondView {
             reading: HashMap::new(),
             viewport: SIZE.0,
             pointer: (-1.0, -1.0),
-            maximized: false,
             pressed: None,
             focus: None,
             by_keyboard: false,
@@ -309,9 +347,7 @@ impl FrondView {
             trouble: None,
             trouble_open: false,
             window: WindowSlot::from_raw(0),
-            leaving: false,
             requests: VecDeque::new(),
-            outgoing: None,
             debug: koru_env::switch(koru_env::name::KORU_FROND_DEBUG),
         };
         view.layout();
@@ -325,8 +361,17 @@ impl FrondView {
         let Some((profile, workspace)) = self.scope else {
             return;
         };
+        // Nothing is told to an app nobody is looking at. It is told the
+        // newest of everything, once, when it is shown.
+        if !self.shown {
+            self.owed = true;
+            return;
+        }
         self.lang = crate::format::lang();
         if self.worker.is_none() {
+            if !self.host.is_window() {
+                self.seat = Some(limit::Seat::take(Instant::now(), self.wake.clone()));
+            }
             let wake = self.wake.clone();
             let scope = Scope {
                 profile: profile.to_storage(),
@@ -530,17 +575,169 @@ impl FrondView {
         ended
     }
 
+    // ------------------------------------------------- on screen, and not
+
+    /// End the script. **Off this thread in a tab:** ending waits for a
+    /// script that is in the middle of something, a quarter of a second at
+    /// the most, and in a tab that would be all of Koru not answering.
+    fn end_worker(&mut self) {
+        self.seat = None;
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        if self.host.is_window() {
+            return;
+        }
+        // If no thread can be had, the worker ends here after all.
+        let _ = std::thread::Builder::new()
+            .name("koru-frond-end".into())
+            .spawn(move || drop(worker));
+    }
+
+    /// The pane went on screen, or off it.
+    pub(crate) fn set_shown(&mut self, shown: bool, now: Instant) {
+        if let Some(seat) = &self.seat {
+            seat.note(shown, now);
+        }
+        if std::mem::replace(&mut self.shown, shown) == shown {
+            return;
+        }
+        if let Some(worker) = &self.worker {
+            worker.set_watched(shown);
+        }
+        if shown && (std::mem::take(&mut self.owed) || self.worker.is_none()) {
+            self.send_data();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Whether the app's script is running, on screen or not.
+    #[cfg(test)]
+    pub(crate) fn is_running(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    /// **Stop, if this is the app asked to:** too many run, and this one is
+    /// hidden and was looked at longest ago. It starts again from its
+    /// beginning when it is shown, with the page it had open still open.
+    pub(crate) fn give_way(&mut self) -> bool {
+        if !self.seat.as_ref().is_some_and(limit::Seat::asked) {
+            return false;
+        }
+        tracing::info!(
+            target: "koru::frond",
+            frond_id = %self.frond.id,
+            reason_code = "too_many_running",
+            "paused the frond"
+        );
+        self.end_worker();
+        // A script that starts again is told what the fields hold.
+        self.told = None;
+        self.owed = true;
+        true
+    }
+
+    /// The task list the app shows, for a test that stands where the store
+    /// does and says what the tasks are.
+    #[cfg(test)]
+    pub(crate) fn tasks_page_for_test(&mut self) -> Option<&mut crate::tasks_view::TasksView> {
+        self.tasks.page_mut()
+    }
+
+    /// Which state of Koru the pane was last given.
+    pub(crate) fn fed(&self) -> u64 {
+        self.fed
+    }
+
+    pub(crate) fn set_fed(&mut self, fed: u64) {
+        self.fed = fed;
+    }
+
     // ------------------------------------------------------------ the window
+
+    /// What the app is called: by itself once it has drawn, by its folder
+    /// until then.
+    pub(crate) fn name(&self) -> &str {
+        self.snapshot
+            .as_ref()
+            .map_or(&self.frond.name, |snapshot| &snapshot.name)
+    }
+
+    /// The page the app has open, for what Koru asks of the page in any tab.
+    pub(crate) fn leaf(&self) -> Option<&crate::leaf::Leaf> {
+        self.slots.shown()
+    }
+
+    pub(crate) fn leaf_mut(&mut self) -> Option<&mut crate::leaf::Leaf> {
+        self.slots.shown_mut()
+    }
+
+    /// Whether the keyboard is in the page the app has open.
+    pub(crate) fn document_focused(&self) -> bool {
+        self.in_editor()
+    }
+
+    /// The page the app has open, while the keyboard is in it.
+    pub(crate) fn focused_leaf(&mut self) -> Option<&mut crate::leaf::Leaf> {
+        if self.in_editor() {
+            self.slots.shown_mut()
+        } else {
+            None
+        }
+    }
+
+    /// Whether `ws` is the page the app has open.
+    pub(crate) fn owns(&self, ws: &WorkspaceDoc) -> bool {
+        self.slots.owns(ws)
+    }
+
+    /// Every page the app keeps open, in front or not.
+    pub(crate) fn retained_documents(&self) -> Vec<DocumentId> {
+        self.slots.held_documents().into_iter().collect()
+    }
+
+    /// Whether something held in the pane follows the pointer out of it.
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+            || self.inputs.held().is_some()
+            || self.slots.is_dragging()
+            || self.tasks.page().is_some_and(|page| page.holding_rows())
+    }
+
+    /// Take note of a change without doing anything about it: the pane is not
+    /// on screen.
+    pub(crate) fn adopt_cheap(&mut self, ws: &WorkspaceDoc) {
+        self.slots.defer(ws);
+    }
+
+    /// Take in what changed under the pane, which is on screen.
+    pub(crate) fn catch_up(&mut self, ws: &WorkspaceDoc) -> bool {
+        View::adopt(self, ws);
+        self.settle(ws)
+    }
+
+    /// Which window the pane's names are said in.
+    pub(crate) fn seat_window(&mut self, window: WindowSlot) {
+        self.window = window;
+    }
+
+    /// Where the pane's top left corner is in Koru's window, for a screen
+    /// reader: the pane itself lays out from nothing.
+    pub(crate) fn set_origin(&mut self, x: f32, y: f32) {
+        if let Some(frame) = self.host.tab_mut() {
+            frame.origin = (x, y);
+        }
+    }
 
     fn build(&mut self) -> el::El {
         self.targets.clear();
         self.stops.clear();
         let width = self.viewport.0;
-        let name = self
-            .snapshot
-            .as_ref()
-            .map_or(&self.frond.name, |snapshot| &snapshot.name)
-            .clone();
+        let name = self.name().to_owned();
         let mut own = None;
         let body = if let Some(snapshot) = &self.snapshot {
             let lowered = lower::lower(
@@ -572,13 +769,28 @@ impl FrondView {
         };
         let offline = self.trouble.is_some();
         let reloaded = self.reloaded.is_some();
-        let header = chrome::header(&mut self.engine, self.lang, &name, own, reloaded, offline);
+        let in_window = self.host.is_window();
+        let header = if in_window {
+            chrome::header(&mut self.engine, self.lang, &name, own, reloaded, offline)
+        } else {
+            chrome::app_bar(&name, own, reloaded, self.lang)
+        };
         let mut window = el::col("Frond window").child(header).child(body);
         if self.snapshot.is_some()
             && let Some((title, error)) = self.faults.shown()
         {
-            self.stops.extend([RETRY, COPY, LEAVE]);
-            window = window.child(chrome::trouble(&mut self.engine, self.lang, title, error));
+            self.stops.extend([RETRY, COPY]);
+            // The way back to Classic Koru, which a tab is already in.
+            if in_window {
+                self.stops.push(LEAVE);
+            }
+            window = window.child(chrome::trouble(
+                &mut self.engine,
+                self.lang,
+                title,
+                error,
+                in_window,
+            ));
         }
         window
     }
@@ -618,6 +830,7 @@ impl FrondView {
                 let editor = self.slots.editor_id() == Some(id) && !self.slots.is_empty();
                 !editor && !self.in_tasks()
             }
+            Some(FocusTarget::Strip) => !self.has_strip_to_stand_on(),
         };
         if gone {
             self.focus = None;
@@ -671,7 +884,7 @@ impl FrondView {
     fn focus_key(&self) -> Option<el::Key> {
         match self.focus.as_ref()? {
             FocusTarget::Kernel(key) | FocusTarget::FrondControl(key) => Some(*key),
-            FocusTarget::Slot(_) => None,
+            FocusTarget::Slot(_) | FocusTarget::Strip => None,
         }
     }
 
@@ -736,6 +949,9 @@ impl FrondView {
 
     /// The control the keyboard is on. In a list that is one of its rows.
     fn focused_control(&self) -> Option<el::Key> {
+        if self.focus == Some(FocusTarget::Strip) {
+            return self.strip_at();
+        }
         match self.row_in_focus() {
             Some((list, index)) => {
                 let row = self.list(&list)?.items.get(index)?;
@@ -757,8 +973,28 @@ impl FrondView {
         Rect::new(0.0, 0.0, self.viewport.0, self.viewport.1)
     }
 
+    /// The strip of open pages, when the Frond has one with a page in it.
+    fn has_strip_to_stand_on(&self) -> bool {
+        self.slots.has_strip() && !self.slots.is_empty()
+    }
+
+    fn strip_at(&self) -> Option<el::Key> {
+        self.targets
+            .iter()
+            .find_map(|(key, target)| (*target == Target::Tabs).then_some(*key))
+    }
+
+    /// The window's own button under a point. A tab has none.
+    fn window_button(&self, x: f32, y: f32) -> Option<caption::Action> {
+        self.host.window()?;
+        caption::direct_hit(self.caption(), x, y)
+    }
+
     fn press_window_button(&mut self, action: caption::Action) {
-        self.outgoing = Some(match action {
+        let Some(frame) = self.host.window_mut() else {
+            return;
+        };
+        frame.outgoing = Some(match action {
             caption::Action::Minimise => WindowRequest::Minimise,
             caption::Action::ToggleMaximise => WindowRequest::ToggleMaximise,
             caption::Action::Close | caption::Action::WindowMenu => WindowRequest::Close,
@@ -769,10 +1005,13 @@ impl FrondView {
     /// this one goes ([`View::take_pane_request`] closes it, once the shell
     /// has the request).
     pub(crate) fn leave(&mut self) {
-        if self.leaving {
+        // A tab is in Classic Koru already.
+        let Some(frame) = self.host.window_mut() else {
+            return;
+        };
+        if std::mem::replace(&mut frame.leaving, true) {
             return;
         }
-        self.leaving = true;
         tracing::info!(
             target: "koru::frond",
             frond_id = %self.frond.id,
@@ -783,7 +1022,7 @@ impl FrondView {
             Some((_, workspace)) => self
                 .requests
                 .push_back(PaneRequest::OpenInNewWindow(workspace)),
-            None => self.outgoing = Some(WindowRequest::Close),
+            None => frame.outgoing = Some(WindowRequest::Close),
         }
     }
 
@@ -877,15 +1116,29 @@ impl FrondView {
 
     /// `F6`: round the caption, the Frond's controls and the parts of Koru in
     /// it.
-    fn next_region(&mut self, back: bool) {
-        let mut regions = vec![FocusTarget::Kernel(CLASSIC)];
-        regions.extend(self.stops.first().copied().map(FocusTarget::at));
+    ///
+    /// **A window goes round; a tab stops at each end**, and says so by
+    /// answering `false` with the keyboard let go: Koru's own parts come next,
+    /// and a pane that went round would never let a person out of it.
+    fn next_region(&mut self, back: bool) -> bool {
+        let in_window = self.host.is_window();
+        let mut regions = Vec::new();
+        if in_window {
+            regions.push(FocusTarget::Kernel(CLASSIC));
+        }
+        let controls = self.stops.first().copied().map(FocusTarget::at);
+        regions.extend(controls.clone());
         regions.extend(
             self.tasks
                 .page()
                 .and(self.tasks.id())
                 .map(|id| FocusTarget::Slot(id.to_owned())),
         );
+        // `Ctrl+Tab` and `Ctrl+W` are Koru's in a tab, so the strip is a place
+        // to stand, with the arrows and `Delete` for what those did.
+        if !in_window && self.has_strip_to_stand_on() {
+            regions.push(FocusTarget::Strip);
+        }
         // An empty editor has nothing to give the keyboard to.
         regions.extend(
             self.slots
@@ -897,16 +1150,69 @@ impl FrondView {
         // are the buttons on the page of one that failed.
         let at = match &self.focus {
             None => None,
-            Some(FocusTarget::FrondControl(_) | FocusTarget::Kernel(RETRY | COPY)) => Some(1),
+            Some(FocusTarget::FrondControl(_) | FocusTarget::Kernel(RETRY | COPY)) => controls
+                .as_ref()
+                .and_then(|controls| regions.iter().position(|region| region == controls)),
             Some(other) => regions.iter().position(|region| region == other),
         };
         let count = regions.len();
         let next = match (at, back) {
-            (None, _) => 0,
-            (Some(at), false) => (at + 1) % count,
-            (Some(at), true) => (at + count - 1) % count,
+            _ if count == 0 => None,
+            (None, true) if !in_window => Some(count - 1),
+            (None, _) => Some(0),
+            (Some(at), false) if in_window => Some((at + 1) % count),
+            (Some(at), true) if in_window => Some((at + count - 1) % count),
+            (Some(at), false) => Some(at + 1).filter(|next| *next < count),
+            (Some(at), true) => at.checked_sub(1),
         };
-        self.focus = Some(regions.swap_remove(next));
+        self.focus = next.map(|next| regions.swap_remove(next));
+        self.focus.is_some()
+    }
+
+    /// `F6` from Koru, which has the key in a tab: on to the pane's next part,
+    /// or into its first or last when the keyboard was outside it. `false`
+    /// when there was no further part, and the keyboard is Koru's again.
+    pub(crate) fn step_region(&mut self, back: bool) -> bool {
+        let moved = self.next_region(back);
+        self.by_keyboard = true;
+        self.tooltip.clear();
+        self.layout_to_focus();
+        moved
+    }
+
+    /// Whether the keyboard is on something in this pane.
+    pub(crate) fn has_keyboard(&self) -> bool {
+        self.focus.is_some()
+    }
+
+    /// The keyboard went to something of Koru's.
+    pub(crate) fn drop_keyboard(&mut self) {
+        if self.focus.take().is_some() {
+            self.layout();
+        }
+    }
+
+    /// The arrows and `Delete`, on the strip of open pages.
+    fn strip_key(&mut self, key: NamedKey) -> bool {
+        if self.focus != Some(FocusTarget::Strip) {
+            return false;
+        }
+        let onward = if self.lang.is_rtl() {
+            NamedKey::ArrowLeft
+        } else {
+            NamedKey::ArrowRight
+        };
+        match key {
+            NamedKey::ArrowLeft | NamedKey::ArrowRight => {
+                self.slots.cycle(if key == onward { 1 } else { -1 });
+            }
+            NamedKey::Delete => {
+                self.slots.close_shown();
+                self.report();
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// The arrows, on a panel that has the keyboard itself.
@@ -1240,6 +1546,12 @@ impl FrondView {
     }
 }
 
+impl Drop for FrondPane {
+    fn drop(&mut self) {
+        self.end_worker();
+    }
+}
+
 fn occurrence(cx: &Shell, key: el::Key) -> Occurrence {
     let part = ControlPart::new(key.part);
     match key.object {
@@ -1250,7 +1562,7 @@ fn occurrence(cx: &Shell, key: el::Key) -> Occurrence {
     }
 }
 
-impl View for FrondView {
+impl View for FrondPane {
     fn preferred_window_size(&self) -> Option<((f32, f32), (f32, f32))> {
         Some(SIZE)
     }
@@ -1261,7 +1573,9 @@ impl View for FrondView {
     }
 
     fn set_maximized(&mut self, maximized: bool) {
-        self.maximized = maximized;
+        if let Some(frame) = self.host.window_mut() {
+            frame.maximized = maximized;
+        }
     }
 
     fn set_store_trouble(&mut self, trouble: Option<StoreTrouble>) -> bool {
@@ -1306,7 +1620,7 @@ impl View for FrondView {
             self.trashed.clear();
         }
         self.scope = scope;
-        self.worker = None;
+        self.end_worker();
         self.snapshot = None;
         self.faults = Faults::default();
         self.reloaded = None;
@@ -1577,13 +1891,17 @@ impl View for FrondView {
         mods: ModifiersState,
     ) -> bool {
         let is = |id| koru_keys::registry::get(id).chord.matches(key, text, mods);
+        let in_window = self.host.is_window();
+        // The key is taken in a tab too, where it does nothing: it must not
+        // go on to mean something else in the page.
         if is(ShortcutId::ExitFrond) {
             self.leave();
             return true;
         }
         // Taken wherever there are tabs, the last one closed or not: what it
-        // must never do is reach the window.
-        if is(ShortcutId::CloseTab) && self.slots.has_strip() {
+        // must never do is reach the window. In a tab the key is Koru's, and
+        // closes the tab the app is in.
+        if in_window && is(ShortcutId::CloseTab) && self.slots.has_strip() {
             self.slots.close_shown();
             self.report();
             self.layout();
@@ -1619,7 +1937,11 @@ impl View for FrondView {
         let used = match key {
             NamedKey::Tab => self.move_focus(shift),
             NamedKey::F6 => {
-                self.next_region(shift);
+                if !self.next_region(shift) {
+                    // Out of a tab's pane: the key is Koru's to go on with.
+                    self.layout();
+                    return false;
+                }
                 true
             }
             NamedKey::Escape if self.trouble_open => {
@@ -1627,6 +1949,7 @@ impl View for FrondView {
                 true
             }
             _ if shift => false,
+            other if self.strip_key(*other) => true,
             NamedKey::Enter | NamedKey::Space if self.row_in_focus().is_none() => {
                 self.focus_key().is_some_and(|at| self.activate(at))
             }
@@ -1648,7 +1971,7 @@ impl View for FrondView {
         if self.slots.press_toast(&mut self.engine, whole, x, y) {
             return true;
         }
-        if let Some(action) = caption::direct_hit(self.caption(), x, y) {
+        if let Some(action) = self.window_button(x, y) {
             self.press_window_button(action);
             return true;
         }
@@ -1670,7 +1993,10 @@ impl View for FrondView {
                 }
                 (Some(at), _) => self.pressed = Some(at),
                 (None, _) if self.caption().contains(x, y) && !self.slots.on_tab(x, y) => {
-                    self.outgoing = Some(WindowRequest::Drag);
+                    // A window is moved by its caption. A tab's bar moves nothing.
+                    if let Some(frame) = self.host.window_mut() {
+                        frame.outgoing = Some(WindowRequest::Drag);
+                    }
                 }
                 (None, _) => {
                     if self.tasks.mouse_down(ws, x, y, ctrl) {
@@ -1687,7 +2013,7 @@ impl View for FrondView {
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
-        let button = caption::direct_hit(self.caption(), self.pointer.0, self.pointer.1);
+        let button = self.window_button(self.pointer.0, self.pointer.1);
         let before = self.frame.cx.interaction.hot;
         self.pointer = (x, y);
         if self.drag_to(y) {
@@ -1698,7 +2024,7 @@ impl View for FrondView {
             return self.inputs.drag(&mut self.engine, rect, x);
         }
         let hot = self.frame.hit_at(x, y);
-        let changed = before != hot || button != caption::direct_hit(self.caption(), x, y);
+        let changed = before != hot || button != self.window_button(x, y);
         if changed {
             self.layout();
         }
@@ -1729,10 +2055,11 @@ impl View for FrondView {
     fn mouse_double_click(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
         if self.caption().contains(x, y)
             && !self.slots.on_tab(x, y)
-            && caption::direct_hit(self.caption(), x, y).is_none()
+            && self.window_button(x, y).is_none()
             && self.frame.hit_at(x, y).is_none()
+            && let Some(frame) = self.host.window_mut()
         {
-            self.outgoing = Some(WindowRequest::ToggleMaximise);
+            frame.outgoing = Some(WindowRequest::ToggleMaximise);
             return true;
         }
         if let Some(at) = self.frame.hit_at(x, y)
@@ -1816,15 +2143,17 @@ impl View for FrondView {
     }
 
     fn take_window_request(&mut self) -> Option<WindowRequest> {
-        self.outgoing.take()
+        self.host.window_mut()?.outgoing.take()
     }
 
     fn take_pane_request(&mut self) -> Option<PaneRequest> {
         let request = self.requests.pop_front()?;
         // Not before: the process ends with its last window, and the request
         // is what starts the one that follows.
-        if matches!(request, PaneRequest::OpenInNewWindow(_)) {
-            self.outgoing = Some(WindowRequest::Close);
+        if matches!(request, PaneRequest::OpenInNewWindow(_))
+            && let Some(frame) = self.host.window_mut()
+        {
+            frame.outgoing = Some(WindowRequest::Close);
         }
         Some(request)
     }
@@ -1840,7 +2169,11 @@ impl View for FrondView {
     ) {
         let (w, h) = self.viewport;
         let whole = koru_draw::scene::rect(0.0, 0.0, w, h);
-        let _scope = koru_draw::inspect::scope("KoruFrondWindow", "container", root, whole, |_| {});
+        let named = match self.host {
+            Host::Window(_) => "KoruFrondWindow",
+            Host::Tab(_) => "KoruApp",
+        };
+        let _scope = koru_draw::inspect::scope(named, "container", root, whole, |_| {});
         self.layout();
         koru_draw::scene::fill(scene, root, theme::p().bg, &whole);
         let in_editor = caret_on && self.in_editor();
@@ -1893,18 +2226,37 @@ impl View for FrondView {
                 }
             },
         );
-        let caption = self.caption();
-        caption::draw_direct_controls(
-            scene,
-            root,
-            &mut self.engine,
-            caption,
-            caption::State {
-                hovered: caption::direct_hit(caption, pointer.0, pointer.1),
-                maximized: self.maximized,
-                menu: caption::MenuVisual::Static,
-            },
-        );
+        if let Some(frame) = self.host.window() {
+            let caption = self.caption();
+            caption::draw_direct_controls(
+                scene,
+                root,
+                &mut self.engine,
+                caption,
+                caption::State {
+                    hovered: caption::direct_hit(caption, pointer.0, pointer.1),
+                    maximized: frame.maximized,
+                    menu: caption::MenuVisual::Static,
+                },
+            );
+        }
+        // Where the keyboard is on the strip: round the page in front.
+        if self.focus == Some(FocusTarget::Strip)
+            && self.by_keyboard
+            && let Some((.., body, _, _)) = self
+                .slots
+                .tab_places()
+                .into_iter()
+                .find(|(.., front)| *front)
+        {
+            koru_draw::scene::stroke(
+                scene,
+                root,
+                theme::p().focus_ring,
+                theme::BORDER_W * 2.0,
+                &koru_draw::scene::rrect(body.x, body.y, body.w, body.h, 6.0),
+            );
+        }
         if let Some(trouble) = &self.trouble
             && let Some(node) = self.frame.node(OFFLINE)
         {
@@ -1937,21 +2289,44 @@ impl View for FrondView {
     }
 
     fn accessibility_focus(&self, view: ViewSlot) -> Option<Occurrence> {
+        let cx = self.shell(view);
         let at = match &self.focus {
             Some(FocusTarget::Slot(_)) if self.in_tasks() => {
-                let cx = self.shell(view);
                 let page = self.tasks.page()?;
-                return Some(page.accessible_focus(&self.tasks_context(&cx)));
+                Some(page.accessible_focus(&self.tasks_context(&cx)))
             }
-            Some(FocusTarget::Slot(id)) => lower::key("editor", &[id]),
-            _ => self.focused_control()?,
-        };
-        self.frame
-            .contains(at)
-            .then(|| occurrence(&self.shell(view), at))
+            // The page in front, which is what the arrows change.
+            Some(FocusTarget::Strip) => {
+                let (document, ..) = self
+                    .slots
+                    .tab_places()
+                    .into_iter()
+                    .find(|(.., front)| *front)?;
+                Some(Occurrence::model(
+                    cx.window,
+                    cx.view,
+                    document.as_uuid(),
+                    ControlPart::new(TAB),
+                ))
+            }
+            Some(FocusTarget::Slot(id)) => Some(lower::key("editor", &[id]))
+                .filter(|at| self.frame.contains(*at))
+                .map(|at| occurrence(&cx, at)),
+            _ => self
+                .focused_control()
+                .filter(|at| self.frame.contains(*at))
+                .map(|at| occurrence(&cx, at)),
+        }?;
+        Some(match &self.host {
+            Host::Window(_) => at,
+            Host::Tab(frame) => frame.told(at),
+        })
     }
 
     fn window_command_bounds(&self) -> CaptionGeometry {
+        if !self.host.is_window() {
+            return CaptionGeometry::default();
+        }
         let [minimize, maximize, close] =
             caption::direct_controls(self.caption()).map(|control| control.rect);
         CaptionGeometry {
@@ -2002,6 +2377,10 @@ impl View for FrondView {
             }
         }
         rev.f32(self.viewport.0).f32(self.viewport.1);
+        // Its names hold the tab, and its places where the tab is.
+        if let Host::Tab(frame) = &self.host {
+            rev.u64(frame.tab).f32(frame.origin.0).f32(frame.origin.1);
+        }
         rev.finish()
     }
 
@@ -2014,11 +2393,18 @@ impl View for FrondView {
             .in_reading_order(&self.frame.semantics())
             .filter_map(|node| self.published(&cx, node))
             .collect();
-        vec![
+        let mut tree = vec![
             SemanticNode::new(cx.surface(SURFACE, ControlPart::ROOT), Role::Group)
                 .with_bounds(Rect::new(0.0, 0.0, self.viewport.0, self.viewport.1))
                 .with_children(children),
-        ]
+        ];
+        // In a tab: the pane's own name and place, and the app's name on the
+        // whole of it, which in a window is the window's title.
+        if let Host::Tab(frame) = &self.host {
+            tree[0].label = Some(self.name().to_owned());
+            frame.place(&mut tree);
+        }
+        tree
     }
 
     fn accessibility_action(
@@ -2028,6 +2414,13 @@ impl View for FrondView {
         action: Action,
         data: Option<&accesskit::ActionData>,
     ) -> bool {
+        let target = match &self.host {
+            Host::Window(_) => target,
+            Host::Tab(frame) => match frame.own(target) {
+                Some(target) => target,
+                None => return false,
+            },
+        };
         if let ObjectKey::Model(id) = target.object
             && let close = target.part.name() == CLOSE_TAB
             && (close || target.part.name() == TAB)

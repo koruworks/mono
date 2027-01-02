@@ -68,6 +68,7 @@ mod agent_cli_updates;
 mod agent_install;
 mod agent_mcp;
 mod agent_providers;
+mod app_tab;
 mod assign_observer;
 mod assignment;
 mod assignment_pills;
@@ -1047,6 +1048,15 @@ pub struct MainView {
     pending_landings: std::collections::VecDeque<Landing>,
     pending_task_receipts:
         std::collections::VecDeque<(Option<u64>, koru_workspace_host::tasks::TaskCommand)>,
+    /// How an app's script tells this window it has something to draw.
+    app_wake: crate::frond_view::Wake,
+    /// Moved by every push from the shell that an app is told of: the
+    /// workspace, its pages, the trash, tags, lists, and whether the Store
+    /// answers. An app in front is given all of it when this is not what it
+    /// was given last (`app_tab::feed_apps`).
+    app_feed: u64,
+    /// Apps a developer named, opened once the last session's tabs are back.
+    deferred_apps: Vec<std::path::PathBuf>,
     /// A failure the person at the keyboard has to see. The topmost surface in
     /// the window, and the one a press outside does not dismiss — see
     /// [`error_dialog`]. [`Self::updates_modal`] dismisses on the *release* of
@@ -2350,6 +2360,10 @@ impl MainView {
             pending_pane_drops: Vec::new(),
             pending_landings: std::collections::VecDeque::new(),
             pending_task_receipts: std::collections::VecDeque::new(),
+            app_wake: std::sync::Arc::new(|| {}),
+            // Not what a new app starts from, so its first pass feeds it.
+            app_feed: 1,
+            deferred_apps: Vec::new(),
             error: None,
             import_dialog: None,
             pending_trash: None,
@@ -2625,6 +2639,12 @@ impl MainView {
             let proxy = proxy.clone();
             move || {
                 let _ = proxy.send_event(koru_workspace_host::app::Wake::Store);
+            }
+        });
+        self.app_wake = std::sync::Arc::new({
+            let proxy = proxy.clone();
+            move || {
+                let _ = proxy.send_event(koru_workspace_host::app::Wake::Workspaces);
             }
         });
         self.mini_app_artifacts.set_waker(std::sync::Arc::new({
@@ -4852,7 +4872,11 @@ impl MainView {
         // Explore.** ActivateDocument parks/opens the room in place; Navigate
         // would switch the active workspace whenever locate_document differed.
         if let Some(doc) = self.tabs().active_tab().edits()
-            && !matches!(self.tabs().active_tab().view,TabView::MiniApp(_))
+            // Both ask for their page themselves (`child_document_request`).
+            && !matches!(
+                self.tabs().active_tab().view,
+                TabView::MiniApp(_) | TabView::App(_)
+            )
             && self.active_document != Some(doc)
             // A Tasks tab's ask already out is not made again: the shell
             // answers an ask for the document it has just activated with a
@@ -4928,9 +4952,10 @@ impl MainView {
         self.panes
             .iter_groups()
             .flat_map(|(_, group)| group.iter_tabs())
-            .flat_map(|tab| match &tab.view {
-                TabView::MiniApp(app) => app.retained_documents().collect::<Vec<_>>(),
-                _ => tab.edits().into_iter().collect(),
+            .flat_map(|tab| {
+                tab.view
+                    .held_documents()
+                    .unwrap_or_else(|| tab.edits().into_iter().collect())
             })
             .collect()
     }
@@ -10947,6 +10972,12 @@ impl MainView {
                     TabView::Leaf(leaf) => Some(leaf),
                     // The note above a Tasks page runs the same commands.
                     TabView::Tasks(t) => t.body_leaf_mut(),
+                    // An app notes for itself that its own task list is to
+                    // be asked again, so it is asked rather than its page.
+                    TabView::App(pane) => {
+                        owed.extend(pane.take_task_activity());
+                        None
+                    }
                     _ => None,
                 };
                 if let Some(leaf) = leaf {
@@ -11010,10 +11041,18 @@ impl MainView {
         let Self {
             panes, task_caret, ..
         } = self;
-        task_caret.dispatched(edits, || match &panes.focused().tabs().active_tab().view {
-            TabView::Leaf(leaf) => Editing::body(leaf).caret_task(ws),
-            _ => None,
-        })
+        let mut ended =
+            task_caret.dispatched(edits, || match &panes.focused().tabs().active_tab().view {
+                TabView::Leaf(leaf) => Editing::body(leaf).caret_task(ws),
+                _ => None,
+            });
+        // Each app keeps the caret of its own page, and asks its own task
+        // list again when that page changed a task.
+        self.each_app_mut(|_, pane| {
+            ended.extend(pane.content_bursts(ws));
+            false
+        });
+        ended
     }
 
     /// **A close took the row this window's burst was open on** ([ADR-286]).
@@ -11806,6 +11845,7 @@ impl MainView {
     fn active_editing_leaf(&mut self) -> Option<&mut Leaf> {
         match self.active_view() {
             TabView::MiniApp(app) => app.focused_leaf(),
+            TabView::App(pane) => pane.focused_leaf(),
             TabView::Leaf(leaf) => Some(leaf),
             TabView::Tasks(t) => t.body_leaf_mut(),
             _ => None,
@@ -11816,6 +11856,7 @@ impl MainView {
     fn active_editing_leaf_ref(&self) -> Option<&Leaf> {
         match &self.tabs().active_tab().view {
             TabView::MiniApp(app) if app.document_focused() => app.leaf(),
+            TabView::App(pane) if pane.document_focused() => pane.leaf(),
             TabView::Leaf(leaf) => Some(leaf),
             TabView::Tasks(t) => t.body_leaf(),
             _ => None,
@@ -13337,6 +13378,10 @@ impl MainView {
                 View::set_mods(app.as_mut(), mods);
                 View::mouse_down(app.as_mut(), doc, lx, ly, ctrl)
             }
+            TabView::App(pane) => {
+                View::set_mods(pane.as_mut(), mods);
+                View::mouse_down(pane.as_mut(), doc, lx, ly, ctrl)
+            }
             TabView::Reminders(r) => View::mouse_down(r, doc, lx, ly, ctrl),
             TabView::Settings(s) => View::mouse_down(s, doc, lx, ly, ctrl),
             TabView::Home(h) => {
@@ -13741,6 +13786,7 @@ impl MainView {
             TabView::Library(l) => View::mouse_up(l.as_mut(), doc),
             TabView::Tasks(t) => View::mouse_up(t, doc),
             TabView::MiniApp(app) => View::mouse_up(app.as_mut(), doc),
+            TabView::App(pane) => View::mouse_up(pane.as_mut(), doc),
             TabView::Reminders(r) => View::mouse_up(r, doc),
             TabView::Settings(s) => View::mouse_up(s, doc),
             TabView::Home(h) => View::mouse_up(h, doc),
@@ -13861,7 +13907,7 @@ impl View for MainView {
     fn child_document_request(&self) -> Option<koru_workspace_host::ChildDocumentRequest> {
         match &self.tabs().active_tab().view {
             TabView::MiniApp(app) => app.pending.map(|(request, _)| request),
-            _ => None,
+            _ => self.app_document_request(),
         }
     }
 
@@ -13909,6 +13955,8 @@ impl View for MainView {
             View::ime_target(note.as_ref())?
         } else if let TabView::MiniApp(app) = &self.tabs().active_tab().view {
             View::ime_target(app.as_ref())?
+        } else if let TabView::App(pane) = &self.tabs().active_tab().view {
+            View::ime_target(pane.as_ref())?
         } else {
             let leaf = self.active_editing_leaf_ref()?;
             ImeTarget {
@@ -13967,6 +14015,11 @@ impl View for MainView {
                                 return true;
                             }
                         }
+                        TabView::App(pane) => {
+                            if View::ime(pane.as_mut(), doc, target, event) {
+                                return true;
+                            }
+                        }
                         TabView::Leaf(leaf) if leaf.native_ime_owner() == target.owner => {
                             return leaf.native_ime_cancel(doc);
                         }
@@ -13996,6 +14049,7 @@ impl View for MainView {
         let handled = match view {
             TabView::RoutineNote(note) => View::ime(note.as_mut(), doc, target, event),
             TabView::MiniApp(app) => View::ime(app.as_mut(), doc, target, event),
+            TabView::App(pane) => View::ime(pane.as_mut(), doc, target, event),
             TabView::Leaf(leaf) => leaf.native_ime(doc, event),
             TabView::Tasks(tasks) => tasks
                 .body_leaf_mut()
@@ -14013,6 +14067,9 @@ impl View for MainView {
         request: koru_workspace_host::ChildDocumentRequest,
         doc: &WorkspaceDoc,
     ) -> bool {
+        if let Some(accepted) = self.accept_app_document(request, doc) {
+            return accepted;
+        }
         self.accept_mini_app_document(request, doc)
     }
 
@@ -14021,10 +14078,16 @@ impl View for MainView {
         request: koru_workspace_host::ChildDocumentRequest,
         doc: &WorkspaceDoc,
     ) -> bool {
+        if let Some(landed) = self.land_app_document(request, doc) {
+            return landed;
+        }
         self.land_mini_app_document(request, doc)
     }
 
     fn child_document_failed(&mut self, request: koru_workspace_host::ChildDocumentRequest) {
+        if self.fail_app_document(request) {
+            return;
+        }
         self.fail_mini_app_document(request, koru_i18n::Key::MiniAppOpenFailed);
     }
     /// **A preference changed elsewhere.** Deliberately *not* `restore`, which
@@ -14620,6 +14683,7 @@ impl View for MainView {
                     TabView::Library(page) => View::context_menu(page.as_mut(), doc, lx, ly),
                     TabView::Tasks(t) => View::context_menu(t, doc, lx, ly),
                     TabView::MiniApp(app) => View::context_menu(app.as_mut(), doc, lx, ly),
+                    TabView::App(pane) => View::context_menu(pane.as_mut(), doc, lx, ly),
                     TabView::Reminders(r) => View::context_menu(r, doc, lx, ly),
                     TabView::Leaf(l) => View::context_menu(l, doc, lx, ly),
                     TabView::Notepad(view) => View::context_menu(view, doc, lx, ly),
@@ -14931,6 +14995,7 @@ impl View for MainView {
             TabView::Library(l) => View::mouse_double_click(l.as_mut(), doc, lx, ly),
             TabView::Tasks(t) => View::mouse_double_click(t, doc, lx, ly),
             TabView::MiniApp(app) => View::mouse_double_click(app.as_mut(), doc, lx, ly),
+            TabView::App(pane) => View::mouse_double_click(pane.as_mut(), doc, lx, ly),
             TabView::Reminders(r) => View::mouse_double_click(r, doc, lx, ly),
             TabView::Settings(s) => View::mouse_double_click(s, doc, lx, ly),
             TabView::Home(h) => View::mouse_double_click(h, doc, lx, ly),
@@ -15214,6 +15279,7 @@ impl View for MainView {
             TabView::Library(l) => View::scroll_by(l.as_mut(), delta),
             TabView::Tasks(t) => View::scroll_by(t, delta),
             TabView::MiniApp(app) => View::scroll_by(app.as_mut(), delta),
+            TabView::App(pane) => View::scroll_by(pane.as_mut(), delta),
             TabView::Reminders(r) => View::scroll_by(r, delta),
             TabView::Settings(s) => View::scroll_by(s, delta),
             TabView::Home(h) => View::scroll_by(h, delta),
@@ -15332,6 +15398,7 @@ impl View for MainView {
             TabView::Trash(t) => View::set_mods(t, mods),
             TabView::Tasks(t) => View::set_mods(t, mods),
             TabView::MiniApp(app) => View::set_mods(app.as_mut(), mods),
+            TabView::App(pane) => View::set_mods(pane.as_mut(), mods),
             TabView::Home(h) => View::set_mods(h, mods),
             TabView::Reminders(r) => View::set_mods(r, mods),
             TabView::Leaf(l) => View::set_mods(l, mods),
@@ -15585,6 +15652,7 @@ impl View for MainView {
                 TabView::Library(l) => View::cursor_icon(l.as_ref()),
                 TabView::Tasks(t) => View::cursor_icon(t),
                 TabView::MiniApp(app) => View::cursor_icon(app.as_ref()),
+                TabView::App(pane) => View::cursor_icon(pane.as_ref()),
                 TabView::Reminders(r) => View::cursor_icon(r),
                 TabView::Settings(s) => View::cursor_icon(s),
                 TabView::Home(h) => View::cursor_icon(h),
@@ -15879,6 +15947,7 @@ impl View for MainView {
                     TabView::Library(l) => View::invalidate(l.as_mut()),
                     TabView::Tasks(t) => View::invalidate(t),
                     TabView::MiniApp(app) => View::invalidate(app.as_mut()),
+                    TabView::App(pane) => View::invalidate(pane.as_mut()),
                     TabView::Reminders(r) => View::invalidate(r),
                     TabView::Settings(s) => View::invalidate(s),
                     TabView::Home(h) => View::invalidate(h),
@@ -16293,11 +16362,14 @@ impl View for MainView {
         _root: Option<NodeId>,
     ) -> bool {
         let before = self.shown_documents();
-        let mut changed = false;
+        // An app closes the page in its own strip, and stays.
+        let mut changed =
+            self.each_app_mut(|_, pane| View::quiesce_purged_document(pane, document, _root));
         for (_, group) in self.panes.iter_groups_mut() {
             let doomed: Vec<_> = group
                 .iter_tabs()
                 .enumerate()
+                .filter(|(_, tab)| !matches!(tab.view, TabView::App(_)))
                 .filter(|(_, tab)| tab.edits() == Some(document))
                 .map(|(index, _)| index)
                 .collect();
@@ -16347,6 +16419,7 @@ impl View for MainView {
             }
             match &mut tab.view {
                 TabView::MiniApp(app) => View::set_window_focused(app.as_mut(), focused),
+                TabView::App(pane) => View::set_window_focused(pane.as_mut(), focused),
                 TabView::AiChat(chat) => chat.set_window_focused(focused),
                 TabView::Bot(bot) => bot.set_window_focused(focused),
                 _ => {}
@@ -17069,7 +17142,10 @@ impl View for MainView {
         }
         // A shell announcement is not a request to replace this composition.
         // Explicit navigation still reaches its normal open_search_target route.
-        if matches!(self.tabs().active_tab().view, TabView::MiniApp(_)) {
+        if matches!(
+            self.tabs().active_tab().view,
+            TabView::MiniApp(_) | TabView::App(_)
+        ) {
             return true;
         }
         // **Recents are recorded here**, the one place the shell tells the
@@ -17202,6 +17278,7 @@ impl View for MainView {
         let changed = shown(&self.store_trouble) != shown(&trouble);
         let offline = trouble.is_some();
         self.store_trouble = trouble;
+        self.app_feed += u64::from(changed);
 
         // **Every tab, every tick — outside the changed-check on purpose.** An
         // image's bytes go to the store, so with it unreachable `/image` and an
@@ -17220,6 +17297,7 @@ impl View for MainView {
                 TabView::Leaf(l) => Some(l),
                 TabView::Tasks(t) => t.body_leaf_mut(),
                 TabView::MiniApp(app) => app.leaf_mut(),
+                TabView::App(pane) => pane.leaf_mut(),
                 _ => None,
             };
             if let Some(l) = leaf {
@@ -17242,6 +17320,7 @@ impl View for MainView {
         // draws. Kept here as well as pushed, because a Trash tab opened *later*
         // has to be given it and nothing pushes again in between.
         let changed = self.trashed_documents.as_ref() != Some(&trashed);
+        self.app_feed += u64::from(changed);
         // Rebuild from the current trash list — do not accumulate. A permanent
         // delete leaves the list without the id; leaving it in `entity_trashed`
         // kept the pill looking "in trash" and offered Restore against a
@@ -17271,6 +17350,7 @@ impl View for MainView {
                 // The note above a Tasks page is a document leaf too.
                 TabView::Tasks(t) => t.body_leaf_mut(),
                 TabView::MiniApp(app) => app.leaf_mut(),
+                TabView::App(pane) => pane.leaf_mut(),
                 _ => None,
             };
             if let Some(leaf) = leaf {
@@ -17332,6 +17412,7 @@ impl View for MainView {
             return false;
         }
         let catalog_changed = self.entries.as_ref().is_some_and(|was| was != &entries);
+        self.app_feed += u64::from(self.entries.as_ref() != Some(&entries));
         self.active_document = active;
         // A document the shell said was nobody's note is asked about again
         // when the library moves: the answer is read off the page records,
@@ -17382,6 +17463,7 @@ impl View for MainView {
                 // The note above a Tasks page is a document leaf too.
                 TabView::Tasks(t) => t.body_leaf_mut(),
                 TabView::MiniApp(app) => app.leaf_mut(),
+                TabView::App(pane) => pane.leaf_mut(),
                 _ => None,
             };
             if let Some(leaf) = leaf {
@@ -17483,6 +17565,7 @@ impl View for MainView {
         let next = (profiles, current_profile, workspaces, current);
         let changed = self.pane_context.as_ref() != Some(&next);
         if changed {
+            self.app_feed += 1;
             bot_workspace_names(current_profile, &next.2);
             if self.current_workspace() != current {
                 self.file_images = file_images::FileImages::default();
@@ -18440,6 +18523,7 @@ impl View for MainView {
         // opened after the last change.
         if self.tag_table != tags {
             self.tag_table = tags.to_vec();
+            self.app_feed += 1;
         }
         let mut changed = false;
         for tab in self.tabs_mut().iter_mut() {
@@ -18463,6 +18547,7 @@ impl View for MainView {
         let moved = self.list_table != lists;
         if moved {
             self.list_table = lists.to_vec();
+            self.app_feed += 1;
         }
         let mut changed = false;
         for tab in self.tabs_mut().iter_mut() {
@@ -18671,6 +18756,7 @@ impl View for MainView {
     }
 
     fn take_wants_task_commands(&mut self) -> Vec<koru_workspace_host::tasks::TaskCommand> {
+        self.queue_app_task_commands();
         MainView::take_wants_task_commands(self)
     }
 
@@ -18698,6 +18784,7 @@ impl View for MainView {
         self.tasks_changed_with(crate::tasks_view::query::WriteRequirement::of_landed(
             landed,
         ));
+        self.app_task_landed(None, landed);
         true
     }
 
@@ -18736,6 +18823,7 @@ impl View for MainView {
             // The note above a Tasks page asked, through the same `/attach`.
             Some(TabView::Tasks(t)) => t.body_leaf_mut(),
             Some(TabView::MiniApp(app)) if app.owns(ws) => app.leaf_mut(),
+            Some(TabView::App(pane)) if pane.owns(ws) => pane.leaf_mut(),
             _ => None,
         };
         if let Some(l) = leaf {
@@ -18756,6 +18844,7 @@ impl View for MainView {
             Some(TabView::Leaf(l)) => Some(l),
             Some(TabView::Tasks(t)) => t.body_leaf_mut(),
             Some(TabView::MiniApp(app)) if app.owns(ws) => app.leaf_mut(),
+            Some(TabView::App(pane)) if pane.owns(ws) => pane.leaf_mut(),
             _ => None,
         };
         if let Some(l) = leaf {
@@ -18778,6 +18867,9 @@ impl View for MainView {
                 TabView::MiniApp(app) if app.owns(ws) => app
                     .focused_leaf()
                     .and_then(|leaf| View::take_wants_save_diagram_as(leaf, ws)),
+                TabView::App(pane) if pane.owns(ws) => pane
+                    .focused_leaf()
+                    .and_then(|leaf| View::take_wants_save_diagram_as(leaf, ws)),
                 TabView::Leaf(l) => View::take_wants_save_diagram_as(l, ws),
                 TabView::AiChat(chat) => View::take_wants_save_diagram_as(chat, ws),
                 _ => None,
@@ -18796,6 +18888,7 @@ impl View for MainView {
             .map(|prepared| koru_workspace_host::CopyDiagram { prepared })
             .or_else(|| match self.active_view() {
                 TabView::MiniApp(app) => app.focused_leaf().and_then(View::take_wants_copy_diagram),
+                TabView::App(pane) => pane.focused_leaf().and_then(View::take_wants_copy_diagram),
                 TabView::Leaf(l) => View::take_wants_copy_diagram(l),
                 TabView::AiChat(chat) => View::take_wants_copy_diagram(chat),
                 _ => None,
@@ -19015,6 +19108,11 @@ impl View for MainView {
                     View::insert_image(leaf, ws, node, hash, mime, width, height);
                 }
             }
+            Some(TabView::App(pane)) if pane.owns(ws) => {
+                if let Some(leaf) = pane.leaf_mut() {
+                    View::insert_image(leaf, ws, node, hash, mime, width, height);
+                }
+            }
             Some(TabView::Leaf(l)) => View::insert_image(l, ws, node, hash, mime, width, height),
             Some(TabView::Tasks(t)) => {
                 if let Some(l) = t.body_leaf_mut() {
@@ -19046,6 +19144,11 @@ impl View for MainView {
                     View::append_image(leaf, ws, hash, mime, width, height);
                 }
             }
+            TabView::App(pane) if pane.owns(ws) => {
+                if let Some(leaf) = pane.focused_leaf() {
+                    View::append_image(leaf, ws, hash, mime, width, height);
+                }
+            }
             TabView::Leaf(l) => View::append_image(l, ws, hash, mime, width, height),
             TabView::Tasks(t) => {
                 if let Some(l) = t.body_leaf_in(ws) {
@@ -19072,6 +19175,14 @@ impl View for MainView {
         let landed = match self.active_view() {
             TabView::MiniApp(app) if app.owns(ws) => {
                 if let Some(leaf) = app.focused_leaf() {
+                    View::paste_images(leaf, ws, target, images);
+                    true
+                } else {
+                    false
+                }
+            }
+            TabView::App(pane) if pane.owns(ws) => {
+                if let Some(leaf) = pane.focused_leaf() {
                     View::paste_images(leaf, ws, target, images);
                     true
                 } else {
@@ -19117,6 +19228,11 @@ impl View for MainView {
                     View::paste_text(leaf, doc, text);
                 }
             }
+            TabView::App(pane) if pane.owns(doc) => {
+                if let Some(leaf) = pane.focused_leaf() {
+                    View::paste_text(leaf, doc, text);
+                }
+            }
             TabView::Leaf(l) => View::paste_text(l, doc, text),
             TabView::Tasks(t) => {
                 if let Some(l) = t.body_leaf_in(doc) {
@@ -19153,6 +19269,7 @@ impl View for MainView {
             // The note above a Tasks page imports the same way.
             Some(TabView::Tasks(t)) => t.body_leaf_mut(),
             Some(TabView::MiniApp(app)) if app.owns(ws) => app.leaf_mut(),
+            Some(TabView::App(pane)) if pane.owns(ws) => pane.leaf_mut(),
             _ => None,
         };
         if let Some(l) = leaf {
@@ -19171,6 +19288,7 @@ impl View for MainView {
                     TabView::Leaf(l) => Some(l),
                     TabView::Tasks(t) => t.body_leaf_mut(),
                     TabView::MiniApp(app) => app.leaf_mut(),
+                    TabView::App(pane) => pane.leaf_mut(),
                     _ => None,
                 };
                 if let Some(l) = leaf
@@ -19201,6 +19319,7 @@ impl View for MainView {
                     TabView::Leaf(l) => Some(l),
                     TabView::Tasks(t) => t.body_leaf_mut(),
                     TabView::MiniApp(app) if app.owns(ws) => app.leaf_mut(),
+                    TabView::App(pane) if pane.owns(ws) => pane.leaf_mut(),
                     _ => None,
                 };
                 if let Some(l) = leaf
@@ -19280,6 +19399,14 @@ impl View for MainView {
         let landed = match view {
             TabView::MiniApp(app) if app.owns(doc) => {
                 if let Some(leaf) = app.focused_leaf() {
+                    View::paste_rich(leaf, doc, target, blocks);
+                    true
+                } else {
+                    false
+                }
+            }
+            TabView::App(pane) if pane.owns(doc) => {
+                if let Some(leaf) = pane.focused_leaf() {
                     View::paste_rich(leaf, doc, target, blocks);
                     true
                 } else {
@@ -20250,10 +20377,14 @@ impl View for MainView {
         drop(reminders_out_watch);
         let active_tabs_watch = koru_core::timing::Watch::start("views.active_tabs");
         let mut view_changed = self.sync_metrics();
+        // Before the tabs in front are maintained, so an app that has just
+        // come to the front is told what it missed first.
+        view_changed |= self.feed_apps(now);
         for (_, group) in self.panes.iter_groups_mut() {
             let (view, doc) = group.tabs_mut().active_mut().doc(ws);
             view_changed |= view.maintain(doc, now);
         }
+        view_changed |= self.drain_app_requests();
         view_changed |= self.serve_chat_microphones();
         // A Routine's note saves by itself, in front or not: one left right
         // after typing still saves (2026-11-24).
@@ -21077,6 +21208,7 @@ impl MainView {
             TabView::Library(l) => View::key(l.as_mut(), doc, key, text, mods),
             TabView::Tasks(t) => View::key(t, doc, key, text, mods),
             TabView::MiniApp(app) => View::key(app.as_mut(), doc, key, text, mods),
+            TabView::App(pane) => View::key(pane.as_mut(), doc, key, text, mods),
             TabView::Reminders(r) => View::key(r, doc, key, text, mods),
             TabView::Settings(s) => View::key(s, doc, key, text, mods),
             TabView::Home(h) => View::key(h, doc, key, text, mods),
@@ -22204,6 +22336,7 @@ fn editing_leaf_of(view: &mut TabView) -> Option<&mut Leaf> {
         TabView::Leaf(leaf) => Some(leaf),
         TabView::Tasks(tasks) => tasks.body_leaf_mut(),
         TabView::MiniApp(app) => app.leaf_mut(),
+        TabView::App(pane) => pane.leaf_mut(),
         _ => None,
     }
 }
@@ -22475,6 +22608,7 @@ impl MainView {
                 TabView::Leaf(leaf) => Some(leaf),
                 TabView::Tasks(t) => t.body_leaf_mut(),
                 TabView::MiniApp(app) => app.leaf_mut(),
+                TabView::App(pane) => pane.leaf_mut(),
                 _ => None,
             };
             if let Some(leaf) = leaf.filter(|_| have_recents) {
@@ -22626,6 +22760,7 @@ impl MainView {
                         // The note above a Tasks page is a document leaf too.
                         TabView::Tasks(t) => t.body_leaf_mut(),
                         TabView::MiniApp(app) => app.leaf_mut(),
+                        TabView::App(pane) => pane.leaf_mut(),
                         _ => None,
                     };
                     if let Some(leaf) = leaf {
@@ -22637,6 +22772,7 @@ impl MainView {
                 TabView::Leaf(leaf) => Some(leaf),
                 TabView::Tasks(t) => t.body_leaf_mut(),
                 TabView::MiniApp(app) => app.leaf_mut(),
+                TabView::App(pane) => pane.leaf_mut(),
                 _ => None,
             };
             if let Some(leaf) = leaf {
@@ -22822,6 +22958,7 @@ impl MainView {
                 // The note above a Tasks page is a document leaf too.
                 TabView::Tasks(t) => t.body_leaf_mut(),
                 TabView::MiniApp(app) => app.leaf_mut(),
+                TabView::App(pane) => pane.leaf_mut(),
                 _ => None,
             };
             if let Some(leaf) = leaf {
@@ -23789,6 +23926,7 @@ impl MainView {
             TabView::Library(l) => View::mouse_move(l.as_mut(), lx, ly),
             TabView::Tasks(t) => View::mouse_move(t, lx, ly),
             TabView::MiniApp(app) => View::mouse_move(app.as_mut(), lx, ly),
+            TabView::App(pane) => View::mouse_move(pane.as_mut(), lx, ly),
             TabView::Reminders(r) => View::mouse_move(r, lx, ly),
             TabView::Settings(s) => View::mouse_move(s, lx, ly),
             TabView::Home(h) => View::mouse_move(h, lx, ly),

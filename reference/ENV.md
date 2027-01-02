@@ -95,6 +95,7 @@ the runtime switches one by one.
 | `KORU_UPDATE_VOICE_VECTORS` | on/off | Rewrites the voice wire vectors in crates/koru-voice/tests/vectors during `cargo test -p koru-voice` instead of asserting they are current. | cargo test |
 | `KORU_UPDATE_SESSION_SCHEMA` | on/off | Rewrites the generated terminal-session protocol schema during its focused snapshot test instead of asserting it is current. | cargo test -p koru-session-protocol |
 | `KORU_UPDATE_PUBLIC_API_SCHEMA` | on/off | Rewrites the generated account wire schema during its focused snapshot test instead of asserting it is current. | cargo test -p koru-account-wire |
+| `KORU_FROND_TABS` | folders, separated by `;` | For developers, until apps have a list of their own: each folder is a Frond, and the first Koru window opens it as a tab when it starts. Read only while KORU_ENABLE_FROND is on; a folder that is not a Frond is passed over. | koru.exe |
 | `KORU_JANK_MS` | milliseconds | Raises the stall watch's floor; a non-number falls back to 50 ms rather than disabling the watch. | koru.exe and every shell-based binary |
 | `KORU_JANK_LOG` | a file path | Appends stall lines to a shareable file in addition to the console; `koru.bat jank` points it at koru-jank.log. | koru.exe and every shell-based binary |
 | `KORU_ASSETS` | a directory path | An assets directory searched before the exe-relative and source-tree roots; fonts are read from `<KORU_ASSETS>/fonts/`. | anything that draws text |

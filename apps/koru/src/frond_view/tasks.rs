@@ -118,7 +118,7 @@ impl TasksPane {
                 view.set_target(target);
             }
             (Some(target), view) => {
-                let mut fresh = TasksView::new(target).collection_only();
+                let mut fresh = TasksView::new(target).collection_only().without_menus();
                 fresh.set_lists(self.lists.clone());
                 View::set_viewport(&mut fresh, self.place.w, self.place.h);
                 *view = Some(fresh);

@@ -75,6 +75,9 @@ pub(super) struct Heading {
     pub title: String,
     pub date: Option<String>,
     pub count: Option<String>,
+    /// The title alone is wider than its line: it takes the line and ends in
+    /// an ellipsis ([`fitted`]).
+    pub cut: bool,
 }
 
 /// Where `content`'s baseline sits below the top of its line box in `role`.
@@ -92,6 +95,35 @@ pub(super) fn baseline(engine: &mut TextEngine, content: &str, role: TextRole) -
         .next()
         .map_or(0.0, |line| line.metrics().baseline)
 }
+
+/// **What of the heading there is room for.** In a narrow column the count
+/// goes first and the date after it: both are notes on the title, and a
+/// title cut short by a note it could do without says less than the title
+/// alone. What is left of the title ends in an ellipsis (`tree`).
+///
+/// Measured by laying the row out with all the width it wants, once, and
+/// reading where each note would end.
+pub(super) fn fitted(mut heading: Heading, engine: &mut TextEngine, area: Rect) -> Heading {
+    let wide = Rect::new(area.x, area.y, WIDE, area.h);
+    let probe = tree(&heading, engine);
+    let frame = probe.layout(engine, &mut TextCache::default(), wide, FrameCx::root());
+    let overruns = |name: &str| {
+        frame
+            .rect_of(name)
+            .is_some_and(|r| r.x + r.w - area.x > area.w)
+    };
+    if overruns(COUNT) {
+        heading.count = None;
+    }
+    if overruns(DATE) {
+        heading.date = None;
+    }
+    heading.cut = overruns(TITLE);
+    heading
+}
+
+/// More width than any heading asks for.
+const WIDE: f32 = 100_000.0;
 
 /// The heading as elements, with each note pushed down until its baseline is
 /// the title's.
@@ -123,19 +155,23 @@ pub(super) fn tree(heading: &Heading, engine: &mut TextEngine) -> El {
             .h(Length::Px(HEADER_SWATCH))
             .align_self(Align::Centre)
     });
-    row(HEADING).gap(SWATCH_STEP).children(swatch).child(
-        row(HEADING_TEXT)
-            .gap(NOTE_GAP)
-            .items_start()
-            .child(
-                text(heading.title.clone())
-                    .named(TITLE)
-                    .role(roles::PAGE_TITLE)
-                    .ink(Ink::Primary),
-            )
-            .children(date)
-            .children(count),
-    )
+    let title = text(heading.title.clone())
+        .named(TITLE)
+        .role(roles::PAGE_TITLE)
+        .ink(Ink::Primary);
+    let words = row(HEADING_TEXT).gap(NOTE_GAP).items_start();
+    // Cut: the title has the line to itself and ends in an ellipsis. Only
+    // then, because a title that fills its line would push the date and the
+    // count to the far end of it.
+    let (title, words) = if heading.cut {
+        (title.truncate().fill(), words.fill())
+    } else {
+        (title, words)
+    };
+    row(HEADING)
+        .gap(SWATCH_STEP)
+        .children(swatch)
+        .child(words.child(title).children(date).children(count))
 }
 
 impl TasksView {
@@ -146,6 +182,7 @@ impl TasksView {
             title: self.title(),
             date: self.title_date(),
             count: self.count_label(),
+            cut: false,
         }
     }
 
@@ -164,13 +201,9 @@ impl TasksView {
     /// suite to read back.
     #[cfg(test)]
     pub(super) fn heading_frame(&self, engine: &mut TextEngine) -> (El, koru_draw::el::Frame) {
-        let tree = tree(&self.heading(), engine);
-        let frame = tree.layout(
-            engine,
-            &mut TextCache::default(),
-            self.heading_area(),
-            FrameCx::root(),
-        );
+        let area = self.heading_area();
+        let tree = tree(&fitted(self.heading(), engine, area), engine);
+        let frame = tree.layout(engine, &mut TextCache::default(), area, FrameCx::root());
         (tree, frame)
     }
 
@@ -184,6 +217,7 @@ impl TasksView {
             heading.count = None;
         }
         let area = self.heading_area();
+        let heading = fitted(heading, &mut self.engine, area);
         let tree = tree(&heading, &mut self.engine);
         let frame = tree.layout(
             &mut self.engine,

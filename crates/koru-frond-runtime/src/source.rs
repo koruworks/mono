@@ -249,6 +249,8 @@ struct Files {
     /// Links by name, to a canonical path.
     links: BTreeMap<String, PathBuf>,
     gone: bool,
+    /// How often the folder was listed.
+    looks: usize,
 }
 
 const MEMORY_ROOT: &str = "/frond";
@@ -285,6 +287,12 @@ impl MemoryFrondSource {
         std::sync::Arc::strong_count(&self.files)
     }
 
+    /// How often the folder was listed, which every look at it begins with.
+    #[cfg(test)]
+    pub(crate) fn looks(&self) -> usize {
+        self.files().looks
+    }
+
     /// The folder is deleted, or put back.
     pub fn set_gone(&self, gone: bool) {
         self.files().gone = gone;
@@ -300,7 +308,8 @@ impl FrondSource for MemoryFrondSource {
     }
 
     fn list(&self) -> Result<Vec<String>, FrondError> {
-        let files = self.files();
+        let mut files = self.files();
+        files.looks += 1;
         Ok(files
             .held
             .keys()

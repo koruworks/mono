@@ -146,9 +146,9 @@ impl Manager {
                 let _ = proxy.send_event(koru_workspace_host::app::Wake::Workspaces);
             }
         });
-        Some(ManagerView::Frond(Box::new(frond_view::FrondView::new(
-            frond, wake,
-        ))))
+        Some(ManagerView::Frond(Box::new(
+            frond_view::FrondPane::in_window(frond, wake),
+        )))
     }
 
     fn workspace_links(&self) -> koru_workspaces_ui::WorkspaceLinks {
@@ -713,6 +713,19 @@ impl Host for Manager {
         }
         if std::mem::take(&mut self.new_document) {
             view.prompt_new_document();
+        }
+        // The first window only: a second one would open every app again.
+        if koru_features::frond()
+            && let Some(folders) = koru_env::value(koru_env::name::KORU_FROND_TABS)
+        {
+            view.defer_app_tabs(
+                folders
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|folder| !folder.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .collect(),
+            );
         }
         // A cold *Search* task: the overlay is the agent's, and it may not even
         // be running yet — `connect` above started one, and this hands it the

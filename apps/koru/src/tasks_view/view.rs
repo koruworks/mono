@@ -392,6 +392,11 @@ pub struct TasksView {
     /// The declared host projects existing tasks; creation remains in the
     /// ordinary Tasks surface. This gates the shared capture path itself.
     pub(super) collection_only: bool,
+    /// Whether the page offers its `…` menus: the heading's own and the one
+    /// on each row. An app's task list has none, because what they open is
+    /// the window's and an app has no window of Koru's round it to open them
+    /// in: a button that could only answer *not available* is not drawn.
+    pub(super) menus: bool,
     pub(super) viewport: (f32, f32),
     pub(super) engine: TextEngine,
     pub(super) panel: TaskListPanel,
@@ -558,6 +563,7 @@ impl TasksView {
         );
         Self {
             collection_only: false,
+            menus: true,
             viewport: (900.0, 600.0),
             engine,
             idle_input,
@@ -623,6 +629,13 @@ impl TasksView {
     pub(crate) fn collection_only(mut self) -> Self {
         self.collection_only = true;
         self.capture = None;
+        self.relayout();
+        self
+    }
+
+    /// A page with no `…` of its own and none on its rows ([`Self::menus`]).
+    pub(crate) fn without_menus(mut self) -> Self {
+        self.menus = false;
         self.relayout();
         self
     }
@@ -1729,12 +1742,23 @@ impl TasksView {
         if !self.panel.known() {
             return None;
         }
+        Some(self.count_in(crate::format::lang()))
+    }
+
+    /// [`Self::count_label`]'s words in `lang`.
+    pub(super) fn count_in(&self, lang: koru_i18n::Lang) -> String {
         let n = self.panel.open_count();
-        Some(match self.target {
+        match self.target {
             // Completed is an archive; "12 open" would be a contradiction.
-            RailTarget::Bucket(Bucket::Completed) => format!("{}", self.rows.len()),
-            _ => format!("{n} open"),
-        })
+            RailTarget::Bucket(Bucket::Completed) => {
+                koru_i18n::number::decimal(lang, self.rows.len() as u64)
+            }
+            // The words a screen reader is given for the same count.
+            _ => koru_i18n::fill(
+                koru_i18n::t(lang, koru_i18n::Key::A11yTaskOpenCount),
+                &[&koru_i18n::number::decimal(lang, n as u64)],
+            ),
+        }
     }
 
     // ----------------------------------------------------------- the chips
@@ -1742,6 +1766,10 @@ impl TasksView {
     /// The `…` at the page's right-hand end. The Trash tab's header button, at
     /// the Trash tab's arithmetic.
     pub(super) fn header_dots(&self) -> Rect {
+        if !self.menus {
+            // No button: the heading has its line as far as the margin.
+            return Rect::new(self.viewport.0 - PAD, self.title_top(), 0.0, HEADER_DOTS);
+        }
         Rect::new(
             self.viewport.0 - PAD - HEADER_DOTS,
             self.title_top(),
@@ -2405,7 +2433,7 @@ impl TasksView {
         // The header's own controls first: they sit above the row band, so no
         // row can claim them, but saying so here keeps the order of resolution
         // in one place rather than in the table's arithmetic.
-        if self.header_dots().contains(x, y) {
+        if self.menus && self.header_dots().contains(x, y) {
             return Some(Hit::HeaderDots);
         }
         if !self.collection_only && self.plus_rect().contains(x, y) {
@@ -2448,7 +2476,7 @@ impl TasksView {
                 if p.control.contains(x, y) {
                     return Some(Hit::Complete(*row));
                 }
-                if p.dots.contains(x, y) {
+                if self.menus && p.dots.contains(x, y) {
                     return Some(Hit::Dots(*row));
                 }
                 // **The chips that change something.** The list chip opens

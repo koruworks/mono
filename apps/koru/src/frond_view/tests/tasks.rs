@@ -127,7 +127,7 @@ impl Bench {
         page.seed_for_test(rows, today);
     }
 
-    pub fn view(&mut self) -> &mut FrondView {
+    pub fn view(&mut self) -> &mut FrondPane {
         &mut self.desk.f.view
     }
 
@@ -620,7 +620,7 @@ fn the_window_koru_ships_carries_a_task_from_its_row_to_the_store_and_back() {
     let Bench { mut desk, task } = Bench::new();
     let slot = ViewSlot::from_raw(1);
     let target =
-        |view: &FrondView, part| Occurrence::model(view.window, slot, task.as_uuid(), part);
+        |view: &FrondPane, part| Occurrence::model(view.window, slot, task.as_uuid(), part);
     let check = target(&desk.f.view, crate::tasks_view::accessibility::parts::CHECK);
     let row = target(&desk.f.view, crate::tasks_view::accessibility::parts::ROW);
     let blank = fixture(&BENCH).view;

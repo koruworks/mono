@@ -1,0 +1,8 @@
+{
+  "manifest_version": 1,
+  "id": "koru.morning-desk",
+  "name": "Morning desk",
+  "version": "0.1.0",
+  "entry": "frond.js",
+  "capabilities": ["docs:read", "host:document_editor", "host:tasks_view"]
+}

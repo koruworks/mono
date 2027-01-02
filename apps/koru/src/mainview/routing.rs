@@ -214,6 +214,7 @@ impl MainView {
                 TabView::Reminders(_) => "reminders",
                 TabView::Notepad(_) => "directory_file",
                 TabView::MiniApp(_) => "mini-app",
+                TabView::App(_) => "app",
             },
             self.tabs().active_tab().is_pinned(),
         ));
@@ -316,6 +317,12 @@ impl MainView {
         }
         match &self.tabs().active_tab().view {
             TabView::Leaf(leaf) => leaf.editable_target(TabId(self.tabs().active())),
+            // The page an app has open, while the keyboard is in it.
+            TabView::App(pane) => pane
+                .leaf()
+                .filter(|_| pane.document_focused())
+                .map(|leaf| leaf.editable_target(TabId(self.tabs().active())))
+                .unwrap_or(EditableTarget::None),
             TabView::MiniApp(app) => app.leaf().filter(|_| app.document_focused()).map(|leaf| leaf.editable_target(TabId(self.tabs().active()))).unwrap_or(EditableTarget::None),
             // The note above a Tasks page is a document body while it has
             // the keyboard; the capture row is not a dictation surface this

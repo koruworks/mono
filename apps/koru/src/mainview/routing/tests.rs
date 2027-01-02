@@ -458,6 +458,7 @@ fn document_text(v: &MainView, ws: &WorkspaceDoc) -> String {
 fn tab_kind(v: &MainView) -> &'static str {
     match &v.tabs().active_tab().view {
         TabView::Welcome(_) => "welcome",
+        TabView::App(_) => "app",
         TabView::NewTab(_) => "new-tab",
         TabView::Home(_) => "home",
         TabView::Trash(_) => "trash",

@@ -71,15 +71,25 @@ pub use koru_core::tasks::Bucket;
 /// domain; this is the rail's own list of what it draws above the hairline.
 pub const QUEUES: [Bucket; 4] = [Bucket::Today, Bucket::Next, Bucket::Upcoming, Bucket::Later];
 
-/// A bucket's word, as the rail and the Tasks page print it.
+/// A bucket's word, as the rail, the Tasks page and search print it, in the
+/// reader's language: the words a screen reader was already given for it.
 pub fn bucket_label(bucket: Bucket) -> &'static str {
-    match bucket {
-        Bucket::Today => "Today",
-        Bucket::Next => "Next",
-        Bucket::Upcoming => "Upcoming",
-        Bucket::Later => "Later",
-        Bucket::Completed => "Completed",
-    }
+    bucket_label_in(crate::format::lang(), bucket)
+}
+
+/// [`bucket_label`] in `lang`.
+pub fn bucket_label_in(lang: koru_i18n::Lang, bucket: Bucket) -> &'static str {
+    use koru_i18n::Key;
+    koru_i18n::t(
+        lang,
+        match bucket {
+            Bucket::Today => Key::A11yTaskBucketToday,
+            Bucket::Next => Key::A11yTaskBucketNext,
+            Bucket::Upcoming => Key::A11yTaskBucketUpcoming,
+            Bucket::Later => Key::A11yTaskBucketLater,
+            Bucket::Completed => Key::A11yTaskBucketCompleted,
+        },
+    )
 }
 
 /// The fixed Reminders destination in the reader's language. Shared by the

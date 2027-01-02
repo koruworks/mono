@@ -394,6 +394,15 @@ impl MainView {
                         caret_on,
                         local,
                     ),
+                    TabView::App(pane) => View::draw(
+                        pane.as_mut(),
+                        scene,
+                        workspace,
+                        images,
+                        leaf_root,
+                        caret_on,
+                        local,
+                    ),
                     TabView::Home(h) => {
                         // The Due today panel's client, as the Tasks page's: the
                         // discovered client cloned, no request on this thread.

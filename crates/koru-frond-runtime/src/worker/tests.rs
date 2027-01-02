@@ -191,6 +191,26 @@ fn a_saved_file_is_picked_up_and_goes_on_from_the_state_before() {
     assert_eq!(rig.tree(), (3, "0/3".into()));
 }
 
+/// While nobody is looking the folder is left alone, and what was saved
+/// meanwhile is found at the first look after.
+#[test]
+fn a_frond_nobody_looks_at_leaves_its_folder_alone_and_catches_up_after() {
+    let rig = Rig::new(COUNTING);
+    rig.open(FrondMockHost::small());
+    rig.tree();
+    rig.worker.set_watched(false);
+    // Answered after it, so the worker has heard that nobody is looking.
+    rig.click(1, "b");
+    rig.tree();
+    let looks = rig.source.looks();
+    rig.source
+        .write("frond.js", &format!("{COUNTING}{CARRYING}"));
+    std::thread::sleep(LOOK_EVERY * 3);
+    assert_eq!(rig.source.looks(), looks, "the folder was read");
+    rig.worker.set_watched(true);
+    assert_eq!(rig.tree(), (2, "11/3".into()));
+}
+
 /// A bad save changes nothing but what is said about it, for as long as it
 /// is bad, and the Frond that was running goes on answering.
 #[test]

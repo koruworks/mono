@@ -57,8 +57,8 @@ pub enum ManagerView {
     /// An ordinary chat window with its own keyboard, drafts and lifecycle.
     Chats(Box<crate::mainview::chats_window::Chats>),
     Bubble(Box<crate::bubble::Bubble>),
-    /// A window described by a script ([`FrondView`](crate::frond_view::FrondView)).
-    Frond(Box<crate::frond_view::FrondView>),
+    /// A window described by a script ([`FrondPane`](crate::frond_view::FrondPane)).
+    Frond(Box<crate::frond_view::FrondPane>),
 }
 
 /// A document that *is* its window, popped out of a container's tab strip.

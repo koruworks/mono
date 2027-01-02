@@ -69,15 +69,7 @@ pub(super) fn header(
             .name_text(name),
     });
     if reloaded {
-        header = header.child(
-            el::text(t(lang, Key::FrondReloaded))
-                .named("Reloaded")
-                .role(roles::META)
-                .ink(Ink::Hint)
-                .id(RELOADED)
-                .semantics(el::Role::Group)
-                .name(Key::FrondReloaded),
-        );
+        header = header.child(said_reloaded(lang));
     }
     if offline {
         header = header.child(
@@ -102,6 +94,45 @@ pub(super) fn header(
         .child(el::row("Window buttons").w(BUTTONS_W))
 }
 
+/// What stands over an app in one of Koru's tabs: its name, and its own part
+/// of the bar. Koru is round it already, so there is no way back to offer and
+/// no window button to keep room for; the Store's chip is Koru's own there.
+pub(super) fn app_bar(name: &str, own: Option<el::El>, reloaded: bool, lang: Lang) -> el::El {
+    let filling = own.is_none();
+    let mut title = el::text(name)
+        .role(roles::ROW)
+        .truncate()
+        .id(NAME)
+        .semantics(el::Role::Heading)
+        .name_text(name);
+    if filling {
+        title = title.fill();
+    }
+    let mut bar = el::row("App bar")
+        .h(HEADER_H)
+        .pad_x(Space::S4)
+        .gap(Space::S2)
+        .items_center()
+        .child(title);
+    if let Some(own) = own {
+        bar = bar.child(own);
+    }
+    if reloaded {
+        bar = bar.child(said_reloaded(lang));
+    }
+    bar
+}
+
+fn said_reloaded(lang: Lang) -> el::El {
+    el::text(t(lang, Key::FrondReloaded))
+        .named("Reloaded")
+        .role(roles::META)
+        .ink(Ink::Hint)
+        .id(RELOADED)
+        .semantics(el::Role::Group)
+        .name(Key::FrondReloaded)
+}
+
 /// The most of a message that is drawn. *Copy error* has the rest.
 const MOST_SHOWN: usize = 240;
 
@@ -123,22 +154,27 @@ fn code_and_place(error: &FrondError) -> String {
 }
 
 /// Under a Frond that still works, or did a moment ago: what went wrong, with
-/// everything above it left as it was.
+/// everything above it left as it was. `leave` offers Classic Koru beside it,
+/// which is the way round from a window and no way at all from a tab.
 pub(super) fn trouble(
     engine: &mut TextEngine,
     lang: Lang,
     title: Key,
     error: &FrondError,
+    leave: bool,
 ) -> el::El {
     let title = t(lang, title);
     let status = code_and_place(error);
     let note = Some(brief(&error.detail)).filter(|note| !note.is_empty());
-    let actions = [
+    let actions: Vec<_> = [
         (RETRY, Key::BotsRetry, ActionStyle::Secondary),
         (COPY, Key::FrondCopyError, ActionStyle::Ghost),
         (LEAVE, Key::FrondClassicKoru, ActionStyle::Ghost),
     ]
-    .map(|(at, label, style)| press_button(engine, at, t(lang, label), style, None));
+    .into_iter()
+    .filter(|(at, ..)| leave || *at != LEAVE)
+    .map(|(at, label, style)| press_button(engine, at, t(lang, label), style, None))
+    .collect();
     let card = StatusCard {
         name: [title, &status, note.as_deref().unwrap_or_default()].join(". "),
         title: title.to_owned(),
@@ -148,11 +184,11 @@ pub(super) fn trouble(
     };
     el::col("Frond trouble")
         .child(el::divider(theme::Line::Divider))
-        .child(el::col("Frond trouble card").pad(Space::S2).child(card.el(
-            TROUBLE,
-            None,
-            actions.into(),
-        )))
+        .child(
+            el::col("Frond trouble card")
+                .pad(Space::S2)
+                .child(card.el(TROUBLE, None, actions)),
+        )
 }
 
 /// The whole window, for a Frond that never drew anything.

@@ -1317,6 +1317,107 @@ fn a_filter_changes_the_query_and_nothing_else() {
     );
 }
 
+/// **A narrow column keeps the title.** An app can give its task list a
+/// column a fifth as wide as a page, where the heading ran on under its own
+/// `…` (Koru Apps trial, finding 11). The count goes first, the date after
+/// it, and what is left of the title ends inside the column.
+#[test]
+fn a_narrow_heading_gives_up_its_count_then_its_date() {
+    use super::heading::{COUNT, DATE, TITLE};
+    let mut view = view_answered(
+        RailTarget::Bucket(Bucket::Today),
+        vec![wire_row("One", Vec::new())],
+    );
+    let frame_of =
+        |view: &TasksView| crate::input_engine::with(|engine| view.heading_frame(engine).1);
+    let wide = frame_of(&view);
+    let end = |name: &str| {
+        wide.rect_of(name)
+            .map(|r| r.x + r.w)
+            .expect("all three fit a page")
+    };
+    let shown = |view: &TasksView| {
+        let frame = frame_of(view);
+        [TITLE, DATE, COUNT].map(|name| frame.rect_of(name).is_some())
+    };
+    assert_eq!(shown(&view), [true, true, true]);
+
+    // One pixel too few for the count, with the `…` still standing.
+    let taken = view.viewport.0 - view.heading_area().w - super::view::PAD;
+    view.set_viewport(end(COUNT) + taken - 1.0, 700.0);
+    assert_eq!(shown(&view), [true, true, false], "the count goes first");
+    view.set_viewport(end(DATE) + taken - 1.0, 700.0);
+    assert_eq!(shown(&view), [true, false, false], "then the date");
+
+    // Narrower than the title itself: it is cut to the column, not drawn
+    // across the edge.
+    view.set_viewport(end(TITLE) + taken - 12.0, 700.0);
+    let frame = frame_of(&view);
+    let title = frame.rect_of(TITLE).expect("the title is the last to go");
+    let area = view.heading_area();
+    assert!(
+        title.x + title.w <= area.x + area.w + 0.5,
+        "the title ends at {} in a column that ends at {}",
+        title.x + title.w,
+        area.x + area.w
+    );
+}
+
+/// **An app's task list has no `…`.** Neither the heading's nor a row's:
+/// what they open belongs to Koru's window, and inside an app each could
+/// only answer that it is not available (Koru Apps, milestone 1 question 8).
+/// The room the heading's button stood in is the heading's.
+#[test]
+fn a_page_without_menus_draws_and_answers_no_dots() {
+    let rows = || vec![entry("First", None)];
+    let plain = view_on(RailTarget::Bucket(Bucket::Today), rows());
+    let hosted = view_on(RailTarget::Bucket(Bucket::Today), rows()).without_menus();
+    let middle = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+
+    let (x, y) = middle(plain.header_dots_for_test());
+    assert_eq!(plain.hit_for_test(x, y), Some(Hit::HeaderDots));
+    assert_ne!(hosted.hit_for_test(x, y), Some(Hit::HeaderDots));
+    assert_eq!(hosted.header_dots_for_test().w, 0.0);
+    assert!(hosted.heading_area().w > plain.heading_area().w);
+
+    let line = plain.line_of_task_for_test(0).expect("the task has a line");
+    let dots = plain.parts_for_test(plain.line_rect_for_test(line)).dots;
+    let (x, y) = middle(dots);
+    assert_eq!(plain.hit_for_test(x, y), Some(Hit::Dots(0)));
+    assert_ne!(hosted.hit_for_test(x, y), Some(Hit::Dots(0)));
+}
+
+/// **The heading is in the reader's language**: the queue's name and the
+/// count, in the words a screen reader was already given. Asked for by
+/// language rather than by switching the process's, which every other test
+/// reads.
+#[test]
+fn the_heading_says_its_queue_and_count_in_the_readers_language() {
+    use crate::panes::explore::rail::bucket_label_in;
+    use koru_i18n::Lang;
+    assert_eq!(bucket_label_in(Lang::En, Bucket::Today), "Today");
+    assert_eq!(bucket_label_in(Lang::De, Bucket::Today), "Heute");
+    assert_eq!(bucket_label_in(Lang::Ja, Bucket::Completed), "完了");
+    for bucket in [
+        Bucket::Today,
+        Bucket::Next,
+        Bucket::Upcoming,
+        Bucket::Later,
+        Bucket::Completed,
+    ] {
+        for lang in Lang::ALL {
+            assert!(!bucket_label_in(lang, bucket).is_empty());
+        }
+    }
+    let view = view_answered(
+        RailTarget::Bucket(Bucket::Today),
+        vec![wire_row("One", Vec::new()), wire_row("Two", Vec::new())],
+    );
+    assert_eq!(view.count_in(Lang::En), "2 open");
+    assert_eq!(view.count_in(Lang::De), "2 offen");
+    assert_eq!(view.count_in(Lang::Ja), "未完了 2 件");
+}
+
 /// **The heading is one element row** — the list's swatch, then the title,
 /// the date and the count — where it was a title layout and a second layout of
 /// `· Nov 5   5 open` placed after it by hand. The notes sit on the title's

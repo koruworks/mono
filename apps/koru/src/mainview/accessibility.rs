@@ -460,6 +460,14 @@ impl MainView {
         {
             return Some(focus);
         }
+        // An app answers for everything in it: its own controls, its tasks
+        // and the page it has open.
+        if let TabView::App(pane) = &self.tabs().active_tab().view
+            && let Some(focus) =
+                koru_workspace_host::View::accessibility_focus(pane.as_ref(), cx.view)
+        {
+            return Some(focus);
+        }
         if let Some(paragraph) = self.document_focus(&cx) {
             return Some(paragraph);
         }
@@ -667,6 +675,7 @@ impl MainView {
         // re-sent whole with the chrome: a row ticked on it has to make the
         // window publish, and the body's half only ever answers for a document.
         self.revise_tasks(rev);
+        self.revise_apps(rev);
         // A canvas in front, for the Tasks page's reason: it is re-sent whole
         // with the chrome.
         self.revise_canvas(rev);
@@ -815,6 +824,11 @@ impl MainView {
         if let TabView::MiniApp(app) = &mut self.tabs_mut().active_mut().view
             && app.chrome_accessibility_action(target, action)
         {
+            return true;
+        }
+        // Before the document and the Tasks page: an app's names are its own
+        // and nothing else answers to them.
+        if self.app_accessibility_action(ws, target, action, data) {
             return true;
         }
         if self.document_action(target, action, data) {
@@ -1254,6 +1268,12 @@ impl MainView {
         let mut node = SemanticNode::new(cx.surface(SHELL, parts::CONTENT), Role::TabPanel)
             .with_label(label)
             .with_bounds(self.content());
+        // An app in front publishes itself whole, and so does every other app
+        // on screen beside it.
+        if matches!(tab.view, TabView::App(_)) {
+            self.bodies.borrow_mut().body_withheld(cx);
+            return node.with_children(self.app_semantics(cx, scope));
+        }
         if let TabView::MiniApp(app) = &tab.view {
             let mut children = app.chrome_semantics(cx.window, cx.view, self.focused_view_rect());
             if let Some(body) = self.body_semantics(cx, scope) {
@@ -1264,6 +1284,8 @@ impl MainView {
             if let Some(tasks) = self.tasks_semantics(cx) {
                 children.push(tasks);
             }
+            // An app in the pane beside this one is on screen too.
+            children.extend(self.app_semantics(cx, scope));
             return node.with_children(children);
         }
         match self.body_semantics(cx, scope) {
@@ -1324,6 +1346,8 @@ impl MainView {
                 }
             }
         }
+        // An app in the pane beside this one is on screen too.
+        node.children.extend(self.app_semantics(cx, scope));
         node
     }
 

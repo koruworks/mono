@@ -168,9 +168,7 @@ impl Context {
 /// The queue's name, localized. A list says its own name, which is the
 /// person's content and is never translated.
 ///
-/// The drawn heading is still English (`rail::bucket_label`) — existing debt
-/// this plan is not authorised to respell — so the two can differ in a
-/// non-English session, exactly as the explore column's empty state does.
+/// The drawn heading says the same words (`rail::bucket_label`).
 fn page_name(view: &TasksView, lang: Lang) -> String {
     match view.target() {
         RailTarget::Bucket(bucket) => t(
@@ -407,12 +405,15 @@ impl TasksView {
         ];
         children.extend(self.residue_semantics(cx, row, rect));
         children.extend(self.list_chip_semantics(cx, row, rect, i));
-        children.push(
-            SemanticNode::new(cx.model(row.node, parts::ACTIONS), Role::Button)
-                .with_label(t(cx.lang, Key::A11yMoreActions))
-                .with_bounds(cx.place(parts_of.dots))
-                .with_action(Action::Click),
-        );
+        // A button that is not drawn is not announced.
+        if self.menus {
+            children.push(
+                SemanticNode::new(cx.model(row.node, parts::ACTIONS), Role::Button)
+                    .with_label(t(cx.lang, Key::A11yMoreActions))
+                    .with_bounds(cx.place(parts_of.dots))
+                    .with_action(Action::Click),
+            );
+        }
         Some(
             SemanticNode::new(cx.model(row.node, parts::ROW), Role::ListBoxOption)
                 .with_label(row_name(row))

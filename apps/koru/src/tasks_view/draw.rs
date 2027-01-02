@@ -254,11 +254,15 @@ impl TasksView {
         );
     }
 
-    /// The `…`. Always there, unlike a row's — this is the page's own control.
+    /// The `…`. Always there, unlike a row's — this is the page's own control
+    /// — except on a page with no menus (an app's), which draws neither.
     fn paint_header_dots(&mut self, scene: &mut Scene, root: Affine) {
         // **The icon button every `…` in the app is**, with `DOTS_THREE`. The
         // hover state is the whole affordance (ADR-215): the cursor does not
         // change over a control here, so it stays lit while its menu is open.
+        if !self.menus {
+            return;
+        }
         let lit = self.hover == Some(Hit::HeaderDots) || self.overflow.is_some();
         let dots = self.header_dots();
         koru_ui::icon_button::draw_with(
@@ -497,7 +501,7 @@ impl TasksView {
             chips: &chips,
             chip_widths: &chip_widths,
             state,
-            dots: on_row.then(|| self.hover == Some(Hit::Dots(idx))),
+            dots: (on_row && self.menus).then(|| self.hover == Some(Hit::Dots(idx))),
         };
         let table = self.table();
         super::row::paint(scene, root, &mut self.engine, &table, r, &face);

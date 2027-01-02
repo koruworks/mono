@@ -298,7 +298,7 @@ impl HostSlots {
         self.toast.as_ref().map(Toast::message)
     }
 
-    fn held_documents(&self) -> HashSet<DocumentId> {
+    pub fn held_documents(&self) -> HashSet<DocumentId> {
         let editors = self.slot.iter().flat_map(DocumentSlot::retained_documents);
         self.tabs
             .iter()
@@ -1168,6 +1168,27 @@ impl HostSlots {
             slot.defer_pending(ws);
             slot.catch_up(ws);
         }
+    }
+
+    /// Note what changed and leave it: nothing of this is on screen.
+    pub fn defer(&mut self, ws: &WorkspaceDoc) {
+        if let Some(slot) = &mut self.slot {
+            slot.defer_pending(ws);
+        }
+    }
+
+    /// Whether a tab, or something in the page, is held and follows the
+    /// pointer.
+    pub fn is_dragging(&self) -> bool {
+        self.held.is_some()
+            || self.shown().is_some_and(|leaf| {
+                let view = leaf.view();
+                view.dragging
+                    || view.drag_row.is_some()
+                    || view.drag_field
+                    || view.scroll_drag.is_some()
+                    || view.image_resize.is_some()
+            })
     }
 
     /// The document on screen was replaced by another version of itself.

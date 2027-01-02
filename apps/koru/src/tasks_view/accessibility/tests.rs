@@ -472,6 +472,22 @@ fn embedded_collection_has_no_capture_or_creation_entry() {
     }
 }
 
+/// **A button that is not drawn is not announced.** An app's task list has
+/// no `…` on its rows, so no row offers *More actions*.
+#[test]
+fn a_page_without_menus_announces_no_row_menu() {
+    let plain = page(&["a", "b"]);
+    let hosted = page(&["a", "b"]).collection_only().without_menus();
+    let menus = |view: &TasksView| {
+        nodes(view)
+            .iter()
+            .filter(|node| node.occurrence.part == parts::ACTIONS)
+            .count()
+    };
+    assert_eq!(menus(&plain), 2);
+    assert_eq!(menus(&hosted), 0);
+}
+
 /// Accessible focus is a function over the state the page is drawn from, never
 /// a second field kept in step.
 #[test]

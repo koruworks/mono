@@ -31,10 +31,11 @@ const STARTER: [(&str, &str); 3] = [
 mod access;
 mod reload;
 mod slots;
+mod tab;
 mod tasks;
 
 struct Fixture {
-    view: FrondView,
+    view: FrondPane,
     ws: WorkspaceDoc,
     source: MemoryFrondSource,
     profile: ProfileId,
@@ -58,6 +59,11 @@ fn entry(parent: Option<DocumentId>, ordinal: u32, title: &str, kind: &str) -> E
 }
 
 fn fixture(files: &[(&str, &str)]) -> Fixture {
+    fixture_in(files, None)
+}
+
+/// In a window of its own, or in the tab of Koru's that is named.
+fn fixture_in(files: &[(&str, &str)], tab: Option<u64>) -> Fixture {
     let source = MemoryFrondSource::new(files.iter().copied());
     let (wake, woken) = channel();
     let wake = Mutex::new(wake);
@@ -67,12 +73,13 @@ fn fixture(files: &[(&str, &str)]) -> Fixture {
         name: "Test".into(),
         source: Arc::new(move || Box::new(held.clone())),
     };
-    let mut view = FrondView::new(
-        frond,
-        Arc::new(move || {
-            let _ = wake.lock().unwrap().send(());
-        }),
-    );
+    let wake: Wake = Arc::new(move || {
+        let _ = wake.lock().unwrap().send(());
+    });
+    let mut view = match tab {
+        Some(tab) => FrondPane::in_tab(frond, wake, tab),
+        None => FrondPane::in_window(frond, wake),
+    };
     view.set_viewport(900.0, 600.0);
     let folder = entry(None, 0, "Field notes", KIND_FOLDER);
     let page = entry(Some(folder.id), 0, "Interviews", KIND_DOCUMENT);

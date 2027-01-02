@@ -1172,6 +1172,7 @@ impl MainView {
         landed: &koru_workspace_host::tasks::Landed,
     ) -> bool {
         let pending = self.pending_task_receipts.pop_front();
+        self.app_task_landed(pending.as_ref().and_then(|(owner, _)| *owner), landed);
         self.each_tab_mut(|tab| {
             if pending
                 .as_ref()
@@ -1500,6 +1501,10 @@ impl MainView {
         };
         let from_launcher = matches!(landing, Some(super::Landing::Saved { .. }));
         let owner = pending.as_ref().and_then(|(owner, _)| *owner);
+        // An app says so itself, where the task was.
+        if self.app_task_failed(owner, command, error, newest) {
+            return true;
+        }
         self.each_tab_mut(|tab| {
             if owner.is_some_and(|owner| tab.id != owner) {
                 return false;

@@ -56,7 +56,7 @@ impl Reader {
     }
 
     /// One pass of the shell's, and what the reader has after it.
-    fn hears(&mut self, view: &FrondView) -> Vec<String> {
+    fn hears(&mut self, view: &FrondPane) -> Vec<String> {
         self.access.observe(view.semantics_revision());
         let poll = self.access.poll();
         assert!(poll.snapshot, "it changed, and nothing was sent");
@@ -252,7 +252,7 @@ fn a_closed_window_lets_go_and_the_frond_opens_again() {
     assert!(Arc::strong_count(&frond.source) < held);
     let (wake, woken) = channel();
     let wake = Mutex::new(wake);
-    f.view = FrondView::new(
+    f.view = FrondPane::in_window(
         frond,
         Arc::new(move || {
             let _ = wake.lock().unwrap().send(());
