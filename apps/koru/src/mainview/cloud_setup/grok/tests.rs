@@ -1165,18 +1165,28 @@ fn a_muse_bot_is_offered_a_pod_that_verified_muse_and_never_one_that_reports_not
 }
 
 #[test]
-fn a_muse_move_names_muse_and_a_model_and_an_agent_that_cannot_move_names_nothing() {
+fn a_muse_move_names_muse_and_its_model_and_an_agent_that_cannot_move_names_nothing() {
     let (mut bot, profile, mut snapshot) = fixture();
     let muse = AiProviderId::parse("agent-muse").unwrap();
     bot.config.model.provider = muse.clone();
     snapshot.conversation.chat.current_model.provider = muse;
 
-    // "Default" is not a model a Muse move can name: the person is sent to
-    // the chat's model picker, as for Antigravity.
+    // A Muse Bot moves with the model its chat has. "Default" is one, as
+    // for Claude, Codex and Grok: a Bot made for the cloud is not sent to
+    // its chat's model picker before it can move.
+    let unnamed = selector(&bot, profile, &snapshot, 0).unwrap();
+    assert!(unnamed.contains(".muse.64656661756c74."), "{unnamed}");
+    // Antigravity still names one.
+    let antigravity = AiProviderId::parse("agent-antigravity").unwrap();
+    bot.config.model.provider = antigravity.clone();
+    snapshot.conversation.chat.current_model.provider = antigravity;
     assert_eq!(
         selector(&bot, profile, &snapshot, 0).err(),
         Some(CHOOSE_MODEL)
     );
+    let muse = AiProviderId::parse("agent-muse").unwrap();
+    bot.config.model.provider = muse.clone();
+    snapshot.conversation.chat.current_model.provider = muse;
     snapshot.conversation.chat.current_model.requested_model = "model-a".into();
     let scoped = selector(&bot, profile, &snapshot, 0).unwrap();
     assert!(scoped.contains(".muse.6d6f64656c2d61."), "{scoped}");

@@ -242,10 +242,15 @@ fn selector(bot: &Bot, profile: Uuid, s: &thread::Snapshot, routines: usize) -> 
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         }))
-        // A move of one of these names a model, never "default". No Pod has
-        // run Muse yet, so nothing shows one starting it without a named
-        // model: it takes the stricter of the existing rules until one does.
-        || (matches!(kind, "antigravity" | "muse") && model == "default")
+        // An Antigravity move names a model, never "default".
+        //
+        // Muse moves with the model its chat has, "default" included, as
+        // Claude, Codex and Grok do. It was held to the stricter rule while
+        // no Pod had run it. That rule sent a Bot made for the cloud to the
+        // model picker of its chat and left the move to be chosen a second
+        // time. A model the Pod cannot start ends the move as `model-failed`
+        // with the Bot still on this device.
+        || (kind == "antigravity" && model == "default")
     {
         return Err(CHOOSE_MODEL);
     }
