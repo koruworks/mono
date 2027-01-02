@@ -3137,6 +3137,8 @@ pub enum Key {
     CloudManageSubscription,
     CloudNotConfigured,
     CloudNotConfiguredBody,
+    CloudMisconfigured,
+    CloudMisconfiguredBody,
     // ------------------------------------------ the context column's Cloud tab
     CloudTabSection,
     CloudTabEmpty,
@@ -7120,7 +7122,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 5248] = [
+    pub const ALL: [Key; 5250] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -9378,6 +9380,8 @@ impl Key {
         Key::CloudManageSubscription,
         Key::CloudNotConfigured,
         Key::CloudNotConfiguredBody,
+        Key::CloudMisconfigured,
+        Key::CloudMisconfiguredBody,
         Key::CloudTabSection,
         Key::CloudTabEmpty,
         Key::CloudTabLoading,
@@ -28237,6 +28241,10 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     // off and that everything local still works.
     Row { key: Key::CloudNotConfigured, en: "Koru Cloud isn’t set up in this build", es: "Koru Cloud no está configurado en esta compilación", pt_br: "O Koru Cloud não está configurado nesta compilação", de: "Koru Cloud ist in diesem Build nicht eingerichtet", fr: "Koru Cloud n’est pas configuré dans cette version", ar: "Koru Cloud غير مُعَدّ في هذا الإصدار", zh_hans: "此版本未设置 Koru Cloud", ja: "このビルドでは Koru Cloud が設定されていません" },
     Row { key: Key::CloudNotConfiguredBody, en: "This build of Koru has no Koru Cloud server, so sign-in and Cloud sync are off. Everything on this device works without them.", es: "Esta compilación de Koru no tiene un servidor de Koru Cloud, así que el inicio de sesión y la sincronización en la nube están desactivados. Todo en este dispositivo funciona sin ellos.", pt_br: "Esta compilação do Koru não tem um servidor do Koru Cloud, então o login e a sincronização na nuvem estão desativados. Tudo neste dispositivo funciona sem eles.", de: "Dieser Koru-Build hat keinen Koru-Cloud-Server, daher sind Anmeldung und Cloud-Sync aus. Alles auf diesem Gerät funktioniert ohne sie.", fr: "Cette version de Koru n’a pas de serveur Koru Cloud : la connexion et la synchronisation cloud sont désactivées. Tout fonctionne sur cet appareil sans elles.", ar: "لا يحتوي هذا الإصدار من Koru على خادم Koru Cloud، لذا فإن تسجيل الدخول ومزامنة السحابة متوقفان. كل شيء على هذا الجهاز يعمل بدونهما.", zh_hans: "此版本的 Koru 没有 Koru Cloud 服务器，因此登录和云同步已关闭。此设备上的所有功能无需它们即可使用。", ja: "このビルドの Koru には Koru Cloud サーバーがないため、ログインとクラウド同期はオフです。このデバイスのすべての機能はそれなしで使えます。" },
+    // A build whose own Koru Cloud settings were refused: the same two
+    // lines for the other reason sign-in is off. No retry changes it.
+    Row { key: Key::CloudMisconfigured, en: "Koru Cloud isn’t set up correctly in this build", es: "Koru Cloud no está bien configurado en esta compilación", pt_br: "O Koru Cloud não está configurado corretamente nesta compilação", de: "Koru Cloud ist in diesem Build nicht richtig eingerichtet", fr: "Koru Cloud n’est pas configuré correctement dans cette version", ar: "Koru Cloud غير مُعَدّ بشكل صحيح في هذا الإصدار", zh_hans: "此版本的 Koru Cloud 设置不正确", ja: "このビルドでは Koru Cloud が正しく設定されていません" },
+    Row { key: Key::CloudMisconfiguredBody, en: "This build’s Koru Cloud settings don’t agree with each other, so sign-in and Cloud sync are off. Everything on this device works without them.", es: "Los ajustes de Koru Cloud de esta compilación no concuerdan entre sí, así que el inicio de sesión y la sincronización en la nube están desactivados. Todo en este dispositivo funciona sin ellos.", pt_br: "As configurações do Koru Cloud desta compilação não concordam entre si, então o login e a sincronização na nuvem estão desativados. Tudo neste dispositivo funciona sem eles.", de: "Die Koru-Cloud-Einstellungen dieses Builds passen nicht zusammen, daher sind Anmeldung und Cloud-Sync aus. Alles auf diesem Gerät funktioniert ohne sie.", fr: "Les réglages Koru Cloud de cette version ne concordent pas entre eux : la connexion et la synchronisation cloud sont désactivées. Tout fonctionne sur cet appareil sans elles.", ar: "إعدادات Koru Cloud في هذا الإصدار لا تتوافق مع بعضها، لذا فإن تسجيل الدخول ومزامنة السحابة متوقفان. كل شيء على هذا الجهاز يعمل بدونهما.", zh_hans: "此版本的 Koru Cloud 设置彼此不一致，因此登录和云同步已关闭。此设备上的所有功能无需它们即可使用。", ja: "このビルドの Koru Cloud 設定が互いに一致していないため、ログインとクラウド同期はオフです。このデバイスのすべての機能はそれなしで使えます。" },
     // -------------------------------------- the context column's Cloud tab
     Row { key: Key::CloudTabSection, en: "Cloud sync", es: "Sincronización en la nube", pt_br: "Sincronização na nuvem", de: "Cloud-Sync", fr: "Synchronisation cloud", ar: "مزامنة السحابة", zh_hans: "云同步", ja: "クラウド同期" },
     Row { key: Key::CloudTabEmpty, en: "No Cloud pass has run for this document yet.", es: "Todavía no se ha ejecutado ningún pase de la nube para este documento.", pt_br: "Nenhuma passagem da nuvem foi executada para este documento ainda.", de: "Für dieses Dokument lief noch kein Cloud-Durchgang.", fr: "Aucun passage cloud n’a encore eu lieu pour ce document.", ar: "لم تُنفَّذ بعد أي جولة سحابية لهذا المستند.", zh_hans: "这份文档还没有运行过云同步。", ja: "このドキュメントではまだクラウドの同期が実行されていません。" },

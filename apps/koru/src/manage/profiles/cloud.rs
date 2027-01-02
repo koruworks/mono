@@ -594,7 +594,7 @@ impl ProfilesController {
     pub fn cloud_message(&self) -> TextKey {
         // Not an outage: there is no Koru Cloud in this build to check.
         if self.account.stage == AccountStage::NotConfigured {
-            return TextKey::CloudNotConfiguredBody;
+            return koru_workspace_host::account_ui::cloud_off_keys(&self.account).1;
         }
         if matches!(
             self.account.stage,
@@ -731,7 +731,9 @@ impl ProfilesController {
             return SyncAvailability::Hidden;
         };
         if self.account.stage == AccountStage::NotConfigured {
-            return SyncAvailability::Disabled(TextKey::CloudNotConfigured);
+            return SyncAvailability::Disabled(
+                koru_workspace_host::account_ui::cloud_off_keys(&self.account).0,
+            );
         }
         if self.account.stage != AccountStage::SignedIn {
             return SyncAvailability::Disabled(TextKey::CloudSyncSignInReason);

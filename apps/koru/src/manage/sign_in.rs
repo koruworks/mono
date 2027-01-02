@@ -159,10 +159,8 @@ impl ManageView {
             // A build with no Koru Cloud has no sign-in to offer, so the row
             // says why there is no button rather than how to use one.
             let hint = if self.c.session_action() == SessionAction::NotConfigured {
-                koru_i18n::t(
-                    crate::format::lang(),
-                    koru_i18n::Key::CloudNotConfiguredBody,
-                )
+                let (_, body) = koru_workspace_host::account_ui::cloud_off_keys(self.c.account());
+                koru_i18n::t(crate::format::lang(), body)
             } else {
                 hint
             };

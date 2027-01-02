@@ -156,6 +156,53 @@ fn a_build_without_koru_cloud_answers_every_account_request_not_configured() {
     ));
 }
 
+/// A build whose own Koru Cloud settings were refused has no account
+/// capability either, and no retry can give it one. Every account request is
+/// answered *set up wrongly*: the not-configured stage, so nothing offers a
+/// sign-in that cannot work, with the reason kept so a surface says which.
+#[test]
+fn refused_cloud_settings_answer_every_account_request_set_up_wrongly() {
+    let mut agent = agent();
+    agent.set_cloud_settings_refused();
+    let connection = ConnectionId(44);
+    let (conn, queue) = Connection::for_test(connection);
+    agent.connections.push(conn);
+    assert!(agent.account.is_none());
+
+    for (id, command) in [
+        (1, koru_agent_wire::AccountCommand::Status),
+        (
+            2,
+            koru_agent_wire::AccountCommand::StartEmailBrowser {
+                locale: "en".into(),
+                ab: None,
+            },
+        ),
+        (3, koru_agent_wire::AccountCommand::Retry),
+    ] {
+        agent.said(
+            connection,
+            id,
+            Request::Account {
+                command,
+                expected_owner_scope: Some(0),
+            },
+            Duration::ZERO,
+        );
+        match queue.try_recv() {
+            Ok(FromAgent::Response {
+                id: answered,
+                body: Response::Account { state },
+            }) => {
+                assert_eq!(answered, id);
+                assert_eq!(state, koru_agent_wire::AccountState::misconfigured());
+            }
+            other => panic!("request {id}: expected the set-up-wrongly state, got {other:?}"),
+        }
+    }
+    assert!(agent.account.is_none(), "nothing started a capability");
+}
+
 #[test]
 fn unit_tests_refuse_the_real_shell_launch_boundary() {
     for inherit_stdio in [false, true] {

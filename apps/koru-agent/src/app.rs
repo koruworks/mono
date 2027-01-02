@@ -557,6 +557,12 @@ pub struct Agent {
     /// account capability answers: *not configured* rather than the
     /// unavailable state a Cloud that exists and failed to start would give.
     cloud_configured: bool,
+    /// Whether this build's own Koru Cloud settings were refused when the
+    /// account capability was built, told by `run`. No retry changes that, so
+    /// an account request is then answered
+    /// [`koru_agent_wire::AccountState::misconfigured`] rather than the
+    /// unavailable state of a Cloud that might come back.
+    cloud_settings_refused: bool,
     account_generations: HashMap<ConnectionId, u64>,
     /// Hosted-deleted Profiles whose recoverable local cleanup is unfinished.
     /// Loaded before the event loop and replayed on every shell `Hello`.
@@ -979,6 +985,7 @@ impl Agent {
             account: None,
             last_account_pushed: None,
             cloud_configured: true,
+            cloud_settings_refused: false,
             account_generations: HashMap::new(),
             pending_profile_cleanup: std::collections::HashSet::new(),
             profile_cleanup_replayed: std::collections::HashSet::new(),
@@ -1100,6 +1107,27 @@ impl Agent {
     /// network attempt.
     pub fn set_cloud_configured(&mut self, configured: bool) {
         self.cloud_configured = configured;
+    }
+
+    /// Record that this build's own Koru Cloud settings were refused. There
+    /// is then no account capability, and never will be in this run, and
+    /// every account request is answered
+    /// [`koru_agent_wire::AccountState::misconfigured`] — locally, with no
+    /// network attempt.
+    pub fn set_cloud_settings_refused(&mut self) {
+        self.cloud_settings_refused = true;
+    }
+
+    /// What this Agent answers an account request it has no capability for:
+    /// *not configured* when the build has no Koru Cloud, *set up wrongly*
+    /// when it has settings that were refused, and otherwise the unavailable
+    /// state of a Cloud that exists and did not start.
+    fn account_without_capability(&self) -> koru_agent_wire::AccountState {
+        if self.cloud_settings_refused {
+            koru_agent_wire::AccountState::misconfigured()
+        } else {
+            koru_agent_wire::AccountState::without_capability(self.cloud_configured)
+        }
     }
 
     /// Re-apply every Profile's remembered Cloud sync choice.
@@ -3530,9 +3558,7 @@ impl Agent {
                         .account
                         .as_ref()
                         .map(crate::account::AccountControl::state)
-                        .unwrap_or_else(|| {
-                            koru_agent_wire::AccountState::without_capability(self.cloud_configured)
-                        });
+                        .unwrap_or_else(|| self.account_without_capability());
                     self.reply(connection, id, Response::Account { state });
                 } else if let Some(control) = &self.account {
                     if expected_owner_scope.is_none()
@@ -3598,9 +3624,7 @@ impl Agent {
                         connection,
                         id,
                         Response::Account {
-                            state: koru_agent_wire::AccountState::without_capability(
-                                self.cloud_configured,
-                            ),
+                            state: self.account_without_capability(),
                         },
                     );
                 }

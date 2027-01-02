@@ -306,13 +306,13 @@ pub fn run(
                             .filter(|value| !value.trim().is_empty())
                     {
                         let policy = koru_account_session::RegionalCredentialPolicy::parse(&value)
-                            .map_err(|_| "account_configuration_invalid")?;
+                            .map_err(|_| koru_agent_wire::AccountState::SETTINGS_REFUSED)?;
                         if issuer != policy.issuance_issuer() {
-                            return Err("account_configuration_invalid");
+                            return Err(koru_agent_wire::AccountState::SETTINGS_REFUSED);
                         }
                         client = client
                             .with_regional_credentials(policy)
-                            .map_err(|_| "account_configuration_invalid")?;
+                            .map_err(|_| koru_agent_wire::AccountState::SETTINGS_REFUSED)?;
                     }
                     let port = crate::enrollment::ProductionPort::new(
                         client.clone(),
@@ -566,7 +566,24 @@ pub fn run(
                     );
                 }
             }
-            Err(code) => tracing::warn!(code, "account capability unavailable"),
+            Err(code) => {
+                tracing::warn!(code, "account capability unavailable");
+                // The build's own Koru Cloud settings were refused. No retry
+                // changes that, so every account request is answered *set up
+                // wrongly* from here on, rather than as an outage a person
+                // would keep trying to get past.
+                if code == koru_agent_wire::AccountState::SETTINGS_REFUSED {
+                    tracing::warn!(
+                        origin = koru_env::name::KORU_PUBLIC_API_ORIGIN,
+                        issuer = koru_env::name::KORU_PUBLIC_API_ISSUER,
+                        rollout = koru_env::name::KORU_PUBLIC_API_CREDENTIAL_ROLLOUT,
+                        "account: this build's Koru Cloud settings were refused; the three must describe one service. Sign-in and Cloud sync are off"
+                    );
+                    if let Ok(mut agent) = agent.lock() {
+                        agent.set_cloud_settings_refused();
+                    }
+                }
+            }
         }
     }
     // `set_event_waker` starts the gateway ensure worker. Install the Agent

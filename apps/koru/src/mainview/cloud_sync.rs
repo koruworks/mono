@@ -111,6 +111,10 @@ pub enum Connection {
     /// outage — there is nothing to connect to — so nothing says *retrying*,
     /// and every row under the Profile says the same, as for `Unavailable`.
     NotConfigured,
+    /// The build has Koru Cloud settings and the Agent refused them
+    /// (`AccountState::cloud_settings_refused`). Stopped like
+    /// `NotConfigured`, and no retry changes it; only the sentence differs.
+    Misconfigured,
     /// Refused, retrying, or no account to connect with. Local content is
     /// still there, and the sentence says so. **Every** workspace row under
     /// the Profile says it — a row whose last pass completed included, which
@@ -138,7 +142,11 @@ impl Connection {
     pub fn of(account: &koru_agent_wire::AccountState, profile_id: &str, refused: bool) -> Self {
         use koru_agent_wire::{AccountStage, CloudConnectionStage};
         if account.stage == AccountStage::NotConfigured {
-            return Self::NotConfigured;
+            return if account.cloud_settings_refused {
+                Self::Misconfigured
+            } else {
+                Self::NotConfigured
+            };
         }
         let row = account
             .cloud_profiles
@@ -192,7 +200,7 @@ impl Connection {
     pub fn is_stopped(self) -> bool {
         matches!(
             self,
-            Self::Unavailable | Self::NotConfigured | Self::AccountProblem
+            Self::Unavailable | Self::NotConfigured | Self::Misconfigured | Self::AccountProblem
         )
     }
 
@@ -202,6 +210,7 @@ impl Connection {
             Self::Syncing => Key::CloudSyncOn,
             Self::WaitingForConsent => Key::CloudConnectionConsent,
             Self::NotConfigured => Key::CloudNotConfigured,
+            Self::Misconfigured => Key::CloudMisconfigured,
             Self::Unavailable => Key::CloudConnectionRetrying,
             Self::AccountProblem => Key::CloudConnectionAccountProblem,
             Self::NeedsUpdate => Key::CloudConnectionUpdateRequired,

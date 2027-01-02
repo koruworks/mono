@@ -1766,6 +1766,11 @@ pub enum AccountStage {
     /// Only a build with no origin sends it, and its desktop is the same
     /// build, so no older reader meets the spelling: an official build always
     /// bakes an origin.
+    ///
+    /// A build whose Koru Cloud settings the Agent refused at start sends it
+    /// too, with [`AccountState::cloud_settings_refused`] set. Sign-in is off
+    /// and nothing retries it for the same reason, and a surface says *isn't
+    /// set up correctly* instead.
     NotConfigured,
     Unavailable,
     SignedOut,
@@ -1819,6 +1824,14 @@ pub struct AccountState {
     /// app reading a newer Agent's state still decodes it.
     #[serde(default)]
     pub cloud_note_limit_paused: bool,
+    /// **This build has Koru Cloud settings and the Agent refused them** at
+    /// start ([`Self::misconfigured`]): its origin, issuer and credential
+    /// rollout do not describe one service. Only ever true beside
+    /// [`AccountStage::NotConfigured`] — sign-in is off either way, and this
+    /// says which sentence is true. Absent from an older Agent's state, which
+    /// reads as false.
+    #[serde(default)]
+    pub cloud_settings_refused: bool,
 }
 
 /// Nonsecret process-local routing and durable account discovery. Display names
@@ -2344,16 +2357,35 @@ impl Default for AccountState {
             failure_code: None,
             session_checked_at_millis: None,
             cloud_note_limit_paused: false,
+            cloud_settings_refused: false,
         }
     }
 }
 
 impl AccountState {
+    /// The code an Agent logs when it refuses this build's own Koru Cloud
+    /// settings. It is the one start failure no retry can change, and the
+    /// only one answered with [`Self::misconfigured`].
+    pub const SETTINGS_REFUSED: &'static str = "account_configuration_invalid";
+
     /// The whole state of a build with no Koru Cloud: [`AccountStage::NotConfigured`],
     /// no capability, and no failure — nothing went wrong.
     pub fn not_configured() -> Self {
         Self {
             stage: AccountStage::NotConfigured,
+            ..Self::default()
+        }
+    }
+
+    /// The whole state of a build whose Koru Cloud settings the Agent
+    /// refused at start. [`AccountStage::NotConfigured`] like a build with no
+    /// Koru Cloud, so every surface turns sign-in off and nothing is retried,
+    /// with [`Self::cloud_settings_refused`] set so a surface says *isn't set
+    /// up correctly* rather than *isn't set up*.
+    pub fn misconfigured() -> Self {
+        Self {
+            stage: AccountStage::NotConfigured,
+            cloud_settings_refused: true,
             ..Self::default()
         }
     }

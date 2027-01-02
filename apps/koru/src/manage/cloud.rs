@@ -596,10 +596,19 @@ impl ManageView {
         let account = self.c.account();
         match account.stage {
             // The Google Docs importer's words for the same situation, beside
-            // the thing that cannot be used.
+            // the thing that cannot be used. Settings that were refused are
+            // the other situation, and get their own line.
             AccountStage::NotConfigured => (
                 NOT_SIGNED_IN.to_owned(),
-                koru_i18n::t(crate::format::lang(), TextKey::NotSetUpInThisBuild).to_owned(),
+                koru_i18n::t(
+                    crate::format::lang(),
+                    if account.cloud_settings_refused {
+                        TextKey::CloudMisconfigured
+                    } else {
+                        TextKey::NotSetUpInThisBuild
+                    },
+                )
+                .to_owned(),
             ),
             AccountStage::SignedIn => {
                 // The email, or plain *Signed in* — never the tail of an
@@ -984,7 +993,8 @@ impl ManageView {
     /// its Cloud sync stands, in today's words (decision 8).
     fn sync_sub_line(&self, profile: &ProfileSummary, signed_in: bool, on: bool) -> String {
         if self.cloud_not_configured() {
-            return koru_i18n::t(crate::format::lang(), TextKey::CloudNotConfigured).to_owned();
+            let (title, _) = koru_workspace_host::account_ui::cloud_off_keys(self.c.account());
+            return koru_i18n::t(crate::format::lang(), title).to_owned();
         }
         if !signed_in {
             return NOT_SIGNED_IN.to_owned();

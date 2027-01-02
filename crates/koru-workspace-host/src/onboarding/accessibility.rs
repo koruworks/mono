@@ -875,14 +875,8 @@ impl OnboardingView {
         // A build with no Koru Cloud: the note in place of the sign-in
         // choices, then the one way in. Exactly what is drawn.
         if let Some(note) = layout.cloud_note {
-            children.push(
-                label(
-                    cx.at(parts::NOTE),
-                    t(cx.lang, Key::CloudNotConfigured),
-                    note,
-                )
-                .with_value(t(cx.lang, Key::CloudNotConfiguredBody)),
-            );
+            let words = self.cloud_note();
+            children.push(label(cx.at(parts::NOTE), words.title, note).with_value(words.body));
             children.push(button(
                 cx.at(parts::CONTINUE_OFFLINE),
                 t(cx.lang, Key::A11yFirstRunContinueWithoutAccount),

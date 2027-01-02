@@ -2122,12 +2122,14 @@ impl OnboardingView {
         self.account_state.stage != koru_agent_wire::AccountStage::NotConfigured
     }
 
-    /// What the welcome says in place of the sign-in choices when there is no
-    /// Koru Cloud, in the reader's language.
+    /// What the welcome says in place of the sign-in choices when Koru Cloud
+    /// is off in this build — it has none, or its settings were refused — in
+    /// the reader's language.
     fn cloud_note(&self) -> welcome::CloudNote<'static> {
+        let (title, body) = crate::account_ui::cloud_off_keys(&self.account_state);
         welcome::CloudNote {
-            title: koru_i18n::t(self.language, koru_i18n::Key::CloudNotConfigured),
-            body: koru_i18n::t(self.language, koru_i18n::Key::CloudNotConfiguredBody),
+            title: koru_i18n::t(self.language, title),
+            body: koru_i18n::t(self.language, body),
         }
     }
 

@@ -798,6 +798,45 @@ fn a_build_without_koru_cloud_says_so_and_offers_no_sign_in() {
     assert_eq!(view.c.take_request(), None);
 }
 
+/// Settings that were refused turn sign-in off like a build with no Koru
+/// Cloud, and every line that said *isn't set up* says *isn't set up
+/// correctly* instead.
+#[test]
+fn refused_cloud_settings_say_set_up_wrongly_and_offer_no_sign_in() {
+    use koru_i18n::{Key, t};
+    let lang = crate::format::lang();
+    let mut c = ProfilesController::new();
+    c.clear_pending();
+    *c.profiles_mut() = vec![profile("Work", Some(ACCOUNT)), profile("Scratch", None)];
+    *c.account_mut() = AccountState::misconfigured();
+    let view = on_cloud(c);
+
+    let laid = cloud(&view).clone();
+    assert!(laid.unreachable.is_none(), "not an outage");
+    assert_eq!(
+        laid.subscription
+            .text
+            .as_ref()
+            .map(|(_, text)| text.as_str()),
+        Some(t(lang, Key::CloudMisconfiguredBody))
+    );
+    assert_eq!(laid.account.hint, t(lang, Key::CloudMisconfigured));
+    assert_eq!(laid.rows.len(), 2);
+    for row in &laid.rows {
+        assert_eq!(row.sub_text, t(lang, Key::CloudMisconfigured));
+        assert!(row.toggle.is_none());
+        assert!(
+            view.laid
+                .placed(Control::ProfileSignIn(row.profile))
+                .is_none()
+        );
+    }
+    for control in [Control::Accounts, Control::CloudPrimary] {
+        assert!(view.laid.placed(control).is_none(), "{control:?}");
+    }
+    assert!(!view.c.cloud_actionable());
+}
+
 // ------------------------------------------------------------- attention
 
 fn unreachable() -> ManageView {

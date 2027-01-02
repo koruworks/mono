@@ -1283,6 +1283,30 @@ fn a_build_without_koru_cloud_says_not_configured_not_unavailable() {
     assert_eq!(AccountState::default().stage, AccountStage::Unavailable);
 }
 
+#[test]
+fn refused_cloud_settings_are_not_configured_with_the_reason_kept() {
+    let state = AccountState::misconfigured();
+    assert_eq!(state.stage, AccountStage::NotConfigured);
+    assert!(state.cloud_settings_refused);
+    assert!(json(&state).contains(r#""cloud_settings_refused":true"#));
+    assert_eq!(
+        serde_json::from_str::<AccountState>(&json(&state)).unwrap(),
+        state
+    );
+    // It is not a failure to retry, and there is no capability.
+    assert_eq!(state.failure_code, None);
+    assert_eq!(state.retry_at_millis, None);
+    assert!(!state.capability);
+
+    // A build with no Koru Cloud is the other sentence, and so is the state
+    // of an older Agent, which has no such field.
+    let none = AccountState::not_configured();
+    assert!(!none.cloud_settings_refused);
+    let older = json(&none).replace(r#","cloud_settings_refused":false"#, "");
+    assert!(!older.contains("cloud_settings_refused"));
+    assert_eq!(serde_json::from_str::<AccountState>(&older).unwrap(), none);
+}
+
 /// The CLI conversation: every stage, every choice, and a row with every
 /// optional field populated — so a spelling that moves is caught in the round
 /// trip rather than surviving as a `None`.

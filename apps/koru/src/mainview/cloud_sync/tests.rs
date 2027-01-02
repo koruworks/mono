@@ -398,6 +398,30 @@ fn a_refusal_koru_cloud_worded_is_not_told_as_an_outage() {
     );
 }
 
+/// **A build whose Koru Cloud settings were refused is not an outage
+/// either**, and it is not the build with no Koru Cloud. Every reader of
+/// [`Connection::of`] says *isn’t set up correctly*, and the rows under it
+/// treat it as stopped.
+#[test]
+fn refused_cloud_settings_read_as_set_up_wrongly_everywhere() {
+    use koru_agent_wire::AccountState;
+    let account = AccountState::misconfigured();
+    for refused in [false, true] {
+        assert_eq!(
+            Connection::of(&account, "p1", refused),
+            Connection::Misconfigured
+        );
+    }
+    let connection = Connection::Misconfigured;
+    assert!(connection.is_stopped());
+    assert_eq!(
+        connection.sentence(Lang::En),
+        "Koru Cloud isn’t set up correctly in this build"
+    );
+    assert_ne!(connection.key(), Connection::NotConfigured.key());
+    assert_ne!(connection.key(), Connection::Unavailable.key());
+}
+
 /// **A build with no Koru Cloud is not an outage.** Every reader of
 /// [`Connection::of`] says *isn't set up in this build* — never *unavailable*
 /// or *retrying* — and the rows under it treat it as stopped.

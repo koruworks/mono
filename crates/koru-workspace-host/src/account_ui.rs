@@ -189,7 +189,7 @@ pub fn project_for_lang(
 ) -> Surface {
     use koru_i18n::{Key, t};
     if state.stage == AccountStage::NotConfigured {
-        return not_configured(lang);
+        return not_configured(state, lang);
     }
     if state.failure_code.as_deref() == Some("account_repair_identity_mismatch") {
         let mut surface = Surface::new(
@@ -319,7 +319,7 @@ pub fn project_for_lang(
     }
 
     match state.stage {
-        AccountStage::NotConfigured => not_configured(lang),
+        AccountStage::NotConfigured => not_configured(state, lang),
         AccountStage::Unavailable | AccountStage::Failed => unavailable(),
         // The email journey draws its own code and password screens; this
         // surface describes the account, and there is not one yet.
@@ -356,15 +356,31 @@ pub fn project_for_lang(
         }
     }
 }
-/// A build with no Koru Cloud: what is off and that local work is not, and
-/// no *Try again* — a retry would only ask again for a server that does not
-/// exist. *Continue offline* is the one way on.
-pub fn not_configured(lang: koru_i18n::Lang) -> Surface {
-    use koru_i18n::{Key, t};
+/// The title and the body for a build whose Koru Cloud is off, by why: it
+/// has none, or it has settings the Agent refused at start
+/// (`AccountState::cloud_settings_refused`). Every surface that says either
+/// takes its words from here, so no two of them tell the two apart
+/// differently.
+pub fn cloud_off_keys(state: &AccountState) -> (koru_i18n::Key, koru_i18n::Key) {
+    use koru_i18n::Key;
+    if state.cloud_settings_refused {
+        (Key::CloudMisconfigured, Key::CloudMisconfiguredBody)
+    } else {
+        (Key::CloudNotConfigured, Key::CloudNotConfiguredBody)
+    }
+}
+
+/// A build whose Koru Cloud is off, because it has none or because its
+/// settings were refused: what is off and that local work is not, and no
+/// *Try again* — a retry would only ask again for a server that does not
+/// exist, or with the settings that were refused. *Continue offline* is the
+/// one way on.
+pub fn not_configured(state: &AccountState, lang: koru_i18n::Lang) -> Surface {
+    let (title, body) = cloud_off_keys(state);
     Surface::new(
         SurfaceKind::NotConfigured,
-        t(lang, Key::CloudNotConfigured),
-        t(lang, Key::CloudNotConfiguredBody),
+        koru_i18n::t(lang, title),
+        koru_i18n::t(lang, body),
         vec![Action::ContinueOffline],
     )
 }
@@ -533,6 +549,31 @@ mod tests {
         // Not the can't-connect surface it used to fall through to.
         assert_ne!(project(&state, None).title, unavailable().title);
         assert!(unavailable().actions.contains(&Action::Retry));
+    }
+
+    #[test]
+    fn refused_cloud_settings_say_set_up_wrongly_and_offer_no_retry() {
+        let state = AccountState::misconfigured();
+        for lang in koru_i18n::Lang::ALL {
+            let surface = project_for_lang(&state, Some("Work"), lang);
+            assert_eq!(surface.kind, SurfaceKind::NotConfigured);
+            assert_eq!(
+                surface.title,
+                koru_i18n::t(lang, koru_i18n::Key::CloudMisconfigured)
+            );
+            assert_eq!(
+                surface.body,
+                koru_i18n::t(lang, koru_i18n::Key::CloudMisconfiguredBody)
+            );
+            assert_eq!(surface.actions, vec![Action::ContinueOffline]);
+            assert!(!surface.automatic_retry);
+            assert!(!surface.terminal);
+        }
+        // Not the sentence of a build that has no Koru Cloud at all.
+        assert_ne!(
+            project(&state, None).title,
+            project(&AccountState::not_configured(), None).title
+        );
     }
 
     #[test]
