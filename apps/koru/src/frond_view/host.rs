@@ -24,6 +24,9 @@ pub(crate) struct WindowFrame {
     /// asked for.
     pub leaving: bool,
     pub outgoing: Option<WindowRequest>,
+    /// The window is one of the person's own apps', started with `--app`:
+    /// what it keeps beside the app.
+    pub app: Option<Box<crate::apps::window::AppFrame>>,
 }
 
 /// A pane in one of Koru's tabs.

@@ -309,18 +309,3 @@ fn a_wheel_moves_the_list_and_never_above_its_top() {
     list.scroll_by(500.0);
     assert_eq!(list.scroll, 0.0);
 }
-
-#[test]
-fn the_mark_is_read_on_any_color() {
-    assert_eq!(
-        on_color(0x2F, 0x6F, 0xED),
-        on_color(0, 0, 0),
-        "white on a dark color"
-    );
-    assert_eq!(
-        on_color(0xFF, 0xF2, 0x7A),
-        on_color(0xFF, 0xFF, 0xFF),
-        "dark on a light one"
-    );
-    assert_ne!(on_color(0, 0, 0), on_color(0xFF, 0xFF, 0xFF));
-}

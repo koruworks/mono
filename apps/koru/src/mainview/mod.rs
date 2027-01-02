@@ -5078,9 +5078,11 @@ impl MainView {
     /// Read off the tab's root rather than its kind so this stays a question
     /// about the tab, not about the document.
     fn is_poppable(&self, i: usize) -> bool {
-        self.tabs()
-            .get(i)
-            .is_some_and(|t| t.draft.is_none() && t.view.pops_out())
+        self.app_pops_out(i)
+            || self
+                .tabs()
+                .get(i)
+                .is_some_and(|t| t.draft.is_none() && t.view.pops_out())
     }
 
     /// Whether tab `i` travels between panes: torn off its strip, dropped into
@@ -5241,6 +5243,10 @@ impl MainView {
     }
 
     fn pop_out(&mut self, i: usize) -> bool {
+        // An app goes to a program of its own, not to a document window.
+        if self.app_pops_out(i) {
+            return self.pop_out_app(i);
+        }
         let Some(node) = self.tabs().get(i).and_then(|t| t.view.root()) else {
             return false;
         };

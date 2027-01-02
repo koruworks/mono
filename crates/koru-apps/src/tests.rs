@@ -588,3 +588,97 @@ fn only_what_could_be_a_manifests_id_is_an_apps_id() {
         assert!(AppId::parse(bad).is_none(), "{bad}");
     }
 }
+
+// ------------------------------------------------- a window of the app's own
+
+const WORKSPACE: &str = "0b5c1d7e-2a64-4c0f-9d3b-6f1e8a7c5d42";
+
+#[test]
+fn the_workspace_a_pin_opens_is_the_one_last_kept() {
+    let (store, disk) = store();
+    store.create(&id(1), draft("Morning", "one"), 1).unwrap();
+    assert_eq!(store.last_workspace(&id(1)), None);
+
+    store.set_last_workspace(&id(1), WORKSPACE).unwrap();
+    assert_eq!(store.last_workspace(&id(1)).as_deref(), Some(WORKSPACE));
+    assert!(disk.has(&store.dir(&id(1)).join(LAST_WORKSPACE)));
+
+    let other = "11111111-2222-4333-8444-555555555555";
+    store.set_last_workspace(&id(1), other).unwrap();
+    assert_eq!(store.last_workspace(&id(1)).as_deref(), Some(other));
+    // Not a save: the app is as it was, and so is what is listed.
+    assert_eq!(store.read(&id(1)).unwrap().record.revision, 1);
+    assert_eq!(names(&store), ["Morning"]);
+}
+
+#[test]
+fn what_is_not_an_id_is_never_kept_or_read_as_a_workspace() {
+    let (store, disk) = store();
+    store.create(&id(1), draft("Morning", "one"), 1).unwrap();
+    for bad in ["", "\" --root C:\\", "a b", "../x", &"a".repeat(65)] {
+        assert!(store.set_last_workspace(&id(1), bad).is_err(), "{bad:?}");
+    }
+    assert_eq!(store.last_workspace(&id(1)), None);
+    // Written by hand, or by something that is not Koru.
+    disk.put(
+        store.dir(&id(1)).join(LAST_WORKSPACE),
+        "x\" --frond C:\\elsewhere",
+    );
+    assert_eq!(store.last_workspace(&id(1)), None);
+    disk.put(
+        store.dir(&id(1)).join(LAST_WORKSPACE),
+        format!("{WORKSPACE}\r\n"),
+    );
+    assert_eq!(store.last_workspace(&id(1)).as_deref(), Some(WORKSPACE));
+}
+
+#[test]
+fn a_deleted_app_is_not_made_again_by_its_open_window() {
+    let (store, disk) = store();
+    store.create(&id(1), draft("Morning", "one"), 1).unwrap();
+    store.remove(&id(1)).unwrap();
+
+    assert_eq!(
+        store.set_last_workspace(&id(1), WORKSPACE),
+        Err(StoreError::Missing)
+    );
+    assert_eq!(
+        store.put_icon(&id(1), "0a1b2c3d", b"ico"),
+        Err(StoreError::Missing)
+    );
+    assert!(
+        disk.paths()
+            .iter()
+            .all(|path| !path.starts_with(store.dir(&id(1)))),
+        "nothing was written where the app was"
+    );
+}
+
+#[test]
+fn a_picture_is_written_once_and_another_look_is_another_file() {
+    let (store, disk) = store();
+    store.create(&id(1), draft("Morning", "one"), 1).unwrap();
+    assert!(!store.has_icon(&id(1), "0a1b2c3d"));
+
+    let first = store.put_icon(&id(1), "0a1b2c3d", b"first").unwrap();
+    assert_eq!(first, store.dir(&id(1)).join("icon-0a1b2c3d.ico"));
+    assert!(store.has_icon(&id(1), "0a1b2c3d"));
+    // A pin names this file, so it is never written over.
+    assert_eq!(
+        store.put_icon(&id(1), "0a1b2c3d", b"again"),
+        Ok(first.clone())
+    );
+    assert_eq!(disk.read(&first).unwrap(), b"first");
+
+    let second = store.put_icon(&id(1), "ffee0011", b"second").unwrap();
+    assert_ne!(first, second);
+    assert!(disk.has(&first), "the earlier picture is still there");
+
+    for bad in ["", "../x", "zz", &"a".repeat(33)] {
+        assert_eq!(store.icon_path(&id(1), bad), None, "{bad:?}");
+    }
+    // Beside the record and no part of a version: a save leaves it alone.
+    store.save(&id(1), 1, scripts("two"), 2).unwrap();
+    assert!(disk.has(&first) && disk.has(&second));
+    assert_eq!(names(&store), ["Morning"]);
+}

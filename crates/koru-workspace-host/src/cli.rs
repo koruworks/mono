@@ -66,6 +66,12 @@ pub enum Command {
     /// `--frond-check <dir>`: run the Frond in this folder with no window and
     /// no workspace, print what is wrong with it, and exit.
     FrondCheck(PathBuf),
+    /// `--app <id>`: open one of the person's own apps in a window of its
+    /// own, on the workspace the line names or the one it was last used with.
+    ///
+    /// The id is carried as written. Whether it names an app is for the
+    /// program that keeps apps to say; this parser has no list of them.
+    App(String),
 }
 
 /// What a `--ui` launch was given: everything the Lab reads from the command
@@ -349,6 +355,20 @@ const FLAGS: &[Flag] = &[
         ],
     },
     Flag {
+        name: APP_FLAG,
+        short: None,
+        value: Value::Required,
+        args: "--app <id>",
+        help: &[
+            "Open one of your apps in a window of its own, by its id. Needs",
+            "KORU_ENABLE_FROND=1 and --store-profile. Without --workspace it",
+            "opens the workspace the app was last used with. May be given",
+            "with --root, --profile, --store-profile, --workspace,",
+            "--pick-profile, --peer, --window-size and --no-search; any other",
+            "option is refused.",
+        ],
+    },
+    Flag {
         name: FROND_CHECK_FLAG,
         short: None,
         value: Value::Required,
@@ -453,6 +473,16 @@ pub enum Why {
     /// The folder `--frond` named holds no Frond this build can open. Carries
     /// the runtime's own account of which file and field.
     FrondInvalid(String),
+    /// Something `--app` cannot be combined with: another kind of launch, a
+    /// one-shot command, or a file to open.
+    NotWithApp,
+    /// `--app` given twice. A window shows one app.
+    RepeatedApp,
+    /// `--app`, handed to a program that opens no app's window.
+    AppUnsupported,
+    /// `--app` with something that cannot be an app's id, or without the
+    /// profile whose app it is. Carries what was missing.
+    AppInvalid(String),
 }
 
 impl Rejected {
@@ -510,6 +540,19 @@ impl Rejected {
                 self.arg, self.arg
             ),
             Why::FrondInvalid(what) => format!("`{}` cannot open that folder: {what}", self.arg),
+            Why::NotWithApp => format!(
+                "`{}` cannot be combined with `{APP_FLAG}` - an app's window opens a \
+                 workspace, and takes only the options that say which",
+                self.arg
+            ),
+            Why::RepeatedApp => {
+                format!("`{}` was given more than once - give it once", self.arg)
+            }
+            Why::AppUnsupported => format!(
+                "`{}` is not supported by this program - use `koru {} <id>`",
+                self.arg, self.arg
+            ),
+            Why::AppInvalid(what) => format!("`{}` cannot open that app: {what}", self.arg),
         }
     }
 
@@ -551,6 +594,28 @@ impl Rejected {
     /// `--frond` naming a folder with no Frond that can be opened.
     pub fn frond_invalid(what: String) -> Self {
         Self::frond(Why::FrondInvalid(what))
+    }
+
+    fn app(why: Why) -> Self {
+        Self {
+            arg: APP_FLAG.to_string(),
+            why,
+        }
+    }
+
+    /// `--app`, while the build has apps switched off.
+    pub fn app_disabled() -> Self {
+        Self::app(Why::FrondDisabled)
+    }
+
+    /// `--app`, refused by a program that opens no app's window.
+    pub fn app_unsupported() -> Self {
+        Self::app(Why::AppUnsupported)
+    }
+
+    /// `--app` that names nothing an app could be, or says too little.
+    pub fn app_invalid(what: impl Into<String>) -> Self {
+        Self::app(Why::AppInvalid(what.into()))
     }
 
     /// Say it, then show what is accepted. Both go to stderr: this path always
@@ -617,6 +682,7 @@ where
     let mut window_size = None;
     let mut frond = None;
     let mut frond_check = None;
+    let mut app = None;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -729,6 +795,7 @@ where
                     frond_check = dir;
                 }
             }
+            APP_FLAG => app = value,
             _ => {}
         }
         seen.push(flag.name);
@@ -769,6 +836,16 @@ where
             });
         }
         return Ok(Command::Frond(frond));
+    }
+    if let Some(app) = app {
+        beside_allows(&seen, APP_FLAG, Why::NotWithApp, Why::RepeatedApp)?;
+        if let Some(path) = path {
+            return Err(Rejected {
+                arg: path.to_string_lossy().into_owned(),
+                why: Why::NotWithApp,
+            });
+        }
+        return Ok(Command::App(app));
     }
     if path.is_some()
         && let Some(flag) = other_launch
@@ -847,8 +924,12 @@ const FROND_FLAG: &str = "--frond";
 /// The flag that tries one without a window.
 const FROND_CHECK_FLAG: &str = "--frond-check";
 
-/// What may stand beside `--frond`: the options that say which workspace to
-/// open and how large. Everything else asks for a different launch.
+/// The flag that opens one of the person's own apps in its own window.
+const APP_FLAG: &str = "--app";
+
+/// What may stand beside `--frond`, and beside `--app`: the options that say
+/// which workspace to open and how large. Everything else asks for a
+/// different launch.
 const BESIDE_FROND: [&str; 8] = [
     "--root",
     "--profile",
@@ -863,17 +944,31 @@ const BESIDE_FROND: [&str; 8] = [
 /// Refuse a `--frond` line that also asks for something else, quoting the
 /// first flag that does not belong.
 fn frond_allows(seen: &[&'static str]) -> Result<(), Rejected> {
+    beside_allows(seen, FROND_FLAG, Why::NotWithFrond, Why::RepeatedFrond)
+}
+
+/// The rule `--frond` and `--app` share: the line says which window, and
+/// otherwise only which workspace and how large.
+fn beside_allows(
+    seen: &[&'static str],
+    flag: &'static str,
+    not_with: Why,
+    repeated: Why,
+) -> Result<(), Rejected> {
     if let Some(conflict) = seen
         .iter()
-        .find(|name| **name != FROND_FLAG && !BESIDE_FROND.contains(name))
+        .find(|name| **name != flag && !BESIDE_FROND.contains(name))
     {
         return Err(Rejected {
             arg: conflict.to_string(),
-            why: Why::NotWithFrond,
+            why: not_with,
         });
     }
-    if seen.iter().filter(|name| **name == FROND_FLAG).count() > 1 {
-        return Err(Rejected::frond(Why::RepeatedFrond));
+    if seen.iter().filter(|name| **name == flag).count() > 1 {
+        return Err(Rejected {
+            arg: flag.to_string(),
+            why: repeated,
+        });
     }
     Ok(())
 }
@@ -1241,6 +1336,97 @@ mod tests {
         assert_eq!(
             parse(argv(&["--frond", "a", "--ui"])).unwrap_err().why,
             Why::NotWithUi
+        );
+    }
+
+    #[test]
+    fn an_app_launch_keeps_its_id_and_the_workspace_options() {
+        let app = || Command::App("app-0123".into());
+        assert_eq!(parse(argv(&["--app", "app-0123"])), Ok(app()));
+        assert_eq!(parse(argv(&["--app=app-0123"])), Ok(app()));
+        let profile = koru_core::ProfileId::new();
+        let workspace = koru_core::WorkspaceId::new();
+        let line = argv(&[
+            "--app",
+            "app-0123",
+            "--store-profile",
+            &profile.to_storage(),
+            "--workspace",
+            &workspace.to_storage(),
+            "--root",
+            "D:/tmp/root",
+            "--window-size",
+            "1024x768",
+        ]);
+        assert_eq!(parse(line.clone()), Ok(app()));
+        assert_eq!(store_profile_from(line.clone()), Some(profile));
+        assert_eq!(workspace_from(line.clone()), Some(workspace));
+        assert_eq!(root_from(line), Some(PathBuf::from("D:/tmp/root")));
+    }
+
+    #[test]
+    fn an_app_launch_refuses_every_other_kind_of_launch_in_either_order() {
+        for flag in FLAGS {
+            // These answer for themselves, before `--app` is asked.
+            if flag.name == APP_FLAG
+                || flag.name == FROND_FLAG
+                || flag.name == UI_FLAG
+                || flag.name == FROND_CHECK_FLAG
+                || matches!(flag.name, "--help" | "--version")
+            {
+                continue;
+            }
+            let mut tokens = vec![flag.name];
+            match flag.value {
+                Value::Required if flag.name == WINDOW_SIZE_FLAG => tokens.push("1024x768"),
+                Value::Required => tokens.push("x"),
+                _ => {}
+            }
+            let before = [tokens.clone(), vec!["--app", "a"]].concat();
+            let after = [vec!["--app", "a"], tokens].concat();
+            for line in [before, after] {
+                match parse(argv(&line)) {
+                    Ok(command) => {
+                        assert!(BESIDE_FROND.contains(&flag.name), "{line:?} was accepted");
+                        assert_eq!(command, Command::App("a".into()));
+                    }
+                    Err(bad) => {
+                        assert!(!BESIDE_FROND.contains(&flag.name), "{line:?} was refused");
+                        assert_eq!((bad.arg.as_str(), &bad.why), (flag.name, &Why::NotWithApp));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_app_launch_takes_one_app_and_no_file_or_folder_of_script() {
+        let bad = parse(argv(&["--app", "a", "--app", "b"])).unwrap_err();
+        assert_eq!((bad.arg.as_str(), &bad.why), ("--app", &Why::RepeatedApp));
+        let bad = parse(argv(&["--app", "a", "notes.md"])).unwrap_err();
+        assert_eq!((bad.arg.as_str(), &bad.why), ("notes.md", &Why::NotWithApp));
+        assert_eq!(parse(argv(&["--app"])).unwrap_err().why, Why::MissingValue);
+        // One window is described one way.
+        for line in [
+            ["--app", "a", "--frond", "lab"],
+            ["--frond", "lab", "--app", "a"],
+        ] {
+            let bad = parse(argv(&line)).unwrap_err();
+            assert_eq!((bad.arg.as_str(), &bad.why), ("--app", &Why::NotWithFrond));
+        }
+        assert_eq!(
+            parse(argv(&["--app", "a", "--ui"])).unwrap_err().why,
+            Why::NotWithUi
+        );
+        assert!(
+            Rejected::app_invalid("no profile")
+                .message()
+                .contains("no profile")
+        );
+        assert!(
+            Rejected::app_disabled()
+                .message()
+                .contains("KORU_ENABLE_FROND")
         );
     }
 

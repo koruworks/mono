@@ -130,6 +130,97 @@ struct Manager {
     /// `--frond`: this process is one window described by a script, and
     /// nothing it does to its window is remembered for the profile.
     frond: Option<frond_view::Frond>,
+    /// `--app`: that window is one of the person's own apps', for one
+    /// workspace. `frond` is then the app.
+    app: Option<AppOpening>,
+}
+
+/// What `--app` was found to mean, before anything else was started.
+struct AppOpening {
+    launch: apps::window::Launch,
+    shelf: apps::Shelf,
+    /// The app's record as it was read then, where it could be.
+    entry: Option<apps::Entry>,
+    /// Where the window's place on the screen is remembered: each app its
+    /// own, so a small app does not open at the size of a large one.
+    slot: &'static str,
+}
+
+impl AppOpening {
+    /// Read the line that asked for an app's own window. Ends the process
+    /// where the line cannot be acted on, and where another process already
+    /// shows this app for this workspace: that window comes forward.
+    fn read(id: &str) -> Self {
+        use koru_workspace_host::cli;
+        let refuse = |bad: cli::Rejected| -> ! {
+            bad.report(&cli::program_name());
+            std::process::exit(2)
+        };
+        if !koru_features::frond() {
+            refuse(cli::Rejected::app_disabled());
+        }
+        let Some(app) = apps::AppId::parse(id) else {
+            refuse(cli::Rejected::app_invalid("that is not an app's id"));
+        };
+        let Some(profile) = cli::store_profile_from_args() else {
+            refuse(cli::Rejected::app_invalid(
+                "it needs --store-profile <id>, the profile whose app it is",
+            ));
+        };
+        let Some(root) = apps_root() else {
+            refuse(cli::Rejected::app_invalid(
+                "Koru could not find where apps are kept",
+            ));
+        };
+        let store = apps::store_at(&root, profile);
+        let entry = store.read(&app).ok();
+        // The line's own workspace, or for the pin the one used last.
+        let workspace = cli::workspace_from_args().or_else(|| {
+            store
+                .last_workspace(&app)
+                .and_then(|id| koru_core::WorkspaceId::parse(&id))
+        });
+        let channel = cli::root_from_args().map(|root| std::path::absolute(&root).unwrap_or(root));
+        let launch = apps::window::Launch {
+            app,
+            profile,
+            workspace,
+            root: channel,
+        };
+        if let Some(workspace) = workspace {
+            let key = launch.claim(workspace);
+            if !apps::window::single::claim(&key) {
+                // The other process may still be making its window.
+                for _ in 0..40 {
+                    if apps::window::single::bring_forward(&key) {
+                        std::process::exit(0);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(75));
+                }
+                // It never showed one: it is ending. This one opens.
+            }
+        }
+        let shelf = apps::Shelf::default();
+        shelf.put(Some(store));
+        // Once for the process, and the process is one window.
+        let slot: &'static str = Box::leak(format!("app-{}", launch.app).into_boxed_str());
+        Self {
+            launch,
+            shelf,
+            entry,
+            slot,
+        }
+    }
+
+    /// The app, as the window runs it. An app that is not there has no
+    /// name of its own, and the window says that it was deleted.
+    fn frond(&self) -> frond_view::Frond {
+        let name = self
+            .entry
+            .as_ref()
+            .map_or("Koru", |entry| entry.record.name.as_str());
+        apps::frond(&self.shelf, &self.launch.app, name)
+    }
 }
 
 impl Manager {
@@ -147,6 +238,17 @@ impl Manager {
                 let _ = proxy.send_event(koru_workspace_host::app::Wake::Workspaces);
             }
         });
+        if let Some(app) = &self.app {
+            let frame = apps::window::AppFrame::new(
+                app.launch.clone(),
+                app.shelf.clone(),
+                wake.clone(),
+                app.entry.as_ref(),
+            );
+            return Some(ManagerView::Frond(Box::new(
+                frond_view::FrondPane::in_app_window(frond, wake, frame),
+            )));
+        }
         Some(ManagerView::Frond(Box::new(
             frond_view::FrondPane::in_window(frond, wake),
         )))
@@ -176,7 +278,14 @@ impl Manager {
 
 impl Host for Manager {
     fn window_geometry_slot(&self) -> Option<&'static str> {
-        self.frond.as_ref().map(|_| "frond")
+        match &self.app {
+            Some(app) => Some(app.slot),
+            None => self.frond.as_ref().map(|_| "frond"),
+        }
+    }
+
+    fn launch_workspace(&self) -> Option<koru_core::WorkspaceId> {
+        self.app.as_ref()?.launch.workspace
     }
 
     fn ephemeral_profile_session(&self) -> bool {
@@ -907,6 +1016,13 @@ fn main() {
     };
     // A Frond is read and judged here, before a Store, an Agent or a window:
     // a folder that is not one costs a sentence and nothing else.
+    // One of the person's own apps in a window of its own is judged here
+    // too, and for the same reason: an id that names nothing, or a window
+    // that is open already, costs no Store and no Agent.
+    let app = match &command {
+        koru_workspace_host::cli::Command::App(id) => Some(AppOpening::read(id)),
+        _ => None,
+    };
     let frond = match &command {
         koru_workspace_host::cli::Command::Frond(dir) => match frond_view::load(dir) {
             Ok(frond) => Some(frond),
@@ -915,7 +1031,7 @@ fn main() {
                 std::process::exit(2);
             }
         },
-        _ => None,
+        _ => app.as_ref().map(AppOpening::frond),
     };
     // The element layer's fixture theme, in a build that has it: chosen here,
     // before the host resolves the preference, and pinned so neither the
@@ -940,6 +1056,7 @@ fn main() {
         koru_workspace_host::cli::Command::Run
             | koru_workspace_host::cli::Command::OpenPath(_)
             | koru_workspace_host::cli::Command::Frond(_)
+            | koru_workspace_host::cli::Command::App(_)
     );
     let directory_path = match &command {
         koru_workspace_host::cli::Command::OpenPath(path) => {
@@ -1226,6 +1343,7 @@ fn main() {
             agent,
             wake: None,
             frond,
+            app,
         },
         "Koru",
     );

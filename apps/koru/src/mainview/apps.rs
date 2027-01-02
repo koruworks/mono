@@ -40,6 +40,30 @@ const UNNAMED: &str = "…";
 /// in memory in a test.
 type Stores = Box<dyn Fn(ProfileId) -> AppStore + Send + Sync>;
 
+/// Starts the process that shows an app in a window of its own, from the
+/// arguments of that process. A test keeps the arguments and starts nothing.
+type Launcher = Box<dyn Fn(&[String]) -> std::io::Result<()>>;
+
+/// A window only starts another program for a person who asked it to, and
+/// a test is nobody: until it says what a launch is, there is none.
+fn launcher() -> Launcher {
+    if cfg!(test) {
+        Box::new(|_| Err(std::io::Error::other("a test starts no program")))
+    } else {
+        Box::new(koru_workspace_host::startup::launch_with)
+    }
+}
+
+/// The channel root this Koru was started on, which a window it starts
+/// must be told: without it the new process looks in the default store.
+fn channel_root() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let root = koru_workspace_host::cli::root_from_args()?;
+    Some(std::path::absolute(&root).unwrap_or(root))
+}
+
 pub(super) struct Apps {
     /// How a profile's apps are opened. `None` until the window is told
     /// where they are kept, and then it shows none.
@@ -56,6 +80,7 @@ pub(super) struct Apps {
     renaming: Option<(AppId, u64)>,
     /// Apps this window asked to be made, to open when they are.
     opening: Vec<AppId>,
+    launcher: Launcher,
 }
 
 impl Apps {
@@ -70,6 +95,7 @@ impl Apps {
             loaded: false,
             renaming: None,
             opening: Vec::new(),
+            launcher: launcher(),
         }
     }
 
@@ -134,6 +160,72 @@ impl MainView {
         self.apps.desk = Desk::inline(self.apps.shelf.clone());
         self.apps.stores = Some(Box::new(move |profile| tests::store(&disk, profile)));
         self.apps.profile = None;
+    }
+
+    /// Keep what a launch would have started, and start nothing.
+    #[cfg(test)]
+    pub(crate) fn set_app_launcher_for_test(
+        &mut self,
+        launcher: impl Fn(&[String]) -> std::io::Result<()> + 'static,
+    ) {
+        self.apps.launcher = Box::new(launcher);
+    }
+
+    // ------------------------------------------------ a window of its own
+
+    /// The app tab `i` shows, where it is one of the person's own that can
+    /// be moved to a window of its own: this window knows whose it is and
+    /// which workspace it would be for.
+    fn popping_app(&self, i: usize) -> Option<crate::apps::window::Launch> {
+        let TabView::App(pane) = &self.tabs().get(i)?.view else {
+            return None;
+        };
+        let Kind::Saved(app) = pane.kind() else {
+            return None;
+        };
+        Some(crate::apps::window::Launch {
+            app: app.clone(),
+            profile: self.apps.profile?,
+            workspace: Some(self.current_workspace()?),
+            root: channel_root(),
+        })
+    }
+
+    /// Whether *Move to new window* is offered on tab `i` as an app's.
+    pub(super) fn app_pops_out(&self, i: usize) -> bool {
+        self.popping_app(i).is_some()
+    }
+
+    /// **Move an app to a window of its own**: a process of its own, for
+    /// the workspace this window is on now, and the tab closes.
+    ///
+    /// The tab closes only once the other program was started. Where it
+    /// could not be, the app stays where it is and the person is told.
+    pub(super) fn pop_out_app(&mut self, i: usize) -> bool {
+        let Some(launch) = self.popping_app(i) else {
+            return false;
+        };
+        match (self.apps.launcher)(&launch.args()) {
+            Ok(()) => {
+                tracing::info!(
+                    target: "koru::apps",
+                    app = %launch.app,
+                    reason_code = "moved_to_window",
+                    "an app was moved to a window of its own"
+                );
+                self.close(i);
+                true
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "koru::apps",
+                    reason_code = "window_failed",
+                    error = %error,
+                    "an app's own window could not be started"
+                );
+                self.apps_notice(Key::AppsCouldNotOpenWindow)
+            }
+        }
     }
 
     /// How the desk says it has finished something.
@@ -228,7 +320,8 @@ impl MainView {
                 self.apps.opening.remove(at);
                 self.open_app(&entry.id)
             }
-            Done::Renamed(Ok(_)) | Done::Deleted(_, Ok(())) => false,
+            // A picture is asked for by an app's own window, never by this.
+            Done::Renamed(Ok(_)) | Done::Deleted(_, Ok(())) | Done::Icon(_) => false,
             Done::Renamed(Err(StoreError::Stale { .. })) => {
                 self.apps_notice(Key::AppsChangedElsewhere)
             }

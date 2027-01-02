@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use crate::disk::{Disk, FsDisk, Held, Recycle};
 use crate::{
-    AppId, AppRecord, CAPABILITIES, ENTRY, FORMAT, Files, KEPT_VERSIONS, MANIFEST_FILE,
-    MAX_APP_BYTES, MAX_FILES, MAX_NAME_CHARS, RECORD_FILE,
+    AppId, AppRecord, CAPABILITIES, ENTRY, FORMAT, Files, ICON_PREFIX, KEPT_VERSIONS,
+    LAST_WORKSPACE, MANIFEST_FILE, MAX_APP_BYTES, MAX_FILES, MAX_NAME_CHARS, RECORD_FILE,
 };
 
 const VERSIONS: &str = "versions";
@@ -184,6 +184,69 @@ impl AppStore {
 
     fn record_path(&self, id: &AppId) -> PathBuf {
         self.dir(id).join(RECORD_FILE)
+    }
+
+    // ------------------------------------------- a window of the app's own
+
+    /// The workspace the app was last opened with in a window of its own:
+    /// what its pin on the taskbar opens. `None` when it never was, or the
+    /// file holds something that is not an id.
+    pub fn last_workspace(&self, id: &AppId) -> Option<String> {
+        let raw = self.disk.read(&self.dir(id).join(LAST_WORKSPACE)).ok()?;
+        let text = std::str::from_utf8(&raw).ok()?.trim();
+        is_workspace(text).then(|| text.to_owned())
+    }
+
+    /// Keep `workspace` as the one the app's pin opens.
+    ///
+    /// **Only for an app that is there.** A window of a deleted app is still
+    /// open when its folder goes to the Recycle Bin, and a write from it
+    /// would make the folder again with nothing in it but this.
+    pub fn set_last_workspace(&self, id: &AppId, workspace: &str) -> Result<(), StoreError> {
+        if !is_workspace(workspace) {
+            return Err(StoreError::Io("not a workspace's id".to_owned()));
+        }
+        if self.look(id).is_none() {
+            return Err(StoreError::Missing);
+        }
+        if self.last_workspace(id).as_deref() == Some(workspace) {
+            return Ok(());
+        }
+        Ok(self
+            .disk
+            .replace(&self.dir(id).join(LAST_WORKSPACE), workspace.as_bytes())?)
+    }
+
+    /// Where the taskbar's picture of the app is kept. `look` says what the
+    /// picture shows, so another icon or color is another file: Windows
+    /// remembers a picture by its path, and a pin made earlier still names
+    /// the file it was made with.
+    pub fn icon_path(&self, id: &AppId, look: &str) -> Option<PathBuf> {
+        let named = !look.is_empty()
+            && look.len() <= 32
+            && look.bytes().all(|byte| byte.is_ascii_hexdigit());
+        named.then(|| self.dir(id).join(format!("{ICON_PREFIX}{look}.ico")))
+    }
+
+    /// Whether the picture for `look` was written already.
+    pub fn has_icon(&self, id: &AppId, look: &str) -> bool {
+        self.icon_path(id, look)
+            .is_some_and(|path| self.disk.read(&path).is_ok())
+    }
+
+    /// Write the picture for `look`, once. Returns where it is.
+    pub fn put_icon(&self, id: &AppId, look: &str, bytes: &[u8]) -> Result<PathBuf, StoreError> {
+        let path = self
+            .icon_path(id, look)
+            .ok_or_else(|| StoreError::Io("not a picture's name".to_owned()))?;
+        if self.look(id).is_none() {
+            return Err(StoreError::Missing);
+        }
+        match self.disk.write_new(&path, bytes) {
+            Ok(()) => Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(path),
+            Err(error) => Err(error.into()),
+        }
     }
 
     // ------------------------------------------------------------ reading
@@ -470,6 +533,16 @@ impl AppStore {
         drop(self.lock(id)?);
         Ok(self.disk.recycle(&self.dir(id))?)
     }
+}
+
+/// A workspace's id as Koru writes one: letters and digits of a UUID. What
+/// is read back is put on a command line, so nothing else is let through.
+fn is_workspace(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
 }
 
 // ------------------------------------------------------------ the record

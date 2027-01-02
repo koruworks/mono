@@ -41,6 +41,8 @@
 //! document is opened, so a moved folder corrects itself on the next open.
 
 #[cfg(windows)]
+pub(crate) mod app;
+#[cfg(windows)]
 pub(crate) mod bots;
 
 static BOTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

@@ -187,6 +187,7 @@ impl Rig {
             Key::AppsChangedElsewhere,
             Key::AppsCouldNotSave,
             Key::AppsCouldNotDelete,
+            Key::AppsCouldNotOpenWindow,
         ]
         .iter()
         .any(|key| t(lang(), *key) == said)
@@ -747,4 +748,95 @@ fn the_apps_view_is_one_of_the_sidebars_views() {
     assert!(rig.v.show_navigator(NavigatorMode::Apps));
     assert!(rig.v.explore.showing_apps());
     assert!(matches!(rig.front_pane().kind(), Kind::Page));
+}
+
+// ------------------------------------------------------ a window of its own
+
+/// What a launch would have started, kept in place of starting it.
+fn launches(rig: &mut Rig) -> std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>> {
+    let kept = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let keeps = kept.clone();
+    rig.v.set_app_launcher_for_test(move |args| {
+        keeps.borrow_mut().push(args.to_vec());
+        Ok(())
+    });
+    kept
+}
+
+#[test]
+fn an_app_is_moved_to_a_window_of_its_own_for_the_workspace_it_was_on() {
+    let mut rig = Rig::new();
+    let launched = launches(&mut rig);
+    let id = rig.make(&BLANK);
+    let tab = rig.v.tabs().active();
+    assert!(rig.v.is_poppable(tab), "the tab's menu offers it");
+
+    assert!(rig.v.pop_out(tab));
+    assert_eq!(
+        *launched.borrow(),
+        [[
+            "--app".to_owned(),
+            id.to_string(),
+            "--store-profile".to_owned(),
+            rig.profile.to_storage(),
+            "--workspace".to_owned(),
+            rig.workspace.to_storage(),
+        ]]
+    );
+    assert_eq!(
+        rig.app_tabs(),
+        0,
+        "the tab closed: the app is in its window"
+    );
+    assert!(
+        rig.v.take_wants_popout().is_none(),
+        "not one of Koru's document windows"
+    );
+    assert_eq!(rig.notice(), None);
+    // The app itself is where it was: one of the person's apps.
+    assert_eq!(rig.store().list().len(), 1);
+}
+
+#[test]
+fn an_app_whose_window_could_not_be_started_stays_in_its_tab() {
+    let mut rig = Rig::new();
+    rig.make(&BLANK);
+    let tab = rig.v.tabs().active();
+    // A test starts no program, which is what a failed start looks like.
+    assert!(rig.v.pop_out(tab));
+    assert_eq!(rig.app_tabs(), 1, "nothing was closed");
+    assert_eq!(rig.notice(), Some(t(lang(), Key::AppsCouldNotOpenWindow)));
+}
+
+#[test]
+fn only_one_of_the_persons_own_apps_is_moved_to_a_window() {
+    let mut rig = Rig::new();
+    let launched = launches(&mut rig);
+    // The Apps page is Koru's own, and is not an app to take out of it.
+    assert!(rig.v.open_apps_page());
+    rig.settle();
+    let page = rig.v.tabs().active();
+    assert!(matches!(rig.front_pane().kind(), Kind::Page));
+    assert!(!rig.v.is_poppable(page));
+    assert!(!rig.v.pop_out(page));
+    assert!(launched.borrow().is_empty());
+}
+
+#[test]
+fn a_window_that_does_not_know_whose_apps_it_shows_moves_none() {
+    // Its tabs are put back before it hears whose they are.
+    let mut rig = Rig::new();
+    let id = rig.make(&BLANK);
+    let mut next = rig.next_start();
+    let launched = launches(&mut next);
+    assert_eq!(next.app_tabs(), 1);
+    let tab = next.v.tabs().active();
+    assert!(!next.v.is_poppable(tab), "no profile, no workspace yet");
+    assert!(launched.borrow().is_empty());
+
+    next.learn_profile();
+    next.settle();
+    assert!(next.v.is_poppable(tab));
+    assert!(next.v.pop_out(tab));
+    assert_eq!(launched.borrow()[0][1], id.to_string());
 }

@@ -38,6 +38,15 @@ pub(crate) enum Work {
     },
     /// Move an app to the Recycle Bin.
     Delete { id: AppId },
+    /// Keep the workspace an app was opened with in a window of its own:
+    /// what its pin opens.
+    Keep { id: AppId, workspace: String },
+    /// Write the taskbar's picture of an app, if it is not there yet.
+    Icon {
+        id: AppId,
+        look: String,
+        bytes: Vec<u8>,
+    },
 }
 
 /// What came of it.
@@ -48,6 +57,8 @@ pub(crate) enum Done {
     Renamed(Result<Entry, StoreError>),
     Duplicated(Result<Entry, StoreError>),
     Deleted(AppId, Result<(), StoreError>),
+    /// Where the picture is, for the taskbar to be told.
+    Icon(Result<std::path::PathBuf, StoreError>),
 }
 
 type Finished = Arc<Mutex<Vec<Done>>>;
@@ -130,6 +141,12 @@ impl Desk {
         self.queue.as_ref()
     }
 
+    /// The apps this works on, once the window knows whose they are.
+    #[cfg(windows)]
+    pub(crate) fn store(&self) -> Option<koru_apps::AppStore> {
+        self.shelf.store()
+    }
+
     /// Everything finished since this was last asked, oldest first.
     pub(crate) fn take(&self) -> Vec<Done> {
         self.finished
@@ -162,6 +179,13 @@ fn perform(shelf: &Shelf, work: Work, finished: &Finished) {
             let result = store.remove(&id);
             Some(Done::Deleted(id, result))
         }
+        Work::Keep { id, workspace } => {
+            // Nothing waits on it: a pin that opens the workspace before
+            // this one is the whole cost of it failing.
+            let _ = store.set_last_workspace(&id, &workspace);
+            None
+        }
+        Work::Icon { id, look, bytes } => Some(Done::Icon(store.put_icon(&id, &look, &bytes))),
     };
     let listed = Done::Listed(store.list());
     if let Ok(mut finished) = finished.lock() {

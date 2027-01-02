@@ -7091,6 +7091,11 @@ pub enum Key {
     AppsCouldNotSave,
     AppsCouldNotDelete,
     AppsChangedElsewhere,
+    AppsOpenKoru,
+    AppsWindowWorkspace,
+    AppsWorkspaceGone,
+    AppsWorkspaceGoneBody,
+    AppsCouldNotOpenWindow,
     AppsHomeTitle,
     AppsHomeBody,
     AppsHomeStart,
@@ -7123,7 +7128,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 5282] = [
+    pub const ALL: [Key; 5287] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -12380,6 +12385,11 @@ impl Key {
         Key::AppsCouldNotSave,
         Key::AppsCouldNotDelete,
         Key::AppsChangedElsewhere,
+        Key::AppsOpenKoru,
+        Key::AppsWindowWorkspace,
+        Key::AppsWorkspaceGone,
+        Key::AppsWorkspaceGoneBody,
+        Key::AppsCouldNotOpenWindow,
         Key::AppsHomeTitle,
         Key::AppsHomeBody,
         Key::AppsHomeStart,
@@ -31746,6 +31756,11 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::AppsCouldNotSave, en: "The app couldn’t be saved.", es: "No se pudo guardar la app.", pt_br: "Não foi possível salvar o app.", de: "Die App konnte nicht gespeichert werden.", fr: "Impossible d’enregistrer l’app.", ar: "تعذّر حفظ التطبيق.", zh_hans: "无法保存此应用。", ja: "アプリを保存できませんでした。" },
     Row { key: Key::AppsCouldNotDelete, en: "The app couldn’t be moved to the Recycle Bin. It was not deleted.", es: "No se pudo mover la app a la papelera de reciclaje. No se eliminó.", pt_br: "Não foi possível mover o app para a Lixeira. Ele não foi excluído.", de: "Die App konnte nicht in den Papierkorb verschoben werden. Sie wurde nicht gelöscht.", fr: "Impossible de placer l’app dans la Corbeille. Elle n’a pas été supprimée.", ar: "تعذّر نقل التطبيق إلى سلة المحذوفات. لم يُحذف.", zh_hans: "无法将此应用移到回收站。应用未被删除。", ja: "アプリをごみ箱に移動できませんでした。削除されていません。" },
     Row { key: Key::AppsChangedElsewhere, en: "This app was changed in another window. Try again.", es: "Esta app se modificó en otra ventana. Inténtalo de nuevo.", pt_br: "Este app foi alterado em outra janela. Tente novamente.", de: "Diese App wurde in einem anderen Fenster geändert. Versuchen Sie es erneut.", fr: "Cette app a été modifiée dans une autre fenêtre. Réessayez.", ar: "تم تغيير هذا التطبيق في نافذة أخرى. حاول مرة أخرى.", zh_hans: "此应用已在另一个窗口中更改。请重试。", ja: "このアプリは別のウィンドウで変更されました。もう一度お試しください。" },
+    Row { key: Key::AppsOpenKoru, en: "Open Koru", es: "Abrir Koru", pt_br: "Abrir o Koru", de: "Koru öffnen", fr: "Ouvrir Koru", ar: "فتح Koru", zh_hans: "打开 Koru", ja: "Koru を開く" },
+    Row { key: Key::AppsWindowWorkspace, en: "Workspace: {}", es: "Espacio de trabajo: {}", pt_br: "Espaço de trabalho: {}", de: "Arbeitsbereich: {}", fr: "Espace de travail : {}", ar: "مساحة العمل: {}", zh_hans: "工作区：{}", ja: "ワークスペース: {}" },
+    Row { key: Key::AppsWorkspaceGone, en: "This workspace is not on this computer any more", es: "Este espacio de trabajo ya no está en este equipo", pt_br: "Este espaço de trabalho não está mais neste computador", de: "Dieser Arbeitsbereich ist nicht mehr auf diesem Computer", fr: "Cet espace de travail n’est plus sur cet ordinateur", ar: "مساحة العمل هذه لم تعد موجودة على هذا الكمبيوتر", zh_hans: "此工作区已不在这台电脑上", ja: "このワークスペースは、このコンピューターにはもうありません" },
+    Row { key: Key::AppsWorkspaceGoneBody, en: "Open Koru to use this app with another workspace.", es: "Abre Koru para usar esta app con otro espacio de trabajo.", pt_br: "Abra o Koru para usar este app com outro espaço de trabalho.", de: "Öffnen Sie Koru, um diese App mit einem anderen Arbeitsbereich zu verwenden.", fr: "Ouvrez Koru pour utiliser cette app avec un autre espace de travail.", ar: "افتح Koru لاستخدام هذا التطبيق مع مساحة عمل أخرى.", zh_hans: "打开 Koru，在另一个工作区中使用此应用。", ja: "Koru を開くと、このアプリを別のワークスペースで使えます。" },
+    Row { key: Key::AppsCouldNotOpenWindow, en: "The app couldn’t be opened in a window of its own.", es: "No se pudo abrir la app en su propia ventana.", pt_br: "Não foi possível abrir o app em uma janela própria.", de: "Die App konnte nicht in einem eigenen Fenster geöffnet werden.", fr: "Impossible d’ouvrir l’app dans sa propre fenêtre.", ar: "تعذّر فتح التطبيق في نافذة خاصة به.", zh_hans: "无法在独立窗口中打开此应用。", ja: "アプリを専用のウィンドウで開けませんでした。" },
     Row { key: Key::AppsHomeTitle, en: "Build your own Koru app", es: "Crea tu propia app de Koru", pt_br: "Crie seu próprio app do Koru", de: "Erstellen Sie Ihre eigene Koru-App", fr: "Créez votre propre app Koru", ar: "أنشئ تطبيق Koru الخاص بك", zh_hans: "打造你自己的 Koru 应用", ja: "自分だけの Koru アプリを作る" },
     Row { key: Key::AppsHomeBody, en: "An app is your own view of a workspace: your tasks and pages, arranged the way you work. Apps stay on this computer.", es: "Una app es tu propia vista de un espacio de trabajo: tus tareas y páginas, organizadas a tu manera. Las apps se quedan en este equipo.", pt_br: "Um app é a sua própria visão de um espaço de trabalho: suas tarefas e páginas, organizadas do seu jeito. Os apps ficam neste computador.", de: "Eine App ist Ihre eigene Ansicht eines Arbeitsbereichs: Ihre Aufgaben und Seiten, so angeordnet, wie Sie arbeiten. Apps bleiben auf diesem Computer.", fr: "Une app est votre propre vue d’un espace de travail : vos tâches et vos pages, disposées à votre façon. Les apps restent sur cet ordinateur.", ar: "التطبيق هو طريقتك الخاصة في عرض مساحة العمل: مهامك وصفحاتك مرتبة كما تعمل. تبقى التطبيقات على هذا الكمبيوتر.", zh_hans: "应用是你查看工作区的专属方式：任务和页面按你的工作习惯排列。应用保存在这台电脑上。", ja: "アプリは、ワークスペースを自分流に見るためのものです。タスクやページを、仕事の進め方に合わせて並べられます。アプリはこのコンピューターに保存されます。" },
     Row { key: Key::AppsHomeStart, en: "Start building", es: "Empezar a crear", pt_br: "Começar a criar", de: "Jetzt erstellen", fr: "Commencer", ar: "ابدأ الإنشاء", zh_hans: "开始创建", ja: "作成を始める" },

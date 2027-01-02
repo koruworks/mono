@@ -6310,7 +6310,9 @@ impl<H: Host> App<H> {
         // There is deliberately no in-memory fall-back here. A workspace that
         // silently cannot save looks exactly like one that can, right up to the
         // moment it is closed — which is a whole day's typing, unrecoverably.
-        let wanted = cli::workspace_from_args().or(pre_identity_settings.workspace_hint());
+        let wanted = cli::workspace_from_args()
+            .or_else(|| host.launch_workspace())
+            .or(pre_identity_settings.workspace_hint());
         // Store Profiles are authoritative. The `ProfileDoc` built below is a
         // transient view and therefore has no legacy folder session to open or
         // publish. Explicit folder import/open entry points remain available.
@@ -6609,7 +6611,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
             startup::fatal("Koru opened a profile without an identity. Nothing was changed.");
             return None;
         };
-        startup::remember_store_profile(profile_id);
+        // A window whose session is its own is not what the next plain launch
+        // should open: an app pinned from another profile would otherwise
+        // decide which profile Koru starts in.
+        if !host.ephemeral_profile_session() {
+            startup::remember_store_profile(profile_id);
+        }
         // The store answered, so the bus can be told the session began; every
         // later emit is one channel send, off this and every other loop.
         ProfileRuntime::start_events(gateway_root.clone(), proxy.clone());
@@ -9155,8 +9162,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .map(|_| workspace_float::BubbleMenu::default());
         host.bubble_menu = bubble_menu.clone();
         #[cfg(windows)]
-        let icon =
-            (view.window_family() == Some("chats")).then(crate::native_surface::IconSlot::default);
+        let icon = view
+            .draws_window_icon()
+            .then(crate::native_surface::IconSlot::default);
         #[cfg(windows)]
         {
             host.icon = icon.clone();
@@ -9508,6 +9516,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 search_title.clone()
             } else if pane.view.window_family() == Some("chats") {
                 format!("Koru Bots — {workspace_title}")
+            } else if let Some(own) = pane.view.window_title() {
+                own
             } else {
                 workspace_title.clone()
             };
@@ -24355,6 +24365,12 @@ where
         Ok(cli::Command::Frond(_)) if host.ephemeral_profile_session() => {}
         Ok(cli::Command::Frond(_)) => {
             cli::Rejected::frond_unsupported().report(&program);
+            std::process::exit(2);
+        }
+        // The same, for one of the person's own apps in a window of its own.
+        Ok(cli::Command::App(_)) if host.ephemeral_profile_session() => {}
+        Ok(cli::Command::App(_)) => {
+            cli::Rejected::app_unsupported().report(&program);
             std::process::exit(2);
         }
         // Answered by the host's own `main`, before any of this, where it is.

@@ -41,6 +41,11 @@ use serde::{Deserialize, Serialize};
 /// The format this build writes, and the newest it reads.
 pub const FORMAT: u64 = 1;
 pub const RECORD_FILE: &str = "koru-app.json";
+/// One line: the workspace the app was last opened with in a window of its
+/// own. Beside the record, and not part of any version.
+pub const LAST_WORKSPACE: &str = "last-workspace";
+/// What the taskbar's pictures of an app are called: `icon-<look>.ico`.
+pub const ICON_PREFIX: &str = "icon-";
 /// What the script engine reads in a version's folder. Written here, by
 /// nobody else, and never one of an app's own files.
 pub const MANIFEST_FILE: &str = "manifest.json";

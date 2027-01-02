@@ -94,6 +94,174 @@ pub(super) fn header(
         .child(el::row("Window buttons").w(BUTTONS_W))
 }
 
+/// The side of the app's mark in the caption of its own window.
+const MARK: f32 = 22.0;
+const CHIP_H: theme::Metric = theme::Metric::new("workspace chip", 22.0);
+pub(super) const WORKSPACE: el::Key = el::Key::surface(SURFACE, "workspace");
+
+/// The caption of an app's own window: its mark and name, the workspace the
+/// window is for, the app's own part of the bar, and the way to Koru.
+///
+/// **The workspace is said and cannot be changed here.** The window was
+/// started for one workspace and shows no other.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn app_header(
+    engine: &mut TextEngine,
+    lang: Lang,
+    name: &str,
+    mark: (char, Option<(u8, u8, u8)>),
+    workspace: Option<&str>,
+    own: Option<el::El>,
+    reloaded: bool,
+    offline: bool,
+) -> el::El {
+    let mut header = el::row("App window caption")
+        .h(HEADER_H)
+        .pad_start(Space::S3)
+        .gap(Space::S2)
+        .items_center();
+    if cfg!(target_os = "macos") {
+        header = header.child(el::row("Traffic lights").w(LIGHTS_W));
+    }
+    header = header
+        .child(
+            el::leaf(
+                "App mark",
+                crate::apps::Mark {
+                    glyph: mark.0,
+                    color: mark.1,
+                    side: MARK,
+                },
+            )
+            .decorative(),
+        )
+        .child(
+            el::text(name)
+                .role(roles::ROW)
+                .truncate()
+                .id(NAME)
+                .semantics(el::Role::Heading)
+                .name_text(name),
+        );
+    if let Some(workspace) = workspace {
+        header = header.child(
+            el::row("Workspace chip")
+                .h(CHIP_H)
+                .pad_x(Space::S2)
+                .gap(Space::S1)
+                .items_center()
+                .radius(theme::Radius::Full)
+                .bg(theme::Surface::Hover)
+                .id(WORKSPACE)
+                .semantics(el::Role::Group)
+                .name_text(koru_i18n::fill(
+                    t(lang, Key::AppsWindowWorkspace),
+                    &[workspace],
+                ))
+                .child(
+                    el::icon(icons::STACK, theme::IconSize::S)
+                        .decorative()
+                        .ink(Ink::Hint),
+                )
+                .child(
+                    el::text(workspace)
+                        .role(roles::META)
+                        .ink(Ink::Secondary)
+                        .truncate(),
+                ),
+        );
+    }
+    header = header.child(own.unwrap_or_else(el::spacer));
+    if reloaded {
+        header = header.child(said_reloaded(lang));
+    }
+    if offline {
+        header = header.child(
+            el::row("Store away")
+                .w(CHIP_W)
+                .h(HEADER_H)
+                .id(OFFLINE)
+                .hit()
+                .semantics(el::Role::Button)
+                .name(Key::StoreOfflineChip)
+                .action(el::Action::Click),
+        );
+    }
+    header
+        .child(press_button(
+            engine,
+            CLASSIC,
+            t(lang, Key::AppsOpenKoru),
+            ActionStyle::Ghost,
+            None,
+        ))
+        .child(el::row("Window buttons").w(BUTTONS_W))
+}
+
+/// A page of an app's own window that has nothing to show and one thing to
+/// do: go to Koru.
+fn to_koru(
+    engine: &mut TextEngine,
+    lang: Lang,
+    width: f32,
+    named: &'static str,
+    icon: char,
+    title: Key,
+    body: Key,
+) -> el::El {
+    let words = SidebarEmptyState::new(icon, t(lang, title), t(lang, body)).el(
+        engine,
+        width,
+        EmptyStateKeys {
+            container: MESSAGE,
+            action: None,
+        },
+        None,
+        false,
+    );
+    let open = press_button(
+        engine,
+        LEAVE,
+        t(lang, Key::AppsOpenKoru),
+        ActionStyle::Primary,
+        None,
+    );
+    el::col(named).fill().child(words).child(
+        el::row("Open Koru")
+            .items_center()
+            .child(el::spacer())
+            .child(open)
+            .child(el::spacer()),
+    )
+}
+
+/// The window was started for a workspace the profile no longer has.
+pub(super) fn workspace_gone(engine: &mut TextEngine, lang: Lang, width: f32) -> el::El {
+    to_koru(
+        engine,
+        lang,
+        width,
+        "App without its workspace",
+        icons::FOLDER,
+        Key::AppsWorkspaceGone,
+        Key::AppsWorkspaceGoneBody,
+    )
+}
+
+/// The app was deleted while its own window was open, or before its pin was
+/// clicked.
+pub(super) fn deleted_in_window(engine: &mut TextEngine, lang: Lang, width: f32) -> el::El {
+    to_koru(
+        engine,
+        lang,
+        width,
+        "App deleted",
+        icons::TRASH,
+        Key::AppsDeleted,
+        Key::AppsDeletedBody,
+    )
+}
+
 /// What stands over an app in one of Koru's tabs: its name, and its own part
 /// of the bar. Koru is round it already, so there is no way back to offer and
 /// no window button to keep room for; the Store's chip is Koru's own there.

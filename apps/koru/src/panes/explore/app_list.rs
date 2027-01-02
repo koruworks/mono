@@ -20,8 +20,8 @@ use std::cell::RefCell;
 
 use koru_apps::AppId;
 use koru_draw::el::{
-    Action, El, ElState, Frame, FrameCx, Interaction, Key, Leaf, Look, Object, Ring, Role,
-    StateRecipe, TextCache, col, leaf, row, scroll_y, spacer, text,
+    Action, El, Frame, FrameCx, Interaction, Key, Look, Object, Ring, Role, StateRecipe, TextCache,
+    col, leaf, row, scroll_y, spacer, text,
 };
 use koru_draw::geometry::Rect;
 use koru_draw::icons;
@@ -366,9 +366,10 @@ impl AppList {
             .child(
                 leaf(
                     "App mark",
-                    Mark {
+                    crate::apps::Mark {
                         glyph: app.glyph,
                         color: app.color.filter(|_| opens),
+                        side: TILE,
                     },
                 )
                 .decorative(),
@@ -700,67 +701,6 @@ impl AppList {
         }
         self.asks.push(Ask::New);
         true
-    }
-}
-
-/// An app's mark on its color.
-struct Mark {
-    glyph: char,
-    color: Option<(u8, u8, u8)>,
-}
-
-impl Leaf for Mark {
-    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        (TILE, TILE)
-    }
-
-    fn paint(
-        &self,
-        scene: &mut Scene,
-        root: Affine,
-        engine: &mut TextEngine,
-        at: Rect,
-        cx: &FrameCx,
-        _state: ElState,
-    ) {
-        let side = at.w.min(at.h);
-        let tile = Rect::new(
-            at.x + (at.w - side) * 0.5,
-            at.y + (at.h - side) * 0.5,
-            side,
-            side,
-        );
-        let palette = cx.palette();
-        let ink = match self.color {
-            Some((red, green, blue)) => {
-                koru_draw::scene::fill(
-                    scene,
-                    root,
-                    vello::peniko::Color::from_rgb8(red, green, blue),
-                    &koru_draw::scene::rrect(
-                        tile.x,
-                        tile.y,
-                        tile.w,
-                        tile.h,
-                        Radius::S.px(cx.profile, tile.w, tile.h),
-                    ),
-                );
-                on_color(red, green, blue)
-            }
-            None => palette.text_dim,
-        };
-        koru_shell_chrome::tabs::draw_icon(scene, root, engine, self.glyph, tile, ink);
-    }
-}
-
-/// White on a color dark enough to carry it, near-black on one that is not:
-/// the mark is read on every color a person's record may name.
-fn on_color(red: u8, green: u8, blue: u8) -> vello::peniko::Color {
-    let light = 0.299 * f32::from(red) + 0.587 * f32::from(green) + 0.114 * f32::from(blue);
-    if light > 160.0 {
-        vello::peniko::Color::from_rgb8(0x1A, 0x1A, 0x1A)
-    } else {
-        vello::peniko::Color::from_rgb8(0xFF, 0xFF, 0xFF)
     }
 }
 

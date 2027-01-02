@@ -324,6 +324,59 @@ impl FrondPane {
         Self::new(frond, wake, Host::Window(WindowFrame::default()))
     }
 
+    /// One of the person's own apps in a window of its own: `koru --app`.
+    /// The window is for one workspace and shows the app no other.
+    pub(crate) fn in_app_window(
+        frond: Frond,
+        wake: Wake,
+        mut app: crate::apps::window::AppFrame,
+    ) -> Self {
+        // Its name and mark as they are now, and whether it is still there.
+        app.refresh();
+        let frame = WindowFrame {
+            app: Some(Box::new(app)),
+            ..WindowFrame::default()
+        };
+        Self::new(frond, wake, Host::Window(frame))
+    }
+
+    fn app_frame(&self) -> Option<&crate::apps::window::AppFrame> {
+        self.host.window()?.app.as_deref()
+    }
+
+    fn app_frame_mut(&mut self) -> Option<&mut crate::apps::window::AppFrame> {
+        self.host.window_mut()?.app.as_deref_mut()
+    }
+
+    /// Take in what the window found out about its app: another name or
+    /// mark, or that it was deleted or brought back.
+    fn maintain_app(&mut self) -> bool {
+        use crate::apps::window::News;
+        let name = self.frond.name.clone();
+        let Some(app) = self.host.window_mut().and_then(|frame| frame.app.as_mut()) else {
+            return false;
+        };
+        let before = app.mark();
+        let news = app.poll(&name, &mut self.engine);
+        let mut changed = app.mark() != before;
+        for news in news {
+            match news {
+                News::Is(entry) => {
+                    changed |= self.rename(&entry.record.name);
+                    if self.is_gone() {
+                        self.came_back();
+                        changed = true;
+                    }
+                }
+                News::Gone => changed |= self.went(),
+            }
+        }
+        if changed {
+            self.layout();
+        }
+        changed
+    }
+
     /// An app in one of Koru's tabs. `tab` is that tab's own identity.
     pub(crate) fn in_tab(frond: Frond, wake: Wake, tab: u64) -> Self {
         let frame = TabFrame {
@@ -473,6 +526,10 @@ impl FrondPane {
                         .is_some_and(|before| before.generation != snapshot.generation);
                     if changed_over && self.faults.shown().is_none() {
                         self.reloaded = Some(Instant::now() + SAY_RELOADED);
+                    }
+                    // A save can bring another name or mark with it.
+                    if changed_over && let Some(app) = self.app_frame_mut() {
+                        app.refresh();
                     }
                     if self.debug {
                         let timings = snapshot.timings;
@@ -859,6 +916,11 @@ impl FrondPane {
         let name = self.name().to_owned();
         let gone = self.is_gone();
         let mut own = None;
+        // What an app's own window says in its frame, where this is one.
+        let framed = self
+            .app_frame()
+            .map(|app| (app.mark(), app.workspace_name().map(str::to_owned)));
+        let missing = self.app_frame().is_some_and(|app| app.missing());
         // What a deleted app last drew is not shown: nothing on it answers.
         let body = if let Some(snapshot) = self.snapshot.as_ref().filter(|_| !gone) {
             let lowered = lower::lower(
@@ -880,12 +942,19 @@ impl FrondPane {
             self.stops = lowered.stops;
             self.reading = lowered.reading;
             lowered.el
+        } else if gone && framed.is_some() {
+            // Its own window has nothing round it to go back to.
+            self.stops = vec![LEAVE];
+            chrome::deleted_in_window(&mut self.engine, self.lang, width)
         } else if gone {
             self.stops = Vec::new();
             chrome::deleted(&mut self.engine, self.lang, width)
         } else if let Some((_, error)) = self.faults.shown() {
             self.stops = vec![RETRY, COPY];
             chrome::failed(&mut self.engine, self.lang, width, error)
+        } else if missing {
+            self.stops = vec![LEAVE];
+            chrome::workspace_gone(&mut self.engine, self.lang, width)
         } else if self.scope.is_none() {
             chrome::no_workspace(&mut self.engine, self.lang, width)
         } else {
@@ -895,7 +964,18 @@ impl FrondPane {
         let reloaded = self.reloaded.is_some();
         let in_window = self.host.is_window();
         let mut window = el::col("Frond window");
-        if in_window {
+        if let Some((mark, workspace)) = framed {
+            window = window.child(chrome::app_header(
+                &mut self.engine,
+                self.lang,
+                &name,
+                mark,
+                workspace.as_deref(),
+                own,
+                reloaded,
+                offline,
+            ));
+        } else if in_window {
             window = window.child(chrome::header(
                 &mut self.engine,
                 self.lang,
@@ -1141,10 +1221,16 @@ impl FrondPane {
     /// has the request).
     pub(crate) fn leave(&mut self) {
         // A tab is in Classic Koru already.
+        let (gone, scoped) = (self.is_gone(), self.scope.is_some());
         let Some(frame) = self.host.window_mut() else {
             return;
         };
-        if std::mem::replace(&mut frame.leaving, true) {
+        // **An app's own window stays.** It is an application of its own,
+        // and Koru is opened beside it. A window with nothing to show (its
+        // app deleted, its workspace not there) goes as Koru comes.
+        let stays = frame.app.is_some() && scoped && !gone;
+        let opened = frame.app.as_ref().and_then(|app| app.opened());
+        if !stays && std::mem::replace(&mut frame.leaving, true) {
             return;
         }
         tracing::info!(
@@ -1153,8 +1239,8 @@ impl FrondPane {
             reason_code = "classic_koru",
             "left the frond"
         );
-        match self.scope {
-            Some((_, workspace)) => self
+        match self.scope.map(|(_, workspace)| workspace).or(opened) {
+            Some(workspace) => self
                 .requests
                 .push_back(PaneRequest::OpenInNewWindow(workspace)),
             None => frame.outgoing = Some(WindowRequest::Close),
@@ -1759,6 +1845,12 @@ impl View for FrondPane {
         workspaces: Vec<WorkspaceEntry>,
         current: Option<WorkspaceId>,
     ) -> bool {
+        // An app's own window is for one workspace, whatever Koru opened.
+        let framed = self.app_frame().is_some();
+        let current = match self.app_frame_mut() {
+            Some(app) => app.fixed(current, &workspaces),
+            None => current,
+        };
         let scope = current.map(|workspace| (current_profile, workspace));
         let renamed = {
             let name = |entries: &[WorkspaceEntry]| {
@@ -1774,7 +1866,11 @@ impl View for FrondPane {
             if renamed {
                 self.send_data();
             }
-            return false;
+            // The frame says the workspace's name, and whether it is there.
+            if framed {
+                self.layout();
+            }
+            return framed;
         }
         if self.scope.is_some() {
             self.entries.clear();
@@ -1833,6 +1929,31 @@ impl View for FrondPane {
 
     fn set_window_focused(&mut self, focused: bool) {
         self.slots.set_window_focused(focused);
+        // The app may have been renamed or deleted in Koru meanwhile.
+        if focused && let Some(app) = self.app_frame_mut() {
+            app.refresh();
+        }
+    }
+
+    fn window_title(&self) -> Option<String> {
+        let app = self.app_frame()?;
+        Some(crate::apps::window::title(
+            &self.frond.name,
+            app.workspace_name(),
+        ))
+    }
+
+    fn draws_window_icon(&self) -> bool {
+        cfg!(windows) && self.app_frame().is_some()
+    }
+
+    fn attach_surface_host(&mut self, host: koru_workspace_host::native_surface::SurfaceHost) {
+        #[cfg(windows)]
+        if let Some(app) = self.app_frame_mut() {
+            app.attach(host);
+        }
+        #[cfg(not(windows))]
+        let _ = host;
     }
 
     fn set_mods(&mut self, mods: ModifiersState) {
@@ -2014,6 +2135,7 @@ impl View for FrondPane {
         }
         // All of them, always: none may wait for another to have nothing.
         let mut changed = self.drain();
+        changed |= self.maintain_app();
         if self.reloaded.is_some_and(|until| now >= until) {
             self.reloaded = None;
             self.layout();
@@ -2313,6 +2435,7 @@ impl View for FrondPane {
         // is what starts the one that follows.
         if matches!(request, PaneRequest::OpenInNewWindow(_))
             && let Some(frame) = self.host.window_mut()
+            && frame.leaving
         {
             frame.outgoing = Some(WindowRequest::Close);
         }

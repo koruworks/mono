@@ -29,6 +29,7 @@ const STARTER: [(&str, &str); 3] = [
 ];
 
 mod access;
+mod app_window;
 mod reload;
 mod slots;
 mod tab;

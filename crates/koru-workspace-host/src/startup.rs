@@ -1310,6 +1310,20 @@ pub fn launch(dir: &Path, workspace: Option<koru_core::WorkspaceId>) {
     }
 }
 
+/// Start this program again with `args`, for a window that stands beside
+/// this one. The caller says everything the new process needs, the channel
+/// root included: nothing is added here.
+pub fn launch_with(args: &[String]) -> std::io::Result<()> {
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.args(args);
+    set_search_match_environment(&mut cmd, None);
+    suppress_console(&mut cmd);
+    let child = cmd.spawn()?;
+    // Before it can make its window, or Windows may leave it behind this one.
+    allow_child_foreground(child.id());
+    Ok(())
+}
+
 /// Open a stable search target in a new OS window even when an existing Koru
 /// process owns the profile. `--new-window` bypasses the ordinary activation
 /// handoff; without it, `--open` is intentionally delivered to that existing

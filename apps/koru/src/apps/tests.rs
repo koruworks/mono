@@ -354,3 +354,18 @@ fn an_apps_mark_and_color_are_read_from_its_record() {
     assert_eq!(rgb("#GGGGGG"), None);
     assert_eq!(rgb("#ééé"), None);
 }
+
+#[test]
+fn the_mark_is_read_on_any_color() {
+    assert_eq!(
+        on_color(0x2F, 0x6F, 0xED),
+        on_color(0, 0, 0),
+        "white on a dark color"
+    );
+    assert_eq!(
+        on_color(0xFF, 0xF2, 0x7A),
+        on_color(0xFF, 0xFF, 0xFF),
+        "dark on a light one"
+    );
+    assert_ne!(on_color(0, 0, 0), on_color(0xFF, 0xFF, 0xFF));
+}

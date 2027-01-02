@@ -12,6 +12,7 @@ pub(crate) mod desk;
 pub(crate) mod home;
 mod source;
 pub(crate) mod starters;
+pub(crate) mod window;
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -121,6 +122,72 @@ pub(crate) fn rgb(color: &str) -> Option<(u8, u8, u8)> {
     let hex = color.strip_prefix('#').filter(|hex| hex.len() == 6)?;
     let part = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
     Some((part(0)?, part(2)?, part(4)?))
+}
+
+/// An app's mark on its color: what stands for it in the list, in the frame
+/// of its own window, and on the taskbar.
+pub(crate) struct Mark {
+    pub glyph: char,
+    pub color: Option<(u8, u8, u8)>,
+    /// How wide and how tall it is.
+    pub side: f32,
+}
+
+impl koru_draw::el::Leaf for Mark {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        (self.side, self.side)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut vello::Scene,
+        root: vello::kurbo::Affine,
+        engine: &mut koru_draw::text::TextEngine,
+        at: koru_draw::geometry::Rect,
+        cx: &koru_draw::el::FrameCx,
+        _state: koru_draw::el::ElState,
+    ) {
+        use koru_draw::geometry::Rect;
+        use koru_draw::theme::Radius;
+        let side = at.w.min(at.h);
+        let tile = Rect::new(
+            at.x + (at.w - side) * 0.5,
+            at.y + (at.h - side) * 0.5,
+            side,
+            side,
+        );
+        let palette = cx.palette();
+        let ink = match self.color {
+            Some((red, green, blue)) => {
+                koru_draw::scene::fill(
+                    scene,
+                    root,
+                    vello::peniko::Color::from_rgb8(red, green, blue),
+                    &koru_draw::scene::rrect(
+                        tile.x,
+                        tile.y,
+                        tile.w,
+                        tile.h,
+                        Radius::S.px(cx.profile, tile.w, tile.h),
+                    ),
+                );
+                on_color(red, green, blue)
+            }
+            None => palette.text_dim,
+        };
+        koru_shell_chrome::tabs::draw_icon(scene, root, engine, self.glyph, tile, ink);
+    }
+}
+
+/// White on a color dark enough to carry it, near-black on one that is not:
+/// the mark is read on every color a person's record may name.
+pub(crate) fn on_color(red: u8, green: u8, blue: u8) -> vello::peniko::Color {
+    let light = 0.299 * f32::from(red) + 0.587 * f32::from(green) + 0.114 * f32::from(blue);
+    if light > 160.0 {
+        vello::peniko::Color::from_rgb8(0x1A, 0x1A, 0x1A)
+    } else {
+        vello::peniko::Color::from_rgb8(0xFF, 0xFF, 0xFF)
+    }
 }
 
 #[cfg(test)]

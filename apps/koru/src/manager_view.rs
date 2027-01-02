@@ -1039,6 +1039,24 @@ impl View for ManagerView {
             Self::Frond(view) => view.window_family(),
         }
     }
+    fn window_title(&self) -> Option<String> {
+        match self {
+            Self::Frond(view) => view.window_title(),
+            Self::Container(_)
+            | Self::Document(_)
+            | Self::Chats(_)
+            | Self::Bubble(_)
+            | Self::Task(_) => None,
+        }
+    }
+    fn draws_window_icon(&self) -> bool {
+        match self {
+            Self::Frond(view) => view.draws_window_icon(),
+            Self::Chats(view) => view.window_family() == Some("chats"),
+            Self::Bubble(view) => view.window_family() == Some("chats"),
+            Self::Container(_) | Self::Document(_) | Self::Task(_) => false,
+        }
+    }
     fn take_container_request(&mut self) -> Option<koru_workspace_host::ContainerRequest> {
         match self {
             Self::Chats(view) => view.take_container_request(),
@@ -1310,6 +1328,10 @@ impl View for ManagerView {
             return;
         }
         if let Self::Bubble(view) = self {
+            view.attach_surface_host(host);
+            return;
+        }
+        if let Self::Frond(view) = self {
             view.attach_surface_host(host);
             return;
         }

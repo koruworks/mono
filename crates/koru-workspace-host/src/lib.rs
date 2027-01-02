@@ -1301,6 +1301,19 @@ pub trait View {
         None
     }
 
+    /// The title the system shows for this window, where the view has one
+    /// of its own: what the taskbar and the window switcher say. `None`
+    /// leaves the shell's `profile | workspace`.
+    fn window_title(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether this window draws the picture the taskbar shows for it, and
+    /// so is given the means to ([`native_surface::SurfaceHost::render_icon`]).
+    fn draws_window_icon(&self) -> bool {
+        self.window_family() == Some("chats")
+    }
+
     /// A live standalone Chats window takes the place of its workspace rail entry.
     fn sync_standalone_chats(&mut self, _open: bool) -> bool {
         false
@@ -4342,6 +4355,14 @@ pub trait Host {
     /// window. Profile/session state continues to use the replica slot; this
     /// changes only the row owned in `windows.conf`.
     fn window_geometry_slot(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The workspace this launch is for, when the host knows one that the
+    /// command line did not name. An app pinned to the taskbar opens the
+    /// workspace it was last used with, which only the host can look up.
+    /// The command line's own `--workspace` comes first.
+    fn launch_workspace(&self) -> Option<koru_core::WorkspaceId> {
         None
     }
 

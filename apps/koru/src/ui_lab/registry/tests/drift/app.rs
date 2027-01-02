@@ -3129,7 +3129,15 @@ pub(super) const ROOTS: &[Root] = &[
         owner: "koru",
         file: "apps/koru/src/taskbar.rs",
         own: &["C-JUMP-LIST"],
-        modules: &[("bots", Module::Records(&["C-JUMP-LIST"]))],
+        modules: &[
+            (
+                "app",
+                Module::Excluded(
+                    "platform: what Windows is told about an app's own window; draws nothing",
+                ),
+            ),
+            ("bots", Module::Records(&["C-JUMP-LIST"])),
+        ],
     },
     Root {
         owner: "koru",
