@@ -33,6 +33,20 @@ fn delivered(query: &str) -> (Result<Callback, ServiceError>, String) {
 }
 
 #[test]
+fn callback_logo_is_black_on_transparent_background() {
+    let encoded = logo_data_uri()
+        .strip_prefix("data:image/png;base64,")
+        .unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    let logo = image::load_from_memory(&bytes).unwrap().into_rgba8();
+    assert!(logo.pixels().all(|p| p.0[..3] == [0, 0, 0]));
+    assert!(logo.pixels().any(|p| p.0[3] == 255));
+    assert!(logo.pixels().any(|p| p.0[3] == 0));
+}
+
+#[test]
 fn desktop_delivery_preserves_duplicate_fields_and_success_html() {
     let (callback, response) = delivered("state=seeded&grant=first&outcome=completed&grant=second");
     let callback = callback.unwrap();

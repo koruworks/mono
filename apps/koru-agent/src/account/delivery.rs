@@ -58,7 +58,12 @@ fn logo_data_uri() -> &'static str {
     URI.get_or_init(|| {
         let mut encoded = Vec::new();
         if let Ok(img) = image::load_from_memory(EMBEDDED_LOGO_PNG) {
-            let resized = img.resize_exact(96, 96, image::imageops::FilterType::Lanczos3);
+            let mut resized = img
+                .resize_exact(96, 96, image::imageops::FilterType::Lanczos3)
+                .into_rgba8();
+            for pixel in resized.pixels_mut() {
+                pixel.0[..3].fill(0);
+            }
             if resized
                 .write_to(&mut Cursor::new(&mut encoded), image::ImageFormat::Png)
                 .is_ok()
@@ -84,7 +89,7 @@ fn callback_page(message: &str, auto_close: bool) -> String {
         ""
     };
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Return to Koru</title><style>:root{{color-scheme:light dark}}*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:#fafaf9;color:#1c1917}}main{{display:flex;flex-direction:column;align-items:center;text-align:center;gap:16px;max-width:360px}}img{{display:block;width:48px;height:48px;border-radius:12px}}p{{margin:0;font-size:15px;line-height:1.5;color:#57534e}}@media (prefers-color-scheme:dark){{body{{background:#141413;color:#f5f5f4}}p{{color:#a8a29e}}}}</style></head><body><main>{img}<p>{message}</p></main>{script}</body></html>"#
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Return to Koru</title><style>:root{{color-scheme:light dark}}*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:#fafaf9;color:#1c1917}}main{{display:flex;flex-direction:column;align-items:center;text-align:center;gap:16px;max-width:360px}}img{{display:block;width:48px;height:48px;border-radius:12px}}p{{margin:0;font-size:15px;line-height:1.5;color:#57534e}}@media (prefers-color-scheme:dark){{body{{background:#141413;color:#f5f5f4}}img{{filter:invert(1)}}p{{color:#a8a29e}}}}</style></head><body><main>{img}<p>{message}</p></main>{script}</body></html>"#
     )
 }
 
