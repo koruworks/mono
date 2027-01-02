@@ -303,31 +303,50 @@ ordinary chat available and reports mini-app tools unavailable.
 ## Koru apps
 
 `save_app` sends a Koru app to the Koru window that shows it: every file of
-the app in `files`, in one call of at most 64 KB, with an optional `name`,
-`icon` and `base_revision`
-([ADR-000](../../docs/decisions/ADR-000-koruapps-call.md)). It exists only
+the app in `files`, in one call of at most 64 KB, with `base_revision` (the
+revision of the app the agent changed) and an optional `name` and `icon`
+([ADR-000](../../docs/decisions/ADR-000-koruapps-call.md),
+[ADR-000](../../docs/decisions/ADR-000-koruapps-save.md)). It exists only
 while Koru apps are switched on in the build, and only for a chat of Koru's
 own that is over an open app, on a managed agent. Koru gives that chat's
 message a permission for one app, one workspace and one turn, and the tool
 takes it as `capability`. An agent connected from outside has no such
 permission and is not listed the tool.
 
-The call waits. The AI worker holds it for at most 30 seconds while the
-window answers, and the agent reads one of two results:
+The message that carries the permission also carries, for the agent, how an
+app is written and the app as it is now: its revision, name, icon and every
+file. The agent changes that and sends the whole app back.
 
-- `{"status": "shown"}`: the window that shows the app took it.
+The call waits. The AI worker holds it for at most 30 seconds while the
+window tries the app, keeps it and answers, and the agent reads one of two
+results:
+
+- `{"status": "shown", "revision": N}`: the app passed Koru's checks, is
+  kept, and is what the window shows. `revision` is what a further change
+  in the same message names as its `base_revision`. `notes`, when present,
+  are things worth telling the person, such as a list that has no rows in
+  their workspace. A note names a place in the window and never a title.
 - a tool error `{code, message}`: nothing changed. The codes are
   `app_unavailable` (no permission, a used-up one, or apps switched off),
   `app_not_open` (no window shows this app in this workspace),
-  `app_too_slow` (no answer in 30 seconds), `app_turn_ended` (the message
-  was cancelled or ended first), `app_too_large` (over 64 KB) and `app_busy`
-  (eight calls are already waiting). Each message says that nothing was
-  saved. They are written for the agent, in English.
+  `app_too_slow` (no answer in 30 seconds, or the app took over 10 seconds
+  to try), `app_turn_ended` (the message was cancelled or ended first),
+  `app_too_large` (over 64 KB), `app_busy` (eight calls are already
+  waiting), `app_invalid` (what was sent is not an app, or it failed when
+  Koru tried it; the message says what failed and where), `app_stale` (the
+  app changed since `base_revision`) and `app_not_saved` (it passed and the
+  disk refused it). Each of those says that nothing was saved. One more,
+  `app_unsure`, says Koru cannot tell: the window had begun to write the app
+  and did not say what came of it within 3 seconds. All are written for the
+  agent, in English.
 
-Three refused calls end the permission for that message. As of 2027-01-02
-the window answers *shown* or *not open* and keeps nothing: checking an app
-and saving it are the next step of the feature, and this section changes
-with it.
+Three refused calls end the permission for that message.
+
+The window tries an app twice before it keeps it: over a made-up workspace
+in every language Koru speaks, then over the workspace the app is shown in.
+What fails over the made-up one goes back in full. What fails over the
+person's own goes back as a code, a file and a line, and nothing else: the
+message of such a failure can quote a title.
 
 What an agent sends, what Koru answers and the permission are private. Koru
 keeps none of them in a chat's history, a log or an activity label, and
@@ -484,9 +503,9 @@ group (maintainers, 2026-11-02).
 | `routines` | `list_routines` (external Person — read-only) | 512 | 128 | 560 |
 | `memory` | `read_bot_memory`, `list_seen` (external Person — read-only) | 999 | 250 | 1,095 |
 | `bots` | `list_bots`, `create_bot`, `message_bot`, `list_conversations`, `read_conversation` | 3,227 | 807 | 3,520 |
-| `apps` — listed only to a chat of Koru's own, while Koru apps are on | `save_app` | 892 | 223 | 1,000 |
+| `apps` — listed only to a chat of Koru's own, while Koru apps are on | `save_app` | 939 | 235 | 1,000 |
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
-| every toolset on, as a chat of Koru's own is listed it (53 tools; an agent connected from outside is listed 52) | the whole `tools/list` reply, envelope included | 52,675 | 13,169 | 57,005 |
+| every toolset on, as a chat of Koru's own is listed it (53 tools; an agent connected from outside is listed 52) | the whole `tools/list` reply, envelope included | 52,722 | 13,181 | 57,005 |
 | native Bot default catalog (51 tools, including Room handoffs) | `core` (548), `docs` (6,560), `files` (1,377), `tasks` (6,899), `chat` (1,219), `folders` (3,770), `routines` (6,991), `memory` (1,860), `bots` (4,567) | 33,791 | 8,448 | 37,000 |
 | native global Bot catalog (61 tools) | `core` (548), `docs` (10,862), `files` (1,877), `tasks` (6,899), `chat` (1,219), `folders` (3,770), `routines` (6,924), `memory` (1,890), `bots` (5,210), `versions` (1,893) | 41,092 | 10,273 | 43,000 |
 
@@ -507,7 +526,8 @@ catalog and four in the global one. Both remain within the existing limit.
 bytes, and the whole list went with it from 56,005 to 57,005. It holds one
 tool, `save_app`, by which a chat sends a Koru app to the window that shows
 it ([ADR-000](../../docs/decisions/ADR-000-koruapps-call.md)). The tool
-measures 892 bytes. It is listed, and a call to it is passed on, only when
+measured 892 bytes then, and 939 since its description says what comes back
+and `base_revision` is required (2027-01-02). It is listed, and a call to it is passed on, only when
 three things hold: Koru apps are switched on in this build
 (`koru_features::frond()`), the bridge was started by Koru for one of its own
 chats (`--internal`), and the `apps` toolset is on. An agent connected from

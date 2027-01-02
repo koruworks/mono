@@ -715,7 +715,13 @@ pub(crate) fn compose_prompt(request: &AiRequest, fresh: bool) -> String {
 }
 
 /// What an agent is told when its message was sent over an open app: which
-/// tool changes the app, and the permission that is good for this message.
+/// tool changes the app and the permission that is good for this message,
+/// how an app is written (`koru_apps::guide`), and the app's files as they
+/// were when the message was sent.
+///
+/// **Every message carries all of it.** A chat can start before the app is
+/// opened, and an agent's session can be cut short, so nothing here counts on
+/// what an earlier message said.
 fn app_call_instructions(
     request: &AiRequest,
     app: &koru_ai_core::app_calls::RuntimeContext,
@@ -725,13 +731,21 @@ fn app_call_instructions(
     } else {
         koru_session_profiles::MCP_SERVER_NAME
     };
-    format!(
-        "A Koru app is open beside this chat (app id {app}, workspace_id {workspace}). To change it, call the {server} MCP server's {tool} tool with capability {capability} and the whole app, every file, in one call. Koru checks the app, shows it, and answers `shown`; or it answers `refused` with what is wrong and leaves the app as it was. Do not edit files to change the app, and do not say it changed unless the answer was `shown`. The capability is for this message only: after three refusals in a row it ends. Do not repeat it in your reply. Older capabilities are expired.\n\n",
+    let state = &app.state;
+    let mut text = format!(
+        "A Koru app is open beside this chat (app id {app}, workspace_id {workspace}). It is at revision {revision}; its name and its files are below. To change it, call the {server} MCP server's {tool} tool with capability {capability}, base_revision {revision} and the whole app, every file, in one call. Koru tries the app, keeps it, shows it, and answers `shown` with its new revision; or it answers `refused` with what is wrong and leaves the app as it was. Call the tool only when the person asks for the app to be made or changed. Do not edit files on disk to change the app, and do not say it changed unless the answer was `shown`. The capability is for this message only: after three refusals in a row it ends. Do not repeat it in your reply. Older capabilities are expired.\n\n<koru_app_guide>\n{guide}</koru_app_guide>\n\n",
         app = app.app,
         workspace = app.workspace_id,
+        revision = state.revision,
         tool = koru_ai_core::app_calls::TOOL,
         capability = app.capability.0,
-    )
+        guide = koru_apps::guide::instructions(),
+    );
+    text.push_str(&format!(
+        "<koru_app_now>\n{said}\n</koru_app_now>\n\n",
+        said = state.told(),
+    ));
+    text
 }
 
 /// Context/history/task only, also used by legacy Bots whose mode and common

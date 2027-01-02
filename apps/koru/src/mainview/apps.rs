@@ -81,6 +81,20 @@ pub(super) struct Apps {
     /// Apps this window asked to be made, to open when they are.
     opening: Vec<AppId>,
     launcher: Launcher,
+    /// The app the side panel's chat is over, whole: what a message sent
+    /// there gives its agent to change (`app_calls.rs`). Read by the desk
+    /// and kept here, so a message is never held up by the disk.
+    pub(super) chat_app: Option<(AppId, std::sync::Arc<koru_ai_core::app_calls::AppState>)>,
+    /// The app and revision the desk was last asked to read for that.
+    pub(super) chat_app_asked: Option<(AppId, u64)>,
+    /// Changes a chat sent that were tried and answered away from the
+    /// window, for the window to take.
+    pub(super) reviews: std::sync::Arc<std::sync::Mutex<Vec<crate::apps::review::Ended>>>,
+    /// How that work says it is done.
+    pub(super) wake: crate::frond_view::Wake,
+    /// Do that work where the caller stands: a test, over a disk that is
+    /// only memory.
+    pub(super) inline: bool,
 }
 
 impl Apps {
@@ -96,10 +110,25 @@ impl Apps {
             renaming: None,
             opening: Vec::new(),
             launcher: launcher(),
+            chat_app: None,
+            chat_app_asked: None,
+            reviews: std::sync::Arc::default(),
+            wake: std::sync::Arc::new(|| {}),
+            inline: false,
         }
     }
 
-    fn entry(&self, id: &AppId) -> Option<&crate::apps::Entry> {
+    pub(super) fn store(&self) -> Option<AppStore> {
+        self.shelf.store()
+    }
+
+    /// Have the desk read one app whole. What it read comes back as
+    /// [`Done::Files`].
+    pub(super) fn read_whole(&mut self, id: AppId) {
+        self.desk.ask(Work::Files { id });
+    }
+
+    pub(super) fn entry(&self, id: &AppId) -> Option<&crate::apps::Entry> {
         self.listed.iter().find_map(|listed| match listed {
             Listed::App(entry) if entry.id == *id => Some(entry),
             _ => None,
@@ -158,6 +187,7 @@ impl MainView {
     #[cfg(test)]
     pub(crate) fn set_apps_disk_for_test(&mut self, disk: koru_apps::MemoryDisk) {
         self.apps.desk = Desk::inline(self.apps.shelf.clone());
+        self.apps.inline = true;
         self.apps.stores = Some(Box::new(move |profile| tests::store(&disk, profile)));
         self.apps.profile = None;
     }
@@ -230,7 +260,8 @@ impl MainView {
 
     /// How the desk says it has finished something.
     pub(super) fn set_apps_wake(&mut self, wake: crate::frond_view::Wake) {
-        self.apps.desk.set_wake(wake);
+        self.apps.desk.set_wake(wake.clone());
+        self.apps.wake = wake;
     }
 
     /// **Show the apps of the profile the window shows now.** A different
@@ -253,6 +284,8 @@ impl MainView {
         self.apps.loaded = false;
         self.apps.renaming = None;
         self.apps.opening.clear();
+        self.apps.chat_app = None;
+        self.apps.chat_app_asked = None;
         let forgot = self.explore.apps_mut().forget();
         self.refresh_apps();
         forgot
@@ -322,6 +355,14 @@ impl MainView {
             }
             // A picture is asked for by an app's own window, never by this.
             Done::Renamed(Ok(_)) | Done::Deleted(_, Ok(())) | Done::Icon(_) => false,
+            Done::Files(id, state) => {
+                // Only the newest asked for: the chat may be over another
+                // app by now.
+                if self.apps.chat_app_asked.as_ref().map(|(asked, _)| asked) == Some(&id) {
+                    self.apps.chat_app = state.map(|state| (id, std::sync::Arc::new(state)));
+                }
+                false
+            }
             Done::Renamed(Err(StoreError::Stale { .. })) => {
                 self.apps_notice(Key::AppsChangedElsewhere)
             }
@@ -349,7 +390,7 @@ impl MainView {
         }
     }
 
-    fn apps_notice(&mut self, words: Key) -> bool {
+    pub(super) fn apps_notice(&mut self, words: Key) -> bool {
         self.toast = Some((
             koru_ui::Toast::new(
                 t(crate::format::lang(), words).to_owned(),
@@ -683,4 +724,4 @@ impl MainView {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

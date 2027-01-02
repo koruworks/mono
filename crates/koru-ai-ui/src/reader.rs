@@ -209,6 +209,12 @@ pub(crate) enum Command {
     /// The window's answer to a `save_app` call that waits for it
     /// (`app_calls`). Posted off the command thread: the agent is waiting.
     AnswerAppCall(koru_ai_wire::AppCallAnswerRequest),
+    /// The window asks whether a `save_app` call still waits, before it
+    /// writes the app. The answer goes back to whoever waits for it.
+    ClaimAppCall(
+        koru_ai_wire::AppCallClaimRequest,
+        std::sync::mpsc::SyncSender<bool>,
+    ),
     Cancel(InferenceAttemptId),
     /// Send a queued message into the running reply (`queue`).
     Steer(InferenceAttemptId, koru_ai_wire::SteerAttemptRequest),
@@ -264,6 +270,7 @@ impl Command {
             Self::ClearUsage(_) => "clear_usage",
             Self::Send(_) => "send",
             Self::AnswerAppCall(_) => "answer_app_call",
+            Self::ClaimAppCall(..) => "claim_app_call",
             Self::Cancel(_) => "cancel",
             Self::Steer(..) => "steer",
             Self::Branch(_, _) => "branch",
@@ -483,6 +490,11 @@ impl Reader {
             .spawn(move || run(root, scopes, command_rx, update_tx))
             .ok()?;
         Some(Self { commands, updates })
+    }
+
+    /// Where commands are sent, for work that is done on another thread.
+    pub(crate) fn commands(&self) -> SyncSender<Command> {
+        self.commands.clone()
     }
 
     pub(crate) fn send(&self, command: Command) -> Result<(), SendError> {
@@ -1031,6 +1043,26 @@ fn run(root: Option<PathBuf>, scopes: Scopes, commands: Receiver<Command>, updat
                             "the window's answer to an app call did not arrive"
                         ),
                     }
+                });
+            }
+            Command::ClaimAppCall(request, reply) => {
+                let client = client.clone();
+                off_thread("koru-ai-app-call-claim", move || {
+                    let claimed = match client.ai().app_call_claim(&request) {
+                        Ok(response) => response.claimed,
+                        Err(failure) => {
+                            tracing::warn!(
+                                target: "koru_ai::app_calls",
+                                event = "app_call.claim_failed",
+                                attempt = %request.attempt_id,
+                                call = %request.call,
+                                code = %failure.code,
+                                "the window could not ask whether an app call still waits"
+                            );
+                            false
+                        }
+                    };
+                    let _ = reply.send(claimed);
                 });
             }
             Command::Cancel(attempt) => {

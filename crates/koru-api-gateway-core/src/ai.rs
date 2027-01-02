@@ -441,6 +441,23 @@ pub const ROUTES: &[AiRoute] = &[
         path_parameters: &[],
     },
     AiRoute {
+        operation_id: "ai_app_call_claim",
+        method: "POST",
+        path: "/v1/ai/app-calls/claim",
+        scope: AiScope::Chat,
+        summary: "Ask whether an app call still waits, from the Koru window about to save the app",
+        returns: "Whether the call still waits and is now held for this window's answer. When it is not, the window writes nothing.",
+        handler: || post(app_call_claim),
+        request: AiBody::Json(|generator| {
+            generator.subschema_for::<koru_ai_wire::AppCallClaimRequest>()
+        }),
+        response: AiBody::Json(|generator| {
+            generator.subschema_for::<koru_ai_wire::AppCallClaimResponse>()
+        }),
+        stream: false,
+        path_parameters: &[],
+    },
+    AiRoute {
         operation_id: "ai_tool_read_chat",
         method: "POST",
         path: "/v1/ai/tools/chats/read",
@@ -1429,6 +1446,21 @@ async fn app_call_answer(
         Err(response) => return response,
     };
     answer(call(move || client.app_call_answer(context, request)).await)
+}
+async fn app_call_claim(
+    State(state): State<Arc<GatewayState>>,
+    Extension(principal): Extension<GatewayPrincipal>,
+    payload: Result<Json<koru_ai_wire::AppCallClaimRequest>, JsonRejection>,
+) -> Response {
+    let request = match json_request(payload) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    let (client, context) = match admitted(&state, principal, AiScope::Chat) {
+        Ok(values) => values,
+        Err(response) => return response,
+    };
+    answer(call(move || client.app_call_claim(context, request)).await)
 }
 async fn tool_read_chat(
     State(state): State<Arc<GatewayState>>,

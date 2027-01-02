@@ -143,7 +143,7 @@ fn a_refusal_keeps_its_code_and_its_sentence() {
 
 #[test]
 fn the_bridge_passes_the_app_to_the_worker_and_the_answer_back() {
-    let worker = Worker::answering(app_calls::Outcome::Shown.content());
+    let worker = Worker::answering(app_calls::Outcome::shown(1).content());
     let server = KoruMcp::new(worker.clone(), RequestContext::local());
     let (arguments, capability) = with_permission(an_app());
 
@@ -166,7 +166,7 @@ fn the_bridge_passes_the_app_to_the_worker_and_the_answer_back() {
 
 #[test]
 fn an_agent_outside_koru_is_refused_without_asking_the_worker() {
-    let worker = Worker::answering(app_calls::Outcome::Shown.content());
+    let worker = Worker::answering(app_calls::Outcome::shown(1).content());
     let server = KoruMcp::new(worker.clone(), RequestContext::local())
         .with_session_origin(false, Some("Another agent".into()));
     let result = server.app_call(app_calls::TOOL, with_permission(an_app()).0);
@@ -180,7 +180,7 @@ fn an_agent_outside_koru_is_refused_without_asking_the_worker() {
 
 #[test]
 fn a_bridge_started_without_the_toolset_refuses_by_its_name() {
-    let worker = Worker::answering(app_calls::Outcome::Shown.content());
+    let worker = Worker::answering(app_calls::Outcome::shown(1).content());
     let server = KoruMcp::new(worker.clone(), RequestContext::local())
         .with_toolsets(Toolsets::parse("docs").expect("docs"));
     let result = server.app_call(app_calls::TOOL, with_permission(an_app()).0);
@@ -198,7 +198,7 @@ fn with_koru_apps_switched_off_the_tool_is_refused_and_not_named() {
         ..koru_features::Features::ALL_ON
     };
     koru_features::testing::with(off, || {
-        let worker = Worker::answering(app_calls::Outcome::Shown.content());
+        let worker = Worker::answering(app_calls::Outcome::shown(1).content());
         let server = KoruMcp::new(worker.clone(), RequestContext::local());
         let result = server.app_call(app_calls::TOOL, with_permission(an_app()).0);
         assert_eq!(result.is_error, Some(true));
@@ -254,7 +254,7 @@ async fn only_a_chat_of_korus_own_is_listed_the_tool() {
     use rmcp::ServiceExt;
 
     for (internal, listed) in [(true, true), (false, false)] {
-        let worker = Worker::answering(app_calls::Outcome::Shown.content());
+        let worker = Worker::answering(app_calls::Outcome::shown(1).content());
         let (server_transport, client_transport) = tokio::io::duplex(256 * 1024);
         let server = KoruMcp::new(worker.clone(), RequestContext::local())
             .with_session_origin(internal, None);

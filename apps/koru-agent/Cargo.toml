@@ -275,6 +275,11 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# The live trial of Koru apps is the window: it holds what an agent sent to
+# what an app may be and tries it, with the crates the window does that with.
+# Tests only: the Agent itself links neither the apps nor the script engine.
+koru-apps = { path = "../../crates/koru-apps" }
+koru-frond-runtime = { path = "../../crates/koru-frond-runtime" }
 # Layered native Bot acceptance composes the existing owners in-process.
 koru-ai-server = { path = "../koru-ai-server" }
 koru-ai-sqlite = { path = "../../crates/koru-ai-sqlite" }

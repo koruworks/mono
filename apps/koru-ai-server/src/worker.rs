@@ -781,6 +781,19 @@ impl AiServerPort for AiWorkerClient {
         })?;
         receive_api(response)
     }
+    fn app_call_claim(
+        &self,
+        context: RequestContext,
+        request: koru_ai_wire::AppCallClaimRequest,
+    ) -> ApiResult<koru_ai_wire::AppCallClaimResponse> {
+        let (reply, response) = sync_channel(1);
+        self.send(WorkerCommand::AppCallClaim {
+            context,
+            request,
+            reply,
+        })?;
+        receive_api(response)
+    }
     fn tool_list_chats(
         &self,
         context: RequestContext,
@@ -1205,6 +1218,11 @@ enum WorkerCommand {
         request: koru_ai_wire::AppCallAnswerRequest,
         reply: SyncSender<ApiResult<koru_ai_wire::AppCallAnswerResponse>>,
     },
+    AppCallClaim {
+        context: RequestContext,
+        request: koru_ai_wire::AppCallClaimRequest,
+        reply: SyncSender<ApiResult<koru_ai_wire::AppCallClaimResponse>>,
+    },
     Ping(SyncSender<()>),
     Info(SyncSender<AiWorkerInfo>),
     ProviderSettings {
@@ -1467,6 +1485,7 @@ impl WorkerCommand {
             Self::MiniAppTool { .. } => "mini_app_tool",
             Self::AppTool { .. } => "app_tool",
             Self::AppCallAnswer { .. } => "app_call_answer",
+            Self::AppCallClaim { .. } => "app_call_claim",
             Self::Ping(_) => "ping",
             Self::Info(_) => "info",
             Self::ProviderSettings { .. } => "provider_settings",
@@ -2194,6 +2213,13 @@ impl WorkerState {
                 reply,
             } => {
                 let _ = reply.send(self.answer_app_call(&context, request));
+            }
+            WorkerCommand::AppCallClaim {
+                context,
+                request,
+                reply,
+            } => {
+                let _ = reply.send(self.claim_app_call(&context, request));
             }
             WorkerCommand::UpdateChatToolPolicy {
                 context,

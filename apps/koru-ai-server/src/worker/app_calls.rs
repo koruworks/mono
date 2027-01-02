@@ -11,9 +11,15 @@
 //!
 //! The worker checks nothing about the app. Only the window can: it has the
 //! tab, the workspace and the revision.
+//!
+//! **Nothing is written once a call has ended.** The window asks before it
+//! writes ([`WorkerState::claim_app_call`]). A call that had ended is not
+//! claimed, and the window writes nothing. A call that is claimed is held
+//! for the window's answer even if the turn ends meanwhile, so the agent is
+//! never told that nothing was saved while the window saves.
 
 use super::*;
-use koru_ai_core::app_calls::{self, Authority, Capability, Host, Outcome, codes};
+use koru_ai_core::app_calls::{self, AppState, Authority, Capability, Outcome, Over, codes};
 
 /// Calls held at once, over every chat. An agent makes one at a time.
 const WAITING_LIMIT: usize = 8;
@@ -28,12 +34,18 @@ struct Waiting {
     attempt: InferenceAttemptId,
     deadline: Instant,
     reply: Reply,
+    /// The window said it is about to write. Only its answer ends the call
+    /// now, or the short time a save takes running out.
+    claimed: bool,
 }
 
 #[derive(Default)]
 pub(super) struct AppCalls {
     authorities: HashMap<InferenceAttemptId, Authority>,
     capabilities: HashMap<Capability, InferenceAttemptId>,
+    /// The app as it was when each turn's message was sent: what the agent
+    /// is given to change. Gone with the turn.
+    sent: HashMap<InferenceAttemptId, AppState>,
     waiting: HashMap<Uuid, Waiting>,
 }
 
@@ -54,8 +66,9 @@ fn answer(reply: &Reply, authority: Option<&Authority>, outcome: &Outcome) {
 
 impl AppCalls {
     /// Give `attempt` a permission for the app its message was sent over.
-    fn admit(&mut self, attempt: InferenceAttemptId, host: Host) {
-        self.authorities.insert(attempt, Authority::new(host));
+    fn admit(&mut self, attempt: InferenceAttemptId, over: Over) {
+        self.authorities.insert(attempt, Authority::new(over.host));
+        self.sent.insert(attempt, over.state);
         self.capabilities.insert(Capability::mint(), attempt);
     }
 
@@ -69,13 +82,20 @@ impl AppCalls {
             capability: capability.clone(),
             workspace_id: authority.host.workspace_id,
             app: authority.host.app.clone(),
+            state: self.sent.get(&attempt)?.clone(),
         })
     }
 
     /// The turn is over: its permission ends, and a call still held is told
-    /// that nothing was saved.
+    /// that nothing was saved. **Not a call the window claimed**: the window
+    /// may be writing, so that call waits for what the window says.
     pub(super) fn retire(&mut self, attempt: InferenceAttemptId) {
+        self.retire_at(attempt, Instant::now());
+    }
+
+    fn retire_at(&mut self, attempt: InferenceAttemptId, now: Instant) {
         self.capabilities.retain(|_, owner| *owner != attempt);
+        self.sent.remove(&attempt);
         if let Some(authority) = self.authorities.remove(&attempt) {
             authority.revoke();
         }
@@ -83,9 +103,30 @@ impl AppCalls {
             if waiting.attempt != attempt {
                 return true;
             }
+            if waiting.claimed {
+                // The window is writing. It is given the time of one save,
+                // and no longer the rest of the call's own limit.
+                waiting.deadline = waiting.deadline.min(now + app_calls::CLAIM_LIMIT);
+                return true;
+            }
             answer(&waiting.reply, None, &app_calls::refusal(codes::ENDED));
             false
         });
+    }
+
+    /// The window asks whether `call` still waits, before it writes. Whether
+    /// the call is the window's from now on.
+    fn claim(&mut self, attempt: InferenceAttemptId, call: Uuid, now: Instant) -> bool {
+        self.waiting
+            .get_mut(&call)
+            .filter(|waiting| {
+                waiting.attempt == attempt && !waiting.claimed && now < waiting.deadline
+            })
+            .map(|waiting| {
+                waiting.claimed = true;
+                waiting.deadline = waiting.deadline.max(now + app_calls::CLAIM_LIMIT);
+            })
+            .is_some()
     }
 
     /// Answer the calls nobody will: the window took too long, or the turn's
@@ -98,7 +139,7 @@ impl AppCalls {
             .filter(|attempt| !streaming(*attempt))
             .collect();
         for attempt in over {
-            self.retire(attempt);
+            self.retire_at(attempt, now);
         }
         let authorities = &self.authorities;
         self.waiting.retain(|_, waiting| {
@@ -109,12 +150,20 @@ impl AppCalls {
                 target: "koru_ai::app_calls",
                 event = "app_call.too_slow",
                 attempt = %waiting.attempt,
+                claimed = waiting.claimed,
                 "the window did not answer an app call in time"
             );
+            // After a claim nobody knows whether the window wrote: the
+            // agent is not told that nothing was saved.
+            let code = if waiting.claimed {
+                codes::UNSURE
+            } else {
+                codes::TOO_SLOW
+            };
             answer(
                 &waiting.reply,
                 authorities.get(&waiting.attempt),
-                &app_calls::refusal(codes::TOO_SLOW),
+                &app_calls::refusal(code),
             );
             false
         });
@@ -129,14 +178,14 @@ impl WorkerState {
         &mut self,
         attempt: InferenceAttemptId,
         provider: &AiProviderId,
-        host: Option<Host>,
+        over: Option<Over>,
     ) {
-        let Some(host) = host else {
+        let Some(over) = over else {
             return;
         };
         let reason = if !koru_features::frond() {
             "switched_off"
-        } else if !host.valid() {
+        } else if !over.valid() {
             "invalid_host"
         } else if !self.managed_app_calls {
             "bridge_unavailable"
@@ -154,7 +203,7 @@ impl WorkerState {
             "a message was sent over an app"
         );
         if reason == "admitted" {
-            self.app_calls.admit(attempt, host);
+            self.app_calls.admit(attempt, over);
         }
     }
 
@@ -171,7 +220,10 @@ impl WorkerState {
 
     /// Once round the worker's loop.
     pub(super) fn sweep_app_calls(&mut self) {
-        if self.app_calls.authorities.is_empty() && self.app_calls.waiting.is_empty() {
+        if self.app_calls.authorities.is_empty()
+            && self.app_calls.sent.is_empty()
+            && self.app_calls.waiting.is_empty()
+        {
             return;
         }
         let streams = &self.streams;
@@ -283,8 +335,41 @@ impl WorkerState {
                 attempt: attempt_id,
                 deadline: Instant::now() + app_calls::CALL_LIMIT,
                 reply,
+                claimed: false,
             },
         );
+    }
+
+    /// The window is about to write the app and asks whether the call still
+    /// waits. If it does, the call is the window's from here: it is held
+    /// for [`app_calls::CLAIM_LIMIT`] more at the least, and the turn ending
+    /// no longer ends it.
+    pub(super) fn claim_app_call(
+        &mut self,
+        context: &RequestContext,
+        request: koru_ai_wire::AppCallClaimRequest,
+    ) -> ApiResult<koru_ai_wire::AppCallClaimResponse> {
+        authorize(context, AiScope::Chat)?;
+        // A turn that was cancelled is over for the person, even while its
+        // call is still in the map for one more round of the loop.
+        let running = self
+            .cancellations
+            .get(&request.attempt_id)
+            .is_some_and(|cancellation| !cancellation.is_cancelled())
+            && self.streams.contains_key(&request.attempt_id);
+        let claimed = running
+            && self
+                .app_calls
+                .claim(request.attempt_id, request.call, Instant::now());
+        tracing::info!(
+            target: "koru_ai::app_calls",
+            event = "app_call.claim",
+            attempt = %request.attempt_id,
+            call = %request.call,
+            claimed,
+            "the window asked whether an app call still waits"
+        );
+        Ok(koru_ai_wire::AppCallClaimResponse { claimed })
     }
 
     /// The window answered. `accepted` is false when the call had ended

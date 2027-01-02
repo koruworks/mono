@@ -5,11 +5,13 @@
 //! and the two operations as the gateway calls them.
 
 use super::*;
-use koru_ai_core::app_calls::{self, Capability, Host, Outcome, Private, codes};
-use koru_ai_wire::{AppCallAnswerRequest, AppToolRequest, AppToolResponse};
+use koru_ai_core::app_calls::{self, AppState, Capability, Host, Outcome, Over, Private, codes};
+use koru_ai_wire::{AppCallAnswerRequest, AppCallClaimRequest, AppToolRequest, AppToolResponse};
 use std::sync::mpsc::{Receiver, SyncSender};
 
 const MARKED: &str = "MARKED-WORD-7731";
+/// In the app as the window sent it with the message.
+const SENT: &str = "SENT-WORD-5512";
 
 struct Desk {
     _directory: tempfile::TempDir,
@@ -65,11 +67,24 @@ fn host() -> Host {
     }
 }
 
+/// The app as it was when the message was sent.
+fn state() -> AppState {
+    AppState {
+        revision: 4,
+        name: "Reading desk".into(),
+        icon: "star".into(),
+        files: [("frond.js".to_owned(), format!("// {SENT}"))].into(),
+    }
+}
+
 fn over(chat_id: ChatId, app_host: Option<Host>) -> SendTurnRequest {
     SendTurnRequest {
         destination_workspace: None,
         mini_app_host: None,
-        app_host,
+        app_host: app_host.map(|host| Over {
+            host,
+            state: state(),
+        }),
         mini_app_refinement: None,
         operation_id: Uuid::new_v4(),
         chat_id,
@@ -98,6 +113,7 @@ impl Desk {
         let told = request.options.app.expect("the agent is told");
         assert_eq!(told.app, host.app);
         assert_eq!(told.workspace_id, host.workspace_id);
+        assert_eq!(told.state, state(), "and the app as it was sent");
         (stream, told.capability)
     }
 
@@ -132,6 +148,19 @@ impl Desk {
             )
             .unwrap()
             .accepted
+    }
+
+    fn claim(&self, stream: &AiResponseStream, call: Uuid) -> bool {
+        self.client
+            .app_call_claim(
+                context(),
+                AppCallClaimRequest {
+                    attempt_id: stream.accepted.attempt_id,
+                    call,
+                },
+            )
+            .unwrap()
+            .claimed
     }
 }
 
@@ -170,7 +199,7 @@ fn a_call_waits_for_the_window_and_the_agent_hears_its_answer() {
     );
     assert!(!calling.is_finished(), "the agent waits");
 
-    assert!(desk.answer(&stream, call, Outcome::Shown));
+    assert!(desk.answer(&stream, call, Outcome::shown(1)));
     let response = calling.join().unwrap();
     assert_eq!(heard(&response), ("shown", None));
     assert!(!response.is_error);
@@ -210,7 +239,7 @@ fn cancelling_the_message_tells_the_agent_that_nothing_was_saved() {
 
     // The window's answer comes too late, and is told so: nothing is to be
     // written once the call has ended.
-    assert!(!desk.answer(&stream, call, Outcome::Shown));
+    assert!(!desk.answer(&stream, call, Outcome::shown(1)));
     // The permission ended with the message.
     let again = desk.call(&capability).join().unwrap();
     assert_eq!(heard(&again), ("refused", Some(codes::UNAVAILABLE)));
@@ -371,7 +400,18 @@ fn only_a_chat_principal_may_call_or_answer() {
                 AppCallAnswerRequest {
                     attempt_id: stream.accepted.attempt_id,
                     call: Uuid::new_v4(),
-                    outcome: Outcome::Shown,
+                    outcome: Outcome::shown(1),
+                },
+            )
+            .is_err()
+    );
+    assert!(
+        desk.client
+            .app_call_claim(
+                usage_context(),
+                AppCallClaimRequest {
+                    attempt_id: stream.accepted.attempt_id,
+                    call: Uuid::new_v4(),
                 },
             )
             .is_err()
@@ -404,13 +444,13 @@ fn an_answer_the_worker_cannot_pass_on_is_refused_and_the_call_still_waits() {
                 AppCallAnswerRequest {
                     attempt_id: InferenceAttemptId::new(),
                     call,
-                    outcome: Outcome::Shown,
+                    outcome: Outcome::shown(1),
                 },
             )
             .unwrap()
             .accepted
     );
-    assert!(desk.answer(&stream, call, Outcome::Shown));
+    assert!(desk.answer(&stream, call, Outcome::shown(1)));
     assert_eq!(heard(&calling.join().unwrap()), ("shown", None));
     desk.release.send(()).unwrap();
 }
@@ -450,4 +490,51 @@ fn what_the_agent_sent_is_kept_nowhere() {
     }
     assert!(!holds(desk._directory.path(), MARKED.as_bytes()));
     assert!(!holds(desk._directory.path(), capability.0.as_bytes()));
+    // Nor is the app as it was sent with the message.
+    assert!(!kept.contains(SENT));
+    assert!(!holds(desk._directory.path(), SENT.as_bytes()));
+}
+
+/// The design's rule, through the whole worker: the window asks before it
+/// writes, and what it is told decides whether it may.
+#[test]
+fn the_window_claims_a_call_before_it_writes() {
+    let desk = desk();
+    let (stream, capability) = desk.send_over(&host());
+    let calling = desk.call(&capability);
+    let (call, ..) = told(&stream);
+
+    assert!(desk.claim(&stream, call), "the call still waits");
+    assert!(!desk.claim(&stream, call), "and is claimed once");
+    // The person cancels while the window writes. The agent goes on
+    // waiting for what the window says.
+    desk.client
+        .cancel_attempt(context(), stream.accepted.attempt_id)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!calling.is_finished(), "not told that nothing was saved");
+    assert!(desk.answer(&stream, call, Outcome::shown(5)));
+    let response = calling.join().unwrap();
+    assert_eq!(heard(&response), ("shown", None));
+    assert_eq!(response.content.0["revision"], 5);
+    desk.release.send(()).unwrap();
+}
+
+#[test]
+fn a_call_of_a_cancelled_message_is_not_claimed() {
+    let desk = desk();
+    let (stream, capability) = desk.send_over(&host());
+    let calling = desk.call(&capability);
+    let (call, ..) = told(&stream);
+    desk.client
+        .cancel_attempt(context(), stream.accepted.attempt_id)
+        .unwrap();
+    assert!(!desk.claim(&stream, call), "the window must write nothing");
+    assert_eq!(
+        heard(&calling.join().unwrap()),
+        ("refused", Some(codes::ENDED))
+    );
+    // A call nobody made is not claimed either.
+    assert!(!desk.claim(&stream, Uuid::new_v4()));
+    desk.release.send(()).unwrap();
 }

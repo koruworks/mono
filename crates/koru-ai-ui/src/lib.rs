@@ -114,7 +114,7 @@ fn paint_turning_caret(
 pub mod agent_catalog;
 mod agents;
 mod app_calls;
-pub use app_calls::{AppCall, AppTarget};
+pub use app_calls::{AppCall, AppCallDoor, AppTarget};
 mod allowance_banner;
 pub use allowance_banner::{AllowanceBannerAction, AllowanceBannerView};
 mod approval_modes;

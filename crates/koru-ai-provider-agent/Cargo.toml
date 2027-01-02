@@ -9,6 +9,8 @@ description = "A local coding agent as a Koru AI chat provider: one managed sess
 
 [dependencies]
 koru-ai-core = { path = "../koru-ai-core" }
+# The text an agent is given about writing an app. No script engine in it.
+koru-apps = { path = "../koru-apps" }
 # Which account a chat's session runs on, so a switch reaches it at its
 # next message (docs/features/agent-accounts).
 koru-agent-accounts = { path = "../koru-agent-accounts" }

@@ -485,6 +485,17 @@ fn an_agent_is_told_the_app_call_for_this_message_only() {
         capability: capability.clone(),
         workspace_id: workspace,
         app: "app-0f33f55823194df68a8f84e06d144aad".into(),
+        state: app_calls::AppState {
+            revision: 12,
+            name: "Reading \"desk\"".into(),
+            icon: "star".into(),
+            files: [(
+                "frond.js".to_owned(),
+                "export const render = () => ({ root: { type: 'Spacer' } }); // QUIETWORD"
+                    .to_owned(),
+            )]
+            .into(),
+        },
     });
     for (provider, server) in [
         (
@@ -503,8 +514,17 @@ fn an_agent_is_told_the_app_call_for_this_message_only() {
             assert!(prompt.contains("app-0f33f55823194df68a8f84e06d144aad"));
             assert!(prompt.contains(&workspace.to_string()));
             assert!(prompt.ends_with("make the list wider"));
+            // How an app is written, and the app as it was sent: every
+            // message carries both, whatever an earlier one said.
+            assert!(prompt.contains("base_revision 12"));
+            assert!(prompt.contains("# Writing a Koru app"));
+            assert!(prompt.contains("export type Node ="));
+            assert!(prompt.contains("\"revision\": 12"));
+            assert!(prompt.contains("Reading \\\"desk\\\""), "a name is quoted");
+            assert!(prompt.contains("QUIETWORD"), "the files as they are now");
         }
     }
-    // Printing the request does not print the permission.
+    // Printing the request prints neither the permission nor the app.
     assert!(!format!("{request:?}").contains(&capability.0));
+    assert!(!format!("{request:?}").contains("QUIETWORD"));
 }

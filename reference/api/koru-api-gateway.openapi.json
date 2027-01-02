@@ -2027,6 +2027,35 @@
         "minLength": 45,
         "type": "string"
       },
+      "AppCallClaimRequest": {
+        "additionalProperties": false,
+        "description": "The window asks whether one [`PublicAiEvent::AppCall`] still waits, just\nbefore it writes the app. A call that is claimed is held for the window's\nanswer and is not ended by the turn ending meanwhile, so the agent is\nnever told that nothing was saved while the window saves.",
+        "properties": {
+          "attempt_id": {
+            "$ref": "#/components/schemas/InferenceAttemptId"
+          },
+          "call": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempt_id",
+          "call"
+        ],
+        "type": "object"
+      },
+      "AppCallClaimResponse": {
+        "properties": {
+          "claimed": {
+            "description": "Whether the call still waits and is now held for this window. False\nwhen it had ended: the agent was told nothing was saved, and the\nwindow must write nothing.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "claimed"
+        ],
+        "type": "object"
+      },
       "AppCallHost": {
         "additionalProperties": false,
         "description": "Which app a message was sent over, said by the window that shows it.\nNever a tool argument, and never kept with the chat.",
@@ -2064,8 +2093,19 @@
         "oneOf": [
           {
             "additionalProperties": false,
-            "description": "The app is on screen as the agent sent it.",
+            "description": "The app is kept and on screen as the agent sent it. `revision` is\nwhat it is at now: the base of the agent's next change. `notes` say\nwhat is worth telling the person, and never quote a title.",
             "properties": {
+              "notes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "status": {
                 "enum": [
                   "shown"
@@ -2074,7 +2114,8 @@
               }
             },
             "required": [
-              "status"
+              "status",
+              "revision"
             ],
             "type": "object"
           },
@@ -2104,8 +2145,59 @@
           }
         ]
       },
+      "AppCallOver": {
+        "additionalProperties": false,
+        "description": "What a message says about the app it was sent over: which window to\ntell, and the app as it was then.",
+        "properties": {
+          "host": {
+            "$ref": "#/components/schemas/AppCallHost"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AppCallState"
+          }
+        },
+        "required": [
+          "host",
+          "state"
+        ],
+        "type": "object"
+      },
       "AppCallPrivate": {
         "description": "What a private tool was given, or what it answered: an app's own text,\nwhich can quote a person's titles. It travels as it is and is never\nprinted, so a `{:?}` in a log line cannot leak it."
+      },
+      "AppCallState": {
+        "additionalProperties": false,
+        "description": "The app as it was when a message was sent: what the agent is given to\nchange. Taken when the message is sent, not when it was typed, so a\nmessage that waited behind another is about the app as it is by then.\n\n**An app's own text**, which can quote a person's titles. It travels with\nthe one message, is never kept with the chat, and `Debug` prints none of\nit.",
+        "properties": {
+          "files": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Every file by its path in the app, as text.",
+            "type": "object"
+          },
+          "icon": {
+            "maxLength": 48,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 320,
+            "type": "string"
+          },
+          "revision": {
+            "description": "What a save made from these files names as the one it started from.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "name",
+          "icon",
+          "files"
+        ],
+        "type": "object"
       },
       "AppTextSize": {
         "enum": [
@@ -31872,7 +31964,7 @@
           "app_host": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AppCallHost"
+                "$ref": "#/components/schemas/AppCallOver"
               },
               {
                 "enum": [
@@ -31881,7 +31973,7 @@
                 "nullable": true
               }
             ],
-            "description": "The app this message was sent over, said by the window that shows it.\nFor this live request only; never kept with the chat."
+            "description": "The app this message was sent over, and the app as it was then, said\nby the window that shows it. For this live request only; never kept\nwith the chat."
           },
           "destination_workspace": {
             "anyOf": [
@@ -35096,7 +35188,7 @@
           "app_host": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AppCallHost"
+                "$ref": "#/components/schemas/AppCallOver"
               },
               {
                 "enum": [
@@ -35105,7 +35197,7 @@
                 "nullable": true
               }
             ],
-            "description": "The app this message was sent over, said by the window that shows it.\nFor this live request only; never kept with the chat."
+            "description": "The app this message was sent over, and the app as it was then, said\nby the window that shows it. For this live request only; never kept\nwith the chat."
           },
           "attachment_ids": {
             "description": "Attachments already stored for this chat and not yet sent, in the\norder they go with the message. Only an agent chat takes any.",
@@ -41048,6 +41140,92 @@
           }
         ],
         "summary": "Answer an app call, from the Koru window that shows the app"
+      }
+    },
+    "/v1/ai/app-calls/claim": {
+      "post": {
+        "description": "Whether the call still waits and is now held for this window's answer. When it is not, the window writes nothing.",
+        "operationId": "ai_app_call_claim",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppCallClaimRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppCallClaimResponse"
+                }
+              }
+            },
+            "description": "Whether the call still waits and is now held for this window's answer. When it is not, the window writes nothing."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The request body or path identity is invalid"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The gateway bearer is absent or invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The bearer lacks the operation's declared AI scope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The operation conflicts with durable chat state"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The AI worker is unavailable or saturated"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "ai.chat"
+            ]
+          }
+        ],
+        "summary": "Ask whether an app call still waits, from the Koru window about to save the app"
       }
     },
     "/v1/ai/attempts/{attempt}": {

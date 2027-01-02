@@ -10,6 +10,7 @@
 
 pub(crate) mod desk;
 pub(crate) mod home;
+pub(crate) mod review;
 mod source;
 pub(crate) mod starters;
 pub(crate) mod window;

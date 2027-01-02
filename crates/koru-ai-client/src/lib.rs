@@ -201,6 +201,13 @@ impl Client {
     ) -> Result<koru_ai_wire::AppCallAnswerResponse> {
         self.server.app_call_answer(context, request)
     }
+    pub fn app_call_claim(
+        &self,
+        context: RequestContext,
+        request: koru_ai_wire::AppCallClaimRequest,
+    ) -> Result<koru_ai_wire::AppCallClaimResponse> {
+        self.server.app_call_claim(context, request)
+    }
     pub fn tool_list_chats(
         &self,
         context: RequestContext,

@@ -583,7 +583,10 @@ fn parse(raw: &[u8]) -> Parsed {
 
 /// The manifest of one version. The script engine holds it to its own rules
 /// when it reads it; a test in the app holds the two to each other.
-fn manifest(id: &AppId, name: &str, version: u64) -> Vec<u8> {
+///
+/// Public for whoever tries an app before it is kept: it is tried with the
+/// manifest it would be kept with.
+pub fn manifest(id: &AppId, name: &str, version: u64) -> Vec<u8> {
     let mut bytes = serde_json::to_vec_pretty(&serde_json::json!({
         "manifest_version": 1,
         "id": id.as_str(),
@@ -602,7 +605,7 @@ fn manifest(id: &AppId, name: &str, version: u64) -> Vec<u8> {
 const MAX_DEPTH: usize = 4;
 
 /// The name as it is kept: without the space around it.
-fn checked_name(name: &str) -> Result<String, StoreError> {
+pub(crate) fn checked_name(name: &str) -> Result<String, StoreError> {
     let name = name.trim();
     let ok = !name.is_empty()
         && name.chars().count() <= MAX_NAME_CHARS
@@ -659,7 +662,7 @@ fn is_app_file(path: &str) -> bool {
     spelled && (path.ends_with(".js") || locale)
 }
 
-fn check_files(files: &Files) -> Result<(), StoreError> {
+pub(crate) fn check_files(files: &Files) -> Result<(), StoreError> {
     if files.len() > MAX_FILES {
         return Err(StoreError::TooManyFiles);
     }

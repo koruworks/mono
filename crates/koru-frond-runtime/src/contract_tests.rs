@@ -337,3 +337,20 @@ fn the_starter_passes_its_own_check() {
     assert_eq!(report.status, Status::Ok);
     assert!(report.ran.events > 10 && report.ran.rows > 0, "{report:?}");
 }
+
+/// **What an agent is told an app can be made of is what an app can be made
+/// of.** The author guide names the blocks and the icons from lists kept in
+/// `koru-apps`, which does not link this crate; here the two meet.
+#[test]
+fn the_author_guide_names_every_node_and_every_icon() {
+    assert_eq!(
+        words(koru_apps::guide::BLOCKS),
+        expected::<Node>(r#"{"type":"?"}"#)
+    );
+    assert_eq!(
+        words(koru_apps::ICONS),
+        expected::<tree::IconName>(r#""?""#)
+    );
+    let text = koru_apps::guide::instructions();
+    assert!(text.contains(CONTRACT), "the declarations, whole");
+}

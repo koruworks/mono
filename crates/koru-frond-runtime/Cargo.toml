@@ -23,3 +23,9 @@ blake3 = { workspace = true }
 # the phones, so these two run bindgen (libclang, plus the target's sysroot).
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 rquickjs = { version = "=0.15.0", features = ["bindgen"] }
+
+# Tests only: the text an agent is given about writing an app names the
+# blocks and the icons, and is held to the node set here. `koru-apps` has no
+# script engine in it, so nothing loops.
+[dev-dependencies]
+koru-apps = { path = "../koru-apps" }

@@ -1226,6 +1226,17 @@ impl AiClient<'_> {
             Some(json_body(request)?),
         )
     }
+    /// The window asks whether an app call still waits, before it writes.
+    pub fn app_call_claim(
+        &self,
+        request: &koru_ai_wire::AppCallClaimRequest,
+    ) -> AiResult<koru_ai_wire::AppCallClaimResponse> {
+        self.json(
+            reqwest::Method::POST,
+            "/v1/ai/app-calls/claim".into(),
+            Some(json_body(request)?),
+        )
+    }
     pub fn tool_list_chats(
         &self,
         request: &ListChatsToolRequest,

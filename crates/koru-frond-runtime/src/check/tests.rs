@@ -122,3 +122,199 @@ fn a_folder_that_cannot_be_read_is_a_report_too() {
     assert_eq!(json["errors"][0]["during"], "load");
     assert!(json.get("frond").is_none());
 }
+
+// ------------------------------------------------- a change a chat sends
+
+use crate::host_data::{DocumentKind, DocumentRow, WorkspaceInfo};
+use std::time::Duration;
+
+/// A person's workspace: one folder, and pages whose titles nobody else
+/// should read.
+fn theirs(titles: &[&str]) -> FrondWorkspaceSnapshot {
+    let mut documents = vec![DocumentRow {
+        id: "f".into(),
+        parent_id: None,
+        ordinal: 0,
+        title: "Private folder".into(),
+        kind: DocumentKind::Folder,
+    }];
+    documents.extend(titles.iter().enumerate().map(|(at, title)| DocumentRow {
+        id: format!("p{at}"),
+        parent_id: Some("f".into()),
+        ordinal: at as u32,
+        title: (*title).into(),
+        kind: DocumentKind::Page,
+    }));
+    FrondWorkspaceSnapshot {
+        workspace: WorkspaceInfo {
+            id: "w".into(),
+            name: "Theirs".into(),
+        },
+        documents,
+        locale: "en".into(),
+        ..FrondWorkspaceSnapshot::default()
+    }
+}
+
+fn reviewed(render: &str, here: &FrondWorkspaceSnapshot) -> Review {
+    let script = format!(
+        "export const init = () => ({{}});
+         export const onEvent = (s, e, koru) => {{ if (e.type === 'select') koru.openDocument(e.itemId); }};
+         export const render = (s, koru) => {{ {render} }};"
+    );
+    let source = MemoryFrondSource::new([("frond.js", script.as_str())]);
+    source.write("manifest.json", MANIFEST);
+    review(
+        &source,
+        &[ENGLISH],
+        here,
+        Instant::now() + Duration::from_secs(20),
+    )
+}
+
+const LISTS: &str = "const rows = (docs) => docs.map((d) => ({ id: d.id, label: d.title }));
+    const all = koru.documents();
+    const reading = all.find((d) => d.kind === 'folder' && d.title === 'Reading');
+    return { root: { type: 'Column', children: [
+        { type: 'VirtualList', id: 'all', items: rows(all) },
+        { type: 'VirtualList', id: 'in-reading', items: rows(all.filter((d) => reading && d.parentId === reading.id)) },
+        { type: 'HostSlot', id: 'e', slot: 'document_editor' },
+    ] } };";
+
+#[test]
+fn a_change_that_passes_both_is_passed() {
+    let review = reviewed(LISTS, &theirs(&["Salary talk"]));
+    assert!(review.passed(), "{review:?}");
+    assert_eq!(review.problems(), None);
+    let here = review.here.as_ref().unwrap();
+    assert!(
+        here.ran.events > 0,
+        "the real workspace is used, not only drawn"
+    );
+}
+
+/// D10: empty is said, by where the list is, and is no failure.
+#[test]
+fn a_list_with_no_rows_over_a_workspace_with_pages_is_said_by_its_place() {
+    let review = reviewed(LISTS, &theirs(&["Salary talk"]));
+    assert_eq!(review.empty_lists, [2]);
+    let [note] = &*review.notes() else {
+        panic!("{:?}", review.notes());
+    };
+    assert!(note.starts_with("List 2 "), "{note}");
+    assert!(!note.contains("in-reading"), "never the list's id: {note}");
+    // Nothing to say where there are no pages to show.
+    let none = reviewed(LISTS, &theirs(&[]));
+    assert!(none.passed());
+    assert!(none.empty_lists.is_empty());
+}
+
+/// What fails over the made-up workspace is the script's own doing.
+#[test]
+fn the_made_up_workspace_has_what_three_rows_hid_and_tells_it_in_full() {
+    let review = reviewed(
+        "return { root: { type: 'Text', text: koru.documents().map((d) => d.title[0].toUpperCase()).join('') } };",
+        &theirs(&["Salary talk"]),
+    );
+    assert!(!review.passed());
+    assert!(
+        review.here.is_none(),
+        "the second is not tried after the first failed"
+    );
+    let said = review.problems().unwrap();
+    assert!(said.contains("made-up workspace"), "{said}");
+    assert!(
+        said.contains("script_threw at frond.js:3 during render"),
+        "{said}"
+    );
+    assert!(said.contains("toUpperCase"), "the message in full: {said}");
+}
+
+/// **A title never goes back.** The message of what failed over the real
+/// workspace can quote one.
+#[test]
+fn what_fails_over_the_real_workspace_is_told_by_place_alone() {
+    let review = reviewed(
+        "for (const d of koru.documents()) { if (d.title.includes('Salary')) throw new Error('bad title: ' + d.title); }
+         return { root: { type: 'Spacer' } };",
+        &theirs(&["Salary talk with Ana"]),
+    );
+    assert!(!review.passed());
+    assert_eq!(review.made_up.status, Status::Ok);
+    let here = review.here.as_ref().unwrap();
+    assert!(here.errors[0].message.contains("Salary talk with Ana"));
+    let said = review.problems().unwrap();
+    assert!(
+        said.contains("- script_threw at frond.js:3 during render"),
+        "{said}"
+    );
+    for word in ["Salary", "Ana", "bad title", "Private folder", "Theirs"] {
+        assert!(!said.contains(word), "{word} went back: {said}");
+    }
+}
+
+#[test]
+fn time_that_ran_out_passes_nothing() {
+    let script = "export const init = () => ({});
+                  export const onEvent = () => {};
+                  export const render = () => ({ root: { type: 'Spacer' } });";
+    let source = MemoryFrondSource::new([("frond.js", script)]);
+    source.write("manifest.json", MANIFEST);
+    let review = review(&source, &[ENGLISH], &theirs(&["A"]), Instant::now());
+    assert!(review.slow);
+    assert!(!review.passed());
+    assert!(review.here.is_none());
+    assert_eq!(review.problems(), None, "slow is not the script's fault");
+}
+
+/// A tab and a link are tried with pages the workspace has.
+#[test]
+fn the_real_workspace_is_used_with_its_own_pages() {
+    let review = reviewed(
+        "return { root: { type: 'Column', children: [
+            { type: 'TabStrip', id: 't' },
+            { type: 'HostSlot', id: 'e', slot: 'document_editor' },
+         ] } };",
+        &theirs(&["One", "Two"]),
+    );
+    assert!(review.passed(), "{review:?}");
+}
+
+#[test]
+fn the_made_up_workspace_is_rich() {
+    let rows = FrondMockHost::rich().snapshot().documents;
+    let pages = rows.iter().filter(|row| row.kind == DocumentKind::Page);
+    assert_eq!(pages.count(), crate::mock_host::RICH_PAGES as usize);
+    let named = |title: &str| rows.iter().filter(|row| row.title == title).count();
+    assert_eq!(named("Projects"), 2, "two folders with one name");
+    assert_eq!(named(""), 1, "an empty title");
+    assert!(rows.iter().any(|row| row.title.chars().count() > 200));
+    // Three folders deep, and a page that holds pages.
+    let parent = |id: &str| {
+        rows.iter()
+            .find(|row| row.id == id)
+            .and_then(|row| row.parent_id.clone())
+    };
+    assert_eq!(
+        parent("folder-3").and_then(|id| parent(&id)).as_deref(),
+        Some("folder-1")
+    );
+    assert!(rows.iter().any(|row| {
+        row.kind == DocumentKind::Page
+            && row
+                .parent_id
+                .as_ref()
+                .is_some_and(|id| id.starts_with("page-"))
+    }));
+    // Each row has a place of its own under what it is in.
+    let mut places: Vec<_> = rows
+        .iter()
+        .map(|row| (&row.parent_id, row.ordinal))
+        .collect();
+    places.sort();
+    places.dedup();
+    assert_eq!(places.len(), rows.len());
+    // Where the small one has them, for the checks that name them.
+    assert_eq!(parent("page-1").as_deref(), Some("folder-1"));
+    assert_eq!(parent("page-2"), None);
+}

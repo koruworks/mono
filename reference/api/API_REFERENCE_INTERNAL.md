@@ -192,6 +192,7 @@ Generated from the route catalog. Do not edit.
 - POST `/v1/ai/tools/mini-app` — Invoke a bounded mini-app tool for an exact live desktop attempt (Public)
 - POST `/v1/ai/tools/app` — Send an app to the Koru window that shows it, for an exact live desktop attempt (Public)
 - POST `/v1/ai/app-calls/answer` — Answer an app call, from the Koru window that shows the app (Public)
+- POST `/v1/ai/app-calls/claim` — Ask whether an app call still waits, from the Koru window about to save the app (Public)
 - POST `/v1/ai/tools/chats/read` — Read a non-private AI chat for a trusted tool caller (Public)
 - PUT `/v1/ai/chats/{chat}/tool-policy` — Replace a chat's workspace-tool policy (Public)
 - GET `/v1/ai/chats/{chat}/tool-policy` — Read a chat's workspace-tool policy (Public)

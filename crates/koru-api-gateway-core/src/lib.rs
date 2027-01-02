@@ -510,6 +510,12 @@ pub const MOBILE_UNAVAILABLE_OPERATIONS: &[MobileUnavailableOperation] = &[
         reason: "Only the desktop window that shows an app answers a call to it",
     },
     MobileUnavailableOperation {
+        id: "ai.app_call_claim",
+        client: "client.ai().app_call_claim",
+        http: "POST /v1/ai/app-calls/claim",
+        reason: "Only the desktop window that shows an app saves it",
+    },
+    MobileUnavailableOperation {
         id: "ai.tool_read_chat",
         client: "client.ai().tool_read_chat",
         http: "POST /v1/ai/tools/chats/read",

@@ -132,6 +132,23 @@ pub(crate) fn load(dir: &std::path::Path) -> Result<Frond, Rejected> {
     ))
 }
 
+/// What an app is let read of a workspace: what a tab over it is told, made
+/// from the same listing the same way. For trying a change to an app over
+/// the workspace it is shown in, before the change is kept.
+pub(crate) fn workspace_snapshot(
+    workspace: koru_core::WorkspaceId,
+    name: String,
+    entries: &[ExploreEntry],
+    trashed: &[ExploreEntry],
+    lang: Lang,
+) -> koru_frond_runtime::FrondWorkspaceSnapshot {
+    let info = WorkspaceInfo {
+        id: workspace.to_storage(),
+        name,
+    };
+    snapshot_bridge::snapshot(info, entries, trashed, lang)
+}
+
 /// `koru --frond-check <dir>`: try the Frond, print what came of it, and the
 /// code to exit with. Nothing here is a log, so what the script said may be in
 /// it: it goes to whoever asked.

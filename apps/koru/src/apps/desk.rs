@@ -41,6 +41,9 @@ pub(crate) enum Work {
     /// Keep the workspace an app was opened with in a window of its own:
     /// what its pin opens.
     Keep { id: AppId, workspace: String },
+    /// Read an app whole, for the chat that is open over it: what its
+    /// agent is given to change.
+    Files { id: AppId },
     /// Write the taskbar's picture of an app, if it is not there yet.
     Icon {
         id: AppId,
@@ -57,6 +60,8 @@ pub(crate) enum Done {
     Renamed(Result<Entry, StoreError>),
     Duplicated(Result<Entry, StoreError>),
     Deleted(AppId, Result<(), StoreError>),
+    /// An app as a chat is given it. `None` when it cannot be read.
+    Files(AppId, Option<koru_ai_core::app_calls::AppState>),
     /// Where the picture is, for the taskbar to be told.
     Icon(Result<std::path::PathBuf, StoreError>),
 }
@@ -184,6 +189,10 @@ fn perform(shelf: &Shelf, work: Work, finished: &Finished) {
             // this one is the whole cost of it failing.
             let _ = store.set_last_workspace(&id, &workspace);
             None
+        }
+        Work::Files { id } => {
+            let state = super::review::kept(&store, &id);
+            Some(Done::Files(id, state))
         }
         Work::Icon { id, look, bytes } => Some(Done::Icon(store.put_icon(&id, &look, &bytes))),
     };

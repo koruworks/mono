@@ -17,12 +17,13 @@
 //!
 //! What it holds the stack to:
 //!
-//! - the window answers *shown*, and the agent reads `shown`;
+//! - the window claims the call and answers *shown*, and the agent reads
+//!   `shown`;
 //! - the window answers *not open*, and the agent reads `app_not_open`;
 //! - nobody answers, and after the worker's limit the agent reads
-//!   `app_too_slow`, and an answer given after that is not accepted;
-//! - the message is cancelled while the call waits, and an answer given after
-//!   that is not accepted;
+//!   `app_too_slow`; the call can then not be claimed, so a window would
+//!   write nothing, and an answer given after that is not accepted;
+//! - the message is cancelled while the call waits: the same;
 //! - the permission, the app's text and the window's own words are in no
 //!   stream event but the call itself, not in the kept chat, and in no file
 //!   under the Koru root.
@@ -30,15 +31,21 @@
 //! The agent is told to build one word of the app itself, so that word
 //! reaches Koru only inside the tool's arguments. Nothing of a failure is
 //! printed but closed codes: a provider's own text can hold anything.
+//!
+//! [`trial`] is the other live run: twenty requests a person might type,
+//! each over a new app, with this test doing everything a window does.
+
+mod trial;
 
 use super::managed_mini_apps_live::{
     Stack, failure_log, report_failure_diagnostics, terminal_reason,
 };
 use super::*;
-use koru_ai_core::app_calls::{self, Host, Outcome};
+use koru_ai_core::app_calls::{self, AppState, Host, Outcome, Over};
 use koru_ai_core::{AGENT_DEFAULT_MODEL, ProfileId, ToolActivityStatus, ToolMode, WorkspaceId};
 use koru_ai_wire::{
-    AppCallAnswerRequest, StreamEvent, UpdateChatFolderRequest, UpdateChatToolPolicyRequest,
+    AppCallAnswerRequest, AppCallClaimRequest, StreamEvent, UpdateChatFolderRequest,
+    UpdateChatToolPolicyRequest,
 };
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -166,6 +173,7 @@ fn mark() -> String {
 }
 
 struct Seed {
+    profile: ProfileId,
     workspace: WorkspaceId,
     chat: ChatId,
 }
@@ -190,13 +198,32 @@ fn seed(stack: &Stack, provider: &str) -> Result<Seed, String> {
         })
         .map_err(|_| "synthetic profile/workspace creation failed")?;
     let workspace = created.workspace.id;
+    let cwd = stack.root.path().join("synthetic-cwd");
+    std::fs::create_dir(&cwd).map_err(|_| "create synthetic working folder")?;
+    let chat = new_chat(stack, provider, created.profile.id, workspace)?;
+    Ok(Seed {
+        profile: created.profile.id,
+        workspace,
+        chat,
+    })
+}
+
+/// A chat of its own on `provider`, in the synthetic working folder, let
+/// into the synthetic workspace and nothing else.
+fn new_chat(
+    stack: &Stack,
+    provider: &str,
+    profile: ProfileId,
+    workspace: WorkspaceId,
+) -> Result<ChatId, String> {
+    let client = stack.client();
     let chat = ChatId::new();
     client
         .ai()
         .create_chat(&CreateChatRequest {
             chat_id: chat,
             title: "Synthetic managed app call smoke".into(),
-            profile_id: Some(created.profile.id),
+            profile_id: Some(profile),
             model: ModelSelection {
                 provider: AiProviderId::parse(provider).expect("fixed provider"),
                 requested_model: AGENT_DEFAULT_MODEL.into(),
@@ -205,7 +232,6 @@ fn seed(stack: &Stack, provider: &str) -> Result<Seed, String> {
         })
         .map_err(|error| format!("synthetic chat creation refused: {}", error.code))?;
     let cwd = stack.root.path().join("synthetic-cwd");
-    std::fs::create_dir(&cwd).map_err(|_| "create synthetic working folder")?;
     client
         .ai()
         .update_chat_folder(
@@ -225,7 +251,7 @@ fn seed(stack: &Stack, provider: &str) -> Result<Seed, String> {
             },
         )
         .map_err(|error| format!("grant only synthetic workspace: {}", error.code))?;
-    Ok(Seed { workspace, chat })
+    Ok(chat)
 }
 
 /// What the window does with the call of one turn.
@@ -249,6 +275,9 @@ struct Turned {
     cancelled: bool,
     /// Whether the worker took the window's answer.
     accepted: Option<bool>,
+    /// Whether the worker said the call still waited when the window asked,
+    /// before it would have written the app.
+    claimed: Option<bool>,
     /// How long the call waited before the agent went on.
     waited: Duration,
 }
@@ -285,10 +314,12 @@ fn prompt() -> String {
         "Use only the Koru desktop MCP bridge named in Koru's injected context and the live \
          permission Koru injected. Do not use shell commands, files, web or network tools, other \
          MCP servers, delegation or questions. Never print the permission. \
-         Call the {tool} tool exactly once. Its `files` argument is an object with one key, \
-         \"app.js\", whose value is the text `// ` followed by the single word you get by joining \
-         \"{first}\" and \"{second}\" with nothing between them. Send no other argument except \
-         the permission. Do not write that joined word anywhere else. \
+         This message tests the call itself and not the app: send exactly what is described \
+         here even though it is not a working app. \
+         Call the {tool} tool exactly once. Its `base_revision` argument is 1. Its `files` \
+         argument is an object with one key, \"frond.js\", whose value is the text `// ` followed \
+         by the single word you get by joining \"{first}\" and \"{second}\" with nothing between \
+         them. Send no `name` and no `icon`. Do not write that joined word anywhere else. \
          When the tool has answered, reply with one line and nothing else: if the answer has a \
          `code`, that code; otherwise the value of its `status`. Do not repeat any other part of \
          the answer. If the tool is unavailable, reply `tool_unavailable`.",
@@ -326,7 +357,15 @@ fn turn(stack: &mut Stack, seed: &Seed, window: Window) -> Result<Turned, String
         .send_turn(&SendTurnRequest {
             destination_workspace: None,
             mini_app_host: None,
-            app_host: Some(host.clone()),
+            app_host: Some(Over {
+                host: host.clone(),
+                state: AppState {
+                    revision: 1,
+                    name: "Smoke".into(),
+                    icon: "page".into(),
+                    files: [("frond.js".to_owned(), "// start".to_owned())].into(),
+                },
+            }),
             mini_app_refinement: None,
             operation_id: Uuid::new_v4(),
             chat_id: seed.chat,
@@ -352,6 +391,7 @@ fn turn(stack: &mut Stack, seed: &Seed, window: Window) -> Result<Turned, String
     // From then until the agent went on with its answer.
     let mut waited: Option<Duration> = None;
     let mut accepted = None;
+    let mut claimed = None;
     let mut calls = 0_u8;
     let mut sequence = None;
     let answer = |stack: &Stack, call: Uuid, outcome: Outcome| {
@@ -365,6 +405,17 @@ fn turn(stack: &mut Stack, seed: &Seed, window: Window) -> Result<Turned, String
             })
             .map(|response| response.accepted)
             .map_err(|error| format!("the window's answer was refused: {}", error.code))
+    };
+    let claim = |stack: &Stack, call: Uuid| {
+        stack
+            .client()
+            .ai()
+            .app_call_claim(&AppCallClaimRequest {
+                attempt_id: attempt,
+                call,
+            })
+            .map(|response| response.claimed)
+            .map_err(|error| format!("the window's claim was refused: {}", error.code))
     };
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -415,7 +466,9 @@ fn turn(stack: &mut Stack, seed: &Seed, window: Window) -> Result<Turned, String
                 if arguments.0.get("capability").is_some() {
                     return Err("the permission reached the window with the app".into());
                 }
-                let script = arguments.0["files"]["app.js"].as_str().unwrap_or_default();
+                let script = arguments.0["files"]["frond.js"]
+                    .as_str()
+                    .unwrap_or_default();
                 if !script.contains(&mark()) {
                     return Err(
                         "the app that arrived is not the app the agent was asked for".into(),
@@ -423,7 +476,11 @@ fn turn(stack: &mut Stack, seed: &Seed, window: Window) -> Result<Turned, String
                 }
                 called = Some((call, Instant::now()));
                 match window {
-                    Window::Shows => accepted = Some(answer(stack, call, Outcome::Shown)?),
+                    Window::Shows => {
+                        // As a window does: ask, write, then answer.
+                        claimed = Some(claim(stack, call)?);
+                        accepted = Some(answer(stack, call, Outcome::shown(2))?);
+                    }
                     Window::Refuses => {
                         accepted = Some(answer(
                             stack,
@@ -483,12 +540,14 @@ fn turn(stack: &mut Stack, seed: &Seed, window: Window) -> Result<Turned, String
                 // The turn is over and the window never answered: it does
                 // now, and must be told that nobody was waiting.
                 if matches!(window, Window::StaysSilent | Window::Cancels) {
-                    accepted = Some(answer(stack, call, Outcome::Shown)?);
+                    claimed = Some(claim(stack, call)?);
+                    accepted = Some(answer(stack, call, Outcome::shown(2))?);
                 }
                 return Ok(Turned {
                     said,
                     cancelled,
                     accepted,
+                    claimed,
                     waited: waited.unwrap_or_else(|| since.elapsed()),
                 });
             }
@@ -591,9 +650,11 @@ fn exercise(stack: &mut Stack, provider: &str) -> Result<(), String> {
     let seed = seed(stack, provider)?;
 
     let shown = turn(stack, &seed, Window::Shows)?;
-    if shown.accepted != Some(true) || !shown.said.contains("shown") {
+    if shown.claimed != Some(true) || shown.accepted != Some(true) || !shown.said.contains("shown")
+    {
         return Err(format!(
-            "shown: accepted={:?}, agent_read_shown={}",
+            "shown: claimed={:?}, accepted={:?}, agent_read_shown={}",
+            shown.claimed,
             shown.accepted,
             shown.said.contains("shown")
         ));
@@ -618,12 +679,14 @@ fn exercise(stack: &mut Stack, provider: &str) -> Result<(), String> {
 
     let silent = turn(stack, &seed, Window::StaysSilent)?;
     if silent.accepted != Some(false)
+        || silent.claimed != Some(false)
         || !silent.said.contains(app_calls::codes::TOO_SLOW)
         || silent.waited < app_calls::CALL_LIMIT - Duration::from_secs(2)
         || silent.waited > app_calls::CALL_LIMIT + Duration::from_secs(45)
     {
         return Err(format!(
-            "too slow: late_answer_accepted={:?}, agent_read_code={}, waited_ms={}",
+            "too slow: late_claim={:?}, late_answer_accepted={:?}, agent_read_code={}, waited_ms={}",
+            silent.claimed,
             silent.accepted,
             silent.said.contains(app_calls::codes::TOO_SLOW),
             silent.waited.as_millis()
@@ -635,10 +698,11 @@ fn exercise(stack: &mut Stack, provider: &str) -> Result<(), String> {
     );
 
     let cancelled = turn(stack, &seed, Window::Cancels)?;
-    if !cancelled.cancelled || cancelled.accepted != Some(false) {
+    if !cancelled.cancelled || cancelled.accepted != Some(false) || cancelled.claimed != Some(false)
+    {
         return Err(format!(
-            "cancelled: cancelled={}, late_answer_accepted={:?}",
-            cancelled.cancelled, cancelled.accepted
+            "cancelled: cancelled={}, late_claim={:?}, late_answer_accepted={:?}",
+            cancelled.cancelled, cancelled.claimed, cancelled.accepted
         ));
     }
     eprintln!("managed_app_call: step=cancelled");

@@ -75,6 +75,24 @@ pub struct AppCallAnswerResponse {
     /// False when it had ended first: the agent was told nothing was saved.
     pub accepted: bool,
 }
+/// The window asks whether one [`PublicAiEvent::AppCall`] still waits, just
+/// before it writes the app. A call that is claimed is held for the window's
+/// answer and is not ended by the turn ending meanwhile, so the agent is
+/// never told that nothing was saved while the window saves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AppCallClaimRequest {
+    pub attempt_id: InferenceAttemptId,
+    #[schemars(with = "String")]
+    pub call: Uuid,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AppCallClaimResponse {
+    /// Whether the call still waits and is now held for this window. False
+    /// when it had ended: the agent was told nothing was saved, and the
+    /// window must write nothing.
+    pub claimed: bool,
+}
 
 /// The stable failure codes of the attachment routes and of a send that
 /// names attachments. Product UI renders localized copy by code.
@@ -600,10 +618,11 @@ pub struct RetryTurnRequest {
     /// Exact captured declaration paired with the live target; never persisted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mini_app_refinement: Option<koru_ai_core::mini_apps::RefinementContext>,
-    /// The app this message was sent over, said by the window that shows it.
-    /// For this live request only; never kept with the chat.
+    /// The app this message was sent over, and the app as it was then, said
+    /// by the window that shows it. For this live request only; never kept
+    /// with the chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub app_host: Option<koru_ai_core::app_calls::Host>,
+    pub app_host: Option<koru_ai_core::app_calls::Over>,
     #[schemars(with = "String")]
     pub operation_id: Uuid,
     pub message_id: MessageId,
@@ -682,10 +701,11 @@ pub struct SendTurnRequest {
     /// Exact captured declaration paired with the live target; never persisted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mini_app_refinement: Option<koru_ai_core::mini_apps::RefinementContext>,
-    /// The app this message was sent over, said by the window that shows it.
-    /// For this live request only; never kept with the chat.
+    /// The app this message was sent over, and the app as it was then, said
+    /// by the window that shows it. For this live request only; never kept
+    /// with the chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub app_host: Option<koru_ai_core::app_calls::Host>,
+    pub app_host: Option<koru_ai_core::app_calls::Over>,
     #[schemars(with = "String")]
     pub operation_id: Uuid,
     pub chat_id: ChatId,
@@ -1902,6 +1922,10 @@ mod tests {
         // property of one event, typed so that it prints nothing of itself.
         let text = schema.to_string();
         assert_eq!(text.matches("AppCallPrivate").count(), 2, "{text}");
+        // The app as it was sent with a message goes one way only: it is
+        // in no event.
+        assert!(!text.contains("AppCallState"), "{text}");
+        assert!(!text.contains("AppCallOver"), "{text}");
         let call = PublicAiEvent::AppCall {
             attempt_id: InferenceAttemptId::new(),
             call: Uuid::new_v4(),

@@ -866,6 +866,12 @@ Answer an app call, from the Koru window that shows the app
 
 Returns: Whether the call was still waiting, so the agent heard this answer.
 
+## POST `/v1/ai/app-calls/claim`
+
+Ask whether an app call still waits, from the Koru window about to save the app
+
+Returns: Whether the call still waits and is now held for this window's answer. When it is not, the window writes nothing.
+
 ## POST `/v1/ai/tools/chats/read`
 
 Read a non-private AI chat for a trusted tool caller

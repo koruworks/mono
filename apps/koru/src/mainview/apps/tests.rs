@@ -42,7 +42,7 @@ const VIEW: ViewSlot = ViewSlot::from_raw(1);
 
 /// The apps of `profile` on a disk held in memory: what a window opens in a
 /// test, and what the test reads to see what the window did.
-pub(super) fn store(disk: &MemoryDisk, profile: ProfileId) -> AppStore {
+pub(in crate::mainview) fn store(disk: &MemoryDisk, profile: ProfileId) -> AppStore {
     AppStore::new(
         Arc::new(disk.clone()),
         format!("apps/{}", profile.as_uuid().hyphenated()),

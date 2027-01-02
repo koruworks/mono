@@ -207,6 +207,13 @@ pub trait AiServerPort: Send + Sync {
         context: RequestContext,
         request: koru_ai_wire::AppCallAnswerRequest,
     ) -> Result<koru_ai_wire::AppCallAnswerResponse>;
+    /// The window asks whether a held [`Self::app_tool`] call still waits,
+    /// before it writes the app.
+    fn app_call_claim(
+        &self,
+        context: RequestContext,
+        request: koru_ai_wire::AppCallClaimRequest,
+    ) -> Result<koru_ai_wire::AppCallClaimResponse>;
     fn tool_list_chats(
         &self,
         context: RequestContext,

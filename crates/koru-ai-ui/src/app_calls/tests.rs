@@ -45,10 +45,45 @@ fn surface(provider: &str, managed: bool) -> (ChatSurface, Receiver<Command>) {
     (surface, commands)
 }
 
+/// A word no log and no printed value may hold: it is in the app's file.
+const MARKED: &str = "Quarterly-Otter-4471";
+
+fn state(revision: u64) -> Arc<AppState> {
+    Arc::new(AppState {
+        revision,
+        name: "Reading list".into(),
+        icon: "extension".into(),
+        files: [("app.js".to_owned(), format!("// {MARKED}"))].into(),
+    })
+}
+
 fn target(workspace: WorkspaceId) -> AppTarget {
     AppTarget {
         app: APP.into(),
         workspace,
+        state: state(3),
+    }
+}
+
+fn claims(
+    commands: &Receiver<Command>,
+) -> Vec<(koru_ai_wire::AppCallClaimRequest, SyncSender<bool>)> {
+    commands
+        .try_iter()
+        .filter_map(|command| match command {
+            Command::ClaimAppCall(request, reply) => Some((request, reply)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn waiting_call() -> AppCall {
+    AppCall {
+        attempt: InferenceAttemptId::new(),
+        call: uuid::Uuid::new_v4(),
+        app: APP.into(),
+        workspace: WorkspaceId::new(),
+        arguments: Private(serde_json::json!({})),
     }
 }
 
@@ -91,13 +126,16 @@ fn a_message_names_the_app_only_while_the_window_offers_one() {
     surface.offer_app(Some(target(workspace)));
     assert_eq!(surface.offered_app(), Some(&target(workspace)));
     let first = surface.app_call_host().expect("an app is offered");
-    assert_eq!(first.app, APP);
-    assert_eq!(first.workspace_id, workspace);
+    assert_eq!(first.host.app, APP);
+    assert_eq!(first.host.workspace_id, workspace);
     assert!(first.valid());
+    // With it goes the app as it is: what the agent is given to change.
+    assert_eq!(first.state, *state(3));
+    assert!(!format!("{first:?}").contains(MARKED));
     // Each message is a request of its own, from the same surface.
     let second = surface.app_call_host().expect("still offered");
-    assert_eq!(second.renderer_id, first.renderer_id);
-    assert_ne!(second.request_id, first.request_id);
+    assert_eq!(second.host.renderer_id, first.host.renderer_id);
+    assert_ne!(second.host.request_id, first.host.request_id);
 
     surface.offer_app(None);
     assert_eq!(surface.app_call_host(), None, "the tab was left");
@@ -132,6 +170,7 @@ fn an_app_id_that_is_no_folder_name_is_not_sent() {
         surface.offer_app(Some(AppTarget {
             app: app.into(),
             workspace: WorkspaceId::new(),
+            state: state(3),
         }));
         assert_eq!(surface.app_call_host(), None, "{app:?}");
     }
@@ -155,7 +194,7 @@ fn a_call_waits_for_the_window_and_its_answer_is_posted() {
     let (mut surface, commands) = surface("agent-codex", true);
     let workspace = WorkspaceId::new();
     surface.offer_app(Some(target(workspace)));
-    let host = surface.app_call_host().expect("offered");
+    let host = surface.app_call_host().expect("offered").host;
     let attempt = InferenceAttemptId::new();
     let call = uuid::Uuid::new_v4();
 
@@ -178,12 +217,12 @@ fn a_call_waits_for_the_window_and_its_answer_is_posted() {
     assert!(!format!("{waiting:?}").contains("Budget 2027"));
     assert!(surface.take_app_call().is_none());
 
-    surface.answer_app_call(&waiting, Outcome::Shown);
+    surface.answer_app_call(&waiting, Outcome::shown(1));
     let posted = answers(&commands);
     assert_eq!(posted.len(), 1);
     assert_eq!(posted[0].attempt_id, attempt);
     assert_eq!(posted[0].call, call);
-    assert_eq!(posted[0].outcome, Outcome::Shown);
+    assert_eq!(posted[0].outcome, Outcome::shown(1));
 }
 
 #[test]
@@ -209,7 +248,7 @@ fn a_call_that_names_another_surface_is_refused_and_not_kept() {
 fn a_turn_that_ends_takes_its_waiting_calls_with_it() {
     let (mut surface, commands) = surface("agent-codex", true);
     surface.offer_app(Some(target(WorkspaceId::new())));
-    let host = surface.app_call_host().expect("offered");
+    let host = surface.app_call_host().expect("offered").host;
     let ended = InferenceAttemptId::new();
     let other = InferenceAttemptId::new();
     let kept = uuid::Uuid::new_v4();
@@ -238,7 +277,7 @@ fn a_turn_that_ends_takes_its_waiting_calls_with_it() {
 fn more_calls_than_the_worker_can_hold_are_answered_busy() {
     let (mut surface, commands) = surface("agent-codex", true);
     surface.offer_app(Some(target(WorkspaceId::new())));
-    let host = surface.app_call_host().expect("offered");
+    let host = surface.app_call_host().expect("offered").host;
     let attempt = InferenceAttemptId::new();
     for _ in 0..WAITING_LIMIT {
         stream(
@@ -260,14 +299,101 @@ fn more_calls_than_the_worker_can_hold_are_answered_busy() {
 fn without_a_service_an_answer_is_dropped_quietly() {
     let (mut surface, _commands) = surface("agent-codex", true);
     surface.reader = None;
-    surface.answer_app_call(
-        &AppCall {
-            attempt: InferenceAttemptId::new(),
-            call: uuid::Uuid::new_v4(),
-            app: APP.into(),
-            workspace: WorkspaceId::new(),
-            arguments: Private(serde_json::json!({})),
+    surface.answer_app_call(&waiting_call(), Outcome::shown(1));
+    // Nor does the window's other work reach one: nothing is claimed, so
+    // nothing is written.
+    let door = surface.app_call_door();
+    assert!(!door.claim(&waiting_call()));
+    door.answer(&waiting_call(), Outcome::shown(1));
+}
+
+#[test]
+fn a_message_takes_the_app_as_it_is_when_it_is_sent() {
+    let (mut surface, _commands) = surface("agent-codex", true);
+    let workspace = WorkspaceId::new();
+    surface.offer_app(Some(target(workspace)));
+    assert_eq!(surface.app_call_host().expect("offered").state.revision, 3);
+    // A change was kept meanwhile: the next message starts from it.
+    surface.offer_app(Some(AppTarget {
+        state: state(4),
+        ..target(workspace)
+    }));
+    assert_eq!(surface.app_call_host().expect("offered").state.revision, 4);
+}
+
+#[test]
+fn an_app_no_worker_would_hand_on_is_not_sent() {
+    let (mut surface, _commands) = surface("agent-codex", true);
+    // No revision: there is nothing a change could start from.
+    surface.offer_app(Some(AppTarget {
+        state: state(0),
+        ..target(WorkspaceId::new())
+    }));
+    assert_eq!(surface.app_call_host(), None);
+}
+
+#[test]
+fn the_window_s_work_claims_a_call_and_answers_it_from_another_thread() {
+    let (surface, commands) = surface("agent-codex", true);
+    let door = surface.app_call_door();
+    let call = waiting_call();
+
+    // The service says the call still waits.
+    let asked = {
+        let door = door.clone();
+        let call = call.clone();
+        std::thread::spawn(move || door.claim(&call))
+    };
+    let (request, reply) = loop {
+        if let Some(claim) = claims(&commands).pop() {
+            break claim;
+        }
+        std::thread::yield_now();
+    };
+    assert_eq!(request.attempt_id, call.attempt);
+    assert_eq!(request.call, call.call);
+    reply.send(true).expect("the work waits");
+    assert!(asked.join().expect("the work ends"));
+
+    // The service says it ended: nothing may be written.
+    let asked = {
+        let door = door.clone();
+        let call = call.clone();
+        std::thread::spawn(move || door.claim(&call))
+    };
+    let (_, reply) = loop {
+        if let Some(claim) = claims(&commands).pop() {
+            break claim;
+        }
+        std::thread::yield_now();
+    };
+    reply.send(false).expect("the work waits");
+    assert!(!asked.join().expect("the work ends"));
+
+    // Nobody answers at all (the service went away): the same as no.
+    let asked = {
+        let door = door.clone();
+        let call = call.clone();
+        std::thread::spawn(move || door.claim(&call))
+    };
+    let (_, reply) = loop {
+        if let Some(claim) = claims(&commands).pop() {
+            break claim;
+        }
+        std::thread::yield_now();
+    };
+    drop(reply);
+    assert!(!asked.join().expect("the work ends"));
+
+    door.answer(
+        &call,
+        Outcome::Shown {
+            revision: 4,
+            notes: Vec::new(),
         },
-        Outcome::Shown,
     );
+    let posted = answers(&commands);
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0].call, call.call);
+    assert_eq!(posted[0].outcome, Outcome::shown(4));
 }

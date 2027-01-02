@@ -29,10 +29,13 @@
 //! Apps are of this computer: nothing here is synced.
 
 mod disk;
+pub mod guide;
+mod sent;
 mod store;
 
 pub use disk::{Disk, FsDisk, Held, MemoryDisk, Recycle};
-pub use store::{AppStore, Change, Draft, Entry, Listed, StoreError};
+pub use sent::{ICONS, Sent};
+pub use store::{AppStore, Change, Draft, Entry, Listed, StoreError, manifest};
 
 use std::collections::BTreeMap;
 

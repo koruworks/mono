@@ -11,6 +11,16 @@ fn host() -> Host {
     }
 }
 
+/// An app whose text nobody else should read.
+fn state() -> AppState {
+    AppState {
+        revision: 3,
+        name: "Reading desk".into(),
+        icon: "star".into(),
+        files: [("frond.js".to_owned(), "// QUIETWORD".to_owned())].into(),
+    }
+}
+
 #[test]
 fn a_permission_is_told_from_text_that_only_looks_like_one() {
     let minted = Capability::mint();
@@ -31,8 +41,10 @@ fn a_permission_is_never_printed() {
         capability: minted.clone(),
         workspace_id: WorkspaceId::new(),
         app: "app-a".into(),
+        state: state(),
     };
     assert!(!format!("{context:?}").contains(&minted.0));
+    assert!(!format!("{context:?}").contains("QUIETWORD"));
     assert!(!format!("{:?}", Authority::new(host())).contains("app-0f33"));
 }
 
@@ -74,14 +86,14 @@ fn three_refusals_in_a_row_end_the_permission_and_a_success_starts_again() {
     authority.answered(&no);
     authority.answered(&no);
     assert!(authority.live());
-    authority.answered(&Outcome::Shown);
+    authority.answered(&Outcome::shown(1));
     authority.answered(&no);
     authority.answered(&no);
     assert!(authority.live(), "the count started again");
     authority.answered(&no);
     assert!(!authority.live());
     // Over is over: nothing brings it back.
-    authority.answered(&Outcome::Shown);
+    authority.answered(&Outcome::shown(1));
     assert!(!authority.live());
 }
 
@@ -95,8 +107,8 @@ fn a_copy_of_the_permission_ends_with_it() {
 
 #[test]
 fn the_agent_reads_what_happened_and_that_nothing_was_saved() {
-    assert_eq!(Outcome::Shown.content()["status"], "shown");
-    assert!(!Outcome::Shown.is_error());
+    assert_eq!(Outcome::shown(1).content()["status"], "shown");
+    assert!(!Outcome::shown(1).is_error());
     let refused = refusal(codes::TOO_SLOW);
     assert!(refused.is_error());
     let content = refused.content();
@@ -111,15 +123,78 @@ fn the_agent_reads_what_happened_and_that_nothing_was_saved() {
         codes::ENDED,
         codes::TOO_LARGE,
         codes::BUSY,
+        codes::STALE,
+        codes::NOT_SAVED,
+        codes::UNSURE,
     ];
     let sentences: std::collections::HashSet<_> =
         all.iter().map(|code| codes::sentence(code)).collect();
     assert_eq!(sentences.len(), all.len());
 }
 
+/// The agent's next change starts from the revision a save answered with.
+#[test]
+fn a_shown_answer_says_the_revision_and_what_is_worth_telling() {
+    let plain = Outcome::shown(7).content();
+    assert_eq!(plain["revision"], 7);
+    assert!(plain.get("notes").is_none());
+    let noted = Outcome::Shown {
+        revision: 8,
+        notes: vec!["List 2 has no rows.".into()],
+    };
+    assert_eq!(noted.content()["notes"][0], "List 2 has no rows.");
+    assert!(noted.valid());
+    assert_eq!(format!("{noted:?}"), "Shown(revision 8, 1 notes)");
+    let many = Outcome::Shown {
+        revision: 8,
+        notes: vec![String::new(); 9],
+    };
+    assert!(!many.valid());
+    // An answer from before a note could be sent is still read.
+    let old: Outcome = serde_json::from_str(r#"{"status":"shown","revision":2}"#).unwrap();
+    assert_eq!(old, Outcome::shown(2));
+}
+
+/// The app's own text travels with one message and is printed nowhere.
+#[test]
+fn the_app_as_it_was_sent_is_bounded_and_never_printed() {
+    let over = Over {
+        host: host(),
+        state: state(),
+    };
+    assert!(over.valid());
+    let printed = format!("{over:?}");
+    assert!(!printed.contains("QUIETWORD"), "{printed}");
+    assert!(printed.contains("revision 3"));
+    let wire = serde_json::to_string(&over).unwrap();
+    assert_eq!(serde_json::from_str::<Over>(&wire).unwrap(), over);
+    let mut never_saved = state();
+    never_saved.revision = 0;
+    assert!(!never_saved.valid());
+    let mut large = state();
+    large.files.insert(
+        "big.js".into(),
+        "x".repeat(MAX_BYTES + AppState::MAX_FILES * 128),
+    );
+    assert!(!large.valid());
+    let mut many = state();
+    for at in 0..=AppState::MAX_FILES {
+        many.files.insert(format!("f{at}.js"), String::new());
+    }
+    assert!(!many.valid());
+}
+
+/// The tool asks for the revision: a change is made on an app as it was.
+#[test]
+fn the_tool_asks_for_every_file_and_the_revision_they_were_changed_from() {
+    let schema = definition().input_schema;
+    assert_eq!(schema["required"], json!(["files", "base_revision"]));
+    assert_eq!(schema["additionalProperties"], false);
+}
+
 #[test]
 fn the_answer_travels_as_it_is() {
-    for outcome in [Outcome::Shown, Outcome::refused("frond_x", "line 3")] {
+    for outcome in [Outcome::shown(1), Outcome::refused("frond_x", "line 3")] {
         let wire = serde_json::to_string(&outcome).unwrap();
         assert_eq!(serde_json::from_str::<Outcome>(&wire).unwrap(), outcome);
     }
@@ -174,7 +249,7 @@ fn a_whole_app_fits_and_a_larger_one_does_not() {
 
 #[test]
 fn a_window_answers_with_a_plain_code_and_a_bounded_message() {
-    assert!(Outcome::Shown.valid());
+    assert!(Outcome::shown(1).valid());
     assert!(Outcome::refused("frond_syntax", "line 3").valid());
     assert!(!Outcome::refused("", "x").valid());
     assert!(!Outcome::refused("Bad Code", "x").valid());
@@ -189,9 +264,16 @@ fn the_permission_is_not_written_with_a_request() {
             capability: capability.clone(),
             workspace_id: WorkspaceId::new(),
             app: "app-a".into(),
+            state: state(),
         }),
         ..Default::default()
     };
+    assert!(
+        !serde_json::to_string(&options)
+            .unwrap()
+            .contains("QUIETWORD")
+    );
+    assert!(!format!("{options:?}").contains("QUIETWORD"));
     assert!(
         !serde_json::to_string(&options)
             .unwrap()
