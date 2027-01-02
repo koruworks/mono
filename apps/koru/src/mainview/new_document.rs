@@ -63,6 +63,10 @@ pub(super) enum Purpose {
     /// as the page's override.
     RenamePage(koru_core::DocumentId),
     RenameRoom(koru_ai_core::ChatId, u64),
+    /// One of the person's own apps, seeded with its name. Which app, and
+    /// the revision it had when the person asked, the container keeps
+    /// (`mainview/apps.rs`): an app's id is not a thing this can copy.
+    RenameApp,
     /// The Library's *New folder*: name it, then make it inside `parent` (the
     /// folder whose page is in front) or at the root (PLAN.final §5.1, Q6).
     LibraryFolder(Option<koru_core::DocumentId>),
@@ -220,6 +224,7 @@ impl NewDocument {
                         | Purpose::RenameWorktree(_)
                         | Purpose::RenamePage(_)
                         | Purpose::RenameRoom(..)
+                        | Purpose::RenameApp
                         | Purpose::LibraryFolder(_)
                 ) && spec.label.trim().is_empty() =>
             {
@@ -320,6 +325,7 @@ impl NewDocument {
                         Purpose::RenameWorktree(_) => "rename worktree",
                         Purpose::RenamePage(_) => "rename note",
                         Purpose::RenameRoom(..) => "rename room",
+                        Purpose::RenameApp => "rename app",
                         Purpose::LibraryFolder(_) => "library folder",
                     };
                     r.property(
@@ -405,6 +411,11 @@ impl NewDocument {
                         koru_i18n::t(lang, koru_i18n::Key::ThreadRename),
                         koru_i18n::t(lang, koru_i18n::Key::RoomTopic),
                         "Enter to save · Esc to cancel",
+                    ),
+                    Purpose::RenameApp => (
+                        koru_i18n::t(lang, koru_i18n::Key::AppsRenameTitle),
+                        koru_i18n::t(lang, koru_i18n::Key::AppsRenamePlaceholder),
+                        koru_i18n::t(lang, koru_i18n::Key::SnapshotRenameHint),
                     ),
                     Purpose::LibraryFolder(_) => (
                         koru_i18n::t(lang, koru_i18n::Key::LibraryNewFolder),

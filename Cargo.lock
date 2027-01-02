@@ -5225,6 +5225,7 @@ dependencies = [
  "koru-api-client",
  "koru-app-shell",
  "koru-appearance-ui",
+ "koru-apps",
  "koru-artifact-wire",
  "koru-artifacts-ui",
  "koru-autostart",
@@ -5263,6 +5264,7 @@ dependencies = [
  "koru-oauth-loopback",
  "koru-recording",
  "koru-recurrence",
+ "koru-recycle",
  "koru-runs-ui",
  "koru-search-ui",
  "koru-session-backend",
@@ -5897,6 +5899,7 @@ dependencies = [
  "koru-ipc",
  "koru-mcp-server",
  "koru-network-bridge",
+ "koru-recycle",
  "koru-search",
  "koru-session-protocol",
  "koru-settings",
@@ -5907,8 +5910,6 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
- "windows 0.62.2",
- "windows-core 0.62.2",
  "windows-sys 0.59.0",
 ]
 
@@ -6003,6 +6004,16 @@ dependencies = [
  "koru-ui",
  "vello",
  "winit",
+]
+
+[[package]]
+name = "koru-apps"
+version = "0.0.3"
+dependencies = [
+ "fs2",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -7321,6 +7332,14 @@ dependencies = [
  "schemars 1.2.2",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "koru-recycle"
+version = "0.0.3"
+dependencies = [
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

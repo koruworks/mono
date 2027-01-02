@@ -7131,6 +7131,7 @@ fn the_chats_mode_is_the_third_icon_and_owns_the_column() {
             NavigatorMode::Canvases,
             NavigatorMode::Socials,
             NavigatorMode::Bots,
+            NavigatorMode::Apps,
         ]
     );
     let mut view = ExploreView::new();

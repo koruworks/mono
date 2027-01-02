@@ -1028,6 +1028,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/panes/explore/actions.rs"),
     ),
     (
+        "apps/koru/src/panes/explore/app_list.rs",
+        include_str!("../../../../../../../apps/koru/src/panes/explore/app_list.rs"),
+    ),
+    (
         "apps/koru/src/panes/explore/apps_rail_drag.rs",
         include_str!("../../../../../../../apps/koru/src/panes/explore/apps_rail_drag.rs"),
     ),
@@ -2034,6 +2038,12 @@ pub(super) const ROOTS: &[Root] = &[
                 "app_menu",
                 Module::Excluded("io: the Linux desktop entry's worker; draws nothing"),
             ),
+            (
+                "apps",
+                Module::Excluded(
+                    "data: the person's own apps as the script engine reads them, the starters and the Apps page's script; draws nothing",
+                ),
+            ),
             // The Bot tab hosts the managed conversation and the assignment
             // origin bar. Roster and context panes still await dedicated records.
             ("bots", Module::Records(&["H-APP-TAB-HOSTS"])),
@@ -2454,6 +2464,7 @@ pub(super) const ROOTS: &[Root] = &[
         modules: &[
             ("accessibility", Module::Records(&["C-EXPLORE"])),
             ("actions", Module::Records(&["C-EXPLORE"])),
+            ("app_list", Module::Records(&["C-EXPLORE"])),
             (
                 "apps_rail_drag",
                 Module::Excluded("orchestration: dragging a rail square to reorder it"),
@@ -2551,6 +2562,12 @@ pub(super) const ROOTS: &[Root] = &[
                 "app_tab",
                 Module::Excluded(
                     "plumbing: passes the shell's calls on to an app in a tab; the app draws itself",
+                ),
+            ),
+            (
+                "apps",
+                Module::Excluded(
+                    "orchestration: lists, makes, renames, duplicates and deletes the person's apps off the window's thread; draws nothing",
                 ),
             ),
             (

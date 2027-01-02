@@ -643,8 +643,9 @@ impl TabView {
             Self::CloudPods(_) => Some(koru_draw::icons::CLOUD),
             Self::Feedback(_) => Some(koru_draw::icons::USER_SOUND),
             Self::CodeHome(_) => Some(koru_draw::icons::CUBE),
-            // Until an app carries a mark of its own (its `koru-app.json`).
-            Self::App(_) => Some(koru_draw::icons::CUBE),
+            // The mark the app's record names; Koru's mark for an app where
+            // it names none, as a folder a developer opened does not.
+            Self::App(pane) => Some(pane.mark().unwrap_or(koru_draw::icons::CUBE)),
             Self::CodeWorktree(_) => Some(koru_draw::icons::GIT_BRANCH),
             Self::CodeFile(f) => Some(crate::code::files_pane::file_icon_for_name(f.title())),
             Self::Diff(_) => Some(crate::diff::tab_icon()),

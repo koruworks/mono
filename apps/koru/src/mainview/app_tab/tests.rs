@@ -148,11 +148,11 @@ impl Rig {
         );
         let source =
             MemoryFrondSource::new([("manifest.json", manifest.as_str()), ("frond.js", script)]);
-        let frond = Frond {
-            id: format!("koru.test.{}", name.to_lowercase()),
-            name: name.into(),
-            source: Arc::new(move || Box::new(source.clone())),
-        };
+        let frond = Frond::folder(
+            format!("koru.test.{}", name.to_lowercase()),
+            name.into(),
+            Arc::new(move || Box::new(source.clone())),
+        );
         assert!(self.v.open_app_tab(frond));
         self.v.tabs().active_tab().id
     }
@@ -843,7 +843,10 @@ fn a_page_open_in_a_tab_and_in_an_app_beside_it_is_one_page() {
     assert!(View::accept_child_document(&mut rig.v, request, &rig.w.ws));
     assert!(View::child_document_loaded(&mut rig.v, request, &rig.w.ws));
     rig.pass();
-    assert!(rig.shows(one, "Fern notes"), "the app's editor shows the page");
+    assert!(
+        rig.shows(one, "Fern notes"),
+        "the app's editor shows the page"
+    );
 
     // Typed in the app, read in Koru's tab.
     let editor = rig
@@ -861,7 +864,12 @@ fn a_page_open_in_a_tab_and_in_an_app_beside_it_is_one_page() {
 
     // Typed in Koru's tab, read in the app.
     let content = rig.v.content();
-    rig.click(Rect::new(content.x + 40.0, content.y + row_y(1) - 10.0, 40.0, 20.0));
+    rig.click(Rect::new(
+        content.x + 40.0,
+        content.y + row_y(1) - 10.0,
+        40.0,
+        20.0,
+    ));
     rig.type_("Z");
     rig.pass();
     assert!(rig.page_words().contains('Z'), "{}", rig.page_words());
@@ -870,7 +878,13 @@ fn a_page_open_in_a_tab_and_in_an_app_beside_it_is_one_page() {
     // One history: undo in Koru's tab takes back what was typed there, and
     // again what was typed in the app.
     for gone in ['Z', 'Q'] {
-        assert!(View::key(&mut rig.v, &mut rig.w.ws, &ch("z"), None, PRIMARY));
+        assert!(View::key(
+            &mut rig.v,
+            &mut rig.w.ws,
+            &ch("z"),
+            None,
+            PRIMARY
+        ));
         rig.pass();
         assert!(!rig.page_words().contains(gone), "{}", rig.page_words());
         assert!(!rig.shows(one, &gone.to_string()));
@@ -894,14 +908,20 @@ fn a_script_that_never_ends_costs_the_page_beside_it_no_keys() {
     assert!(rig.pane(spin).is_shown() && rig.pane(spin).is_running());
 
     let content = rig.v.content();
-    rig.click(Rect::new(content.x + 40.0, content.y + row_y(1) - 10.0, 40.0, 20.0));
+    rig.click(Rect::new(
+        content.x + 40.0,
+        content.y + row_y(1) - 10.0,
+        40.0,
+        20.0,
+    ));
     let started = Instant::now();
     for letter in "thequickbrownfoxjumpsoverthelazydog".chars() {
         rig.type_(&letter.to_string());
         rig.pass();
     }
     assert!(
-        rig.page_words().contains("thequickbrownfoxjumpsoverthelazydog"),
+        rig.page_words()
+            .contains("thequickbrownfoxjumpsoverthelazydog"),
         "{}",
         rig.page_words()
     );

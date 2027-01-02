@@ -135,6 +135,12 @@ pub enum MenuSubject {
     BotRoster {
         bot: Option<koru_ai_core::bots::BotId>,
     },
+    /// **One of the person's own apps**, from its row in the Apps view. By
+    /// the app's id, never its place in the list: the list is read again
+    /// whenever the window comes to the front.
+    App {
+        id: koru_apps::AppId,
+    },
     /// Multi-selected active Bots in the Bots roster (Ctrl/Cmd+click).
     BotSelection {
         bots: Vec<koru_ai_core::bots::BotId>,
@@ -272,9 +278,41 @@ impl Social {
     }
 }
 
+/// What can be done to one of the person's own apps from its row.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum AppVerb {
+    Open,
+    Rename,
+    Duplicate,
+    /// Move it to the computer's Recycle Bin, from where it can be restored.
+    Delete,
+}
+
+impl AppVerb {
+    fn words(self) -> koru_i18n::Key {
+        match self {
+            Self::Open => koru_i18n::Key::AppsOpen,
+            Self::Rename => koru_i18n::Key::AppsRename,
+            Self::Duplicate => koru_i18n::Key::AppsDuplicate,
+            Self::Delete => koru_i18n::Key::AppsDelete,
+        }
+    }
+
+    fn glyph(self) -> char {
+        match self {
+            Self::Open => koru_draw::icons::ARROW_RIGHT,
+            Self::Rename => koru_draw::icons::PENCIL,
+            Self::Duplicate => koru_draw::icons::COPY,
+            Self::Delete => koru_draw::icons::TRASH,
+        }
+    }
+}
+
 /// What a menu item does. Resolved by the container, not here.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum MenuAction {
+    /// A row of an app's menu in the Apps view ([`MenuSubject::App`]).
+    App(AppVerb),
     AssignDocument,
     Assignment(super::assignment::menu::Verb),
     RailView {
@@ -1726,6 +1764,9 @@ impl MenuAction {
             MenuAction::FloatChat(word) | MenuAction::ChatList(word) => {
                 return Cow::Borrowed(koru_i18n::t(crate::format::lang(), word));
             }
+            MenuAction::App(verb) => {
+                return Cow::Borrowed(koru_i18n::t(crate::format::lang(), verb.words()));
+            }
             MenuAction::ChatsWindow => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
@@ -2191,6 +2232,7 @@ impl MenuAction {
             MenuAction::DirectoryReveal => Some(koru_draw::icons::FOLDER),
             MenuAction::DirectoryRemove => Some(koru_draw::icons::LINK_SIMPLE_BREAK),
             MenuAction::DirectoryRecycle => Some(koru_draw::icons::TRASH),
+            MenuAction::App(verb) => Some(verb.glyph()),
             // Who the setting is about: Bots and agents.
             MenuAction::DirectoryMcpAccess(_) => Some(koru_draw::icons::ROBOT),
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),

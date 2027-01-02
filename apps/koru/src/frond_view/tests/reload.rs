@@ -182,6 +182,12 @@ fn a_first_tree_that_is_too_large_is_a_page_and_mends_itself() {
     f.until(|f| f.view.faults.shown().is_some());
     assert_eq!(code(&f), Some("tree_too_large"));
     assert!(f.view.frame.contains(RETRY) && f.view.frame.contains(COPY));
+    // A screen reader is told what the page says, not only the app's name.
+    let heard = format!("{:?}", f.said());
+    assert!(
+        heard.contains(koru_i18n::t(crate::format::lang(), Key::FrondCouldNotStart)),
+        "{heard}"
+    );
     assert!(!f.view.frame.contains(chrome::TROUBLE.card));
     assert!(f.view.frame.contains(CLASSIC));
     f.source.write("frond.js", BENCH[1].1);

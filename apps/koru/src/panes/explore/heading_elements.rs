@@ -225,16 +225,21 @@ impl ExploreView {
         // O155: it opens the New bot dialog), while there is a workspace to
         // create one in.
         let creates_bot = self.mode == NavigatorMode::Bots && self.current.is_some();
+        // The Apps heading's button is *New app*: apps are the profile's,
+        // so it is there with or without a workspace.
+        let creates_app = self.mode == NavigatorMode::Apps;
         let action_size = if code_mode {
             code_action
         } else {
             metrics::RAIL_SQUARE
         };
         if width >= action_size.value + Space::S3.px(theme::Profile::Desktop)
-            && (!actions::available(self.mode).is_empty() || creates_bot)
+            && (!actions::available(self.mode).is_empty() || creates_bot || creates_app)
         {
             let (glyph, name) = if creates_bot {
                 (icons::PLUS, koru_i18n::Key::BotsNewBot)
+            } else if creates_app {
+                (icons::PLUS, koru_i18n::Key::AppsNewApp)
             } else {
                 (icons::DOTS_THREE, koru_i18n::Key::A11yMoreActions)
             };

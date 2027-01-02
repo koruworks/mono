@@ -45,7 +45,7 @@ use koru_workspace_host::accessibility::{
     ControlPart, Occurrence, Revision, SemanticNode, ViewSlot, WindowSlot,
 };
 
-use super::{ExploreView, NavigatorMode, PopoverKind, PopoverRow};
+use super::{ExploreView, NavigatorMode, PopoverKind, PopoverRow, app_list};
 use crate::panes::Outcome;
 
 /// The object every surface of this pane that stands for no model row belongs
@@ -174,6 +174,12 @@ impl ExploreView {
                 // The roster replaces the tree the same way, while there is a
                 // workspace it is about.
                 children.extend(bots::semantics(&self.bots, band, top));
+            } else if self.showing_apps() {
+                // The Apps list replaces the tree too. Its nodes are its
+                // element frame's, as they stand.
+                children.extend(self.apps.with_input_frame(band.area, top, |_, frame| {
+                    self.element_semantics(band, frame)
+                }));
             } else if !self.showing_socials() {
                 children.push(self.tree_semantics(cx));
             }
@@ -243,6 +249,9 @@ impl ExploreView {
         }
         if self.showing_bots() {
             bots::revise(&self.bots, rev);
+        }
+        if self.showing_apps() {
+            self.apps.revise(rev);
         }
         rev.opt_uuid(self.focused().map(|node| node.as_uuid()));
         rev.opt_uuid(self.selected().map(|node| node.as_uuid()));
@@ -355,6 +364,9 @@ impl ExploreView {
         if self.showing_bots() {
             return bots::focus_occurrence(&self.bots, cx);
         }
+        if self.showing_apps() {
+            return self.apps.focus_key().map(|key| element_occurrence(cx, key));
+        }
         // The row itself, an external one included: `focused` answers only
         // for document nodes, and a reader's focus is on whatever row it is.
         let node = self.focus?;
@@ -410,6 +422,25 @@ impl ExploreView {
         if self.showing_bots() && self.current.is_some() {
             let band = self.above_footer(area);
             return bots::action(&mut self.bots, band, target, action);
+        }
+        // The Apps list replaces the tree the same way. A press is recorded
+        // on the list, as the pointer's is, for the container to answer.
+        if self.showing_apps() {
+            use koru_workspace_host::accessibility::ObjectKey;
+            let done = match target.object {
+                ObjectKey::Model(id) if target.part.name() == app_list::ROW_PART => {
+                    self.apps.accessibility_action(id.as_u128(), action)?
+                }
+                ObjectKey::Surface(name)
+                    if name == app_list::SURFACE
+                        && target.part.name() == app_list::NEW.part
+                        && action == Action::Click =>
+                {
+                    self.apps.accessibility_new()
+                }
+                _ => return None,
+            };
+            return done.then_some(Outcome::Consumed);
         }
         // A row. Everything below reaches `nav_key`, so there is exactly one
         // implementation of open, fold and step.
@@ -600,6 +631,7 @@ impl ExploreView {
                 Some(t(lang, Key::CreateWorkspace)),
             ),
             NavigatorMode::Bots => (t(lang, Key::BotsNoneYet), None),
+            NavigatorMode::Apps => (t(lang, Key::AppsNoneYet), Some(t(lang, Key::AppsNewApp))),
             NavigatorMode::Canvases => (t(lang, Key::CanvasesEmpty), Some(t(lang, Key::CanvasNew))),
             NavigatorMode::Library => (t(lang, Key::LibraryEmpty), Some(t(lang, Key::LibraryAdd))),
         }
@@ -988,6 +1020,8 @@ impl ExploreView {
                 self.set_navigator_mode(mode);
                 Some(if mode == NavigatorMode::Socials {
                     Outcome::OpenSocials
+                } else if mode == NavigatorMode::Apps {
+                    Outcome::OpenApps
                 } else {
                     Outcome::Consumed
                 })
@@ -1029,6 +1063,10 @@ impl ExploreView {
                     } else {
                         Outcome::Consumed
                     })
+                }
+                // The Apps heading's button is *New app*, as a press on it is.
+                p if p == parts::ACTIONS && self.mode == NavigatorMode::Apps => {
+                    Some(Outcome::NewApp)
                 }
                 p if p == parts::ACTIONS => Some(self.open_heading_actions(area)),
                 p if p == parts::NEW && self.mode == NavigatorMode::Chats => {

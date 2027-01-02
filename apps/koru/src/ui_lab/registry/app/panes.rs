@@ -54,6 +54,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("Canvases"),
                         literal("Socials"),
                         literal("Bots"),
+                        literal("Apps"),
                     ],
                 )],
             ),

@@ -69,6 +69,7 @@ mod agent_install;
 mod agent_mcp;
 mod agent_providers;
 mod app_tab;
+mod apps;
 mod assign_observer;
 mod assignment;
 mod assignment_pills;
@@ -1057,6 +1058,9 @@ pub struct MainView {
     app_feed: u64,
     /// Apps a developer named, opened once the last session's tabs are back.
     deferred_apps: Vec<std::path::PathBuf>,
+    /// The person's own apps: whose this window shows, which there are, and
+    /// the work on them (`apps.rs`).
+    apps: apps::Apps,
     /// A failure the person at the keyboard has to see. The topmost surface in
     /// the window, and the one a press outside does not dismiss — see
     /// [`error_dialog`]. [`Self::updates_modal`] dismisses on the *release* of
@@ -2364,6 +2368,7 @@ impl MainView {
             // Not what a new app starts from, so its first pass feeds it.
             app_feed: 1,
             deferred_apps: Vec::new(),
+            apps: apps::Apps::new(),
             error: None,
             import_dialog: None,
             pending_trash: None,
@@ -2647,6 +2652,7 @@ impl MainView {
                 let _ = proxy.send_event(koru_workspace_host::app::Wake::Workspaces);
             }
         });
+        self.set_apps_wake(self.app_wake.clone());
         self.mini_app_artifacts.set_waker(std::sync::Arc::new({
             let proxy = proxy.clone();
             move || {
@@ -4463,6 +4469,13 @@ impl MainView {
                 }
                 true
             }
+            NewDocumentAction::CreateDocument(name)
+                if matches!(purpose, PromptPurpose::RenameApp) =>
+            {
+                self.new_document = None;
+                self.rename_app(&name);
+                true
+            }
             NewDocumentAction::CreateDocument(title)
                 if matches!(purpose, PromptPurpose::RenameRoom(..)) =>
             {
@@ -5614,6 +5627,9 @@ impl MainView {
                 }
                 _ => false,
             },
+            // Every row an app's menu holds was put there because it can be
+            // done: the menu is built from what the app is.
+            MenuSubject::App { .. } => matches!(action, MenuAction::App(_)),
             MenuSubject::BotRoster { bot } => match (bot, action) {
                 (Some(_), MenuAction::ThreadCommand(..)) => true,
                 (Some(id), MenuAction::ChatList(word)) => self
@@ -6421,6 +6437,10 @@ impl MainView {
                     }
             }
             MenuSubject::BotSelection { bots } => self.choose_bot_selection_action(bots, action),
+            MenuSubject::App { id } => match action {
+                MenuAction::App(verb) => self.choose_app_action(&id, verb),
+                _ => false,
+            },
             MenuSubject::BotRoster { bot } => {
                 if let MenuAction::RoomPanel(command) = action {
                     return self.room_panel_command(command);
@@ -10210,6 +10230,9 @@ impl MainView {
             Outcome::OpenSocials => {
                 self.show_navigator(crate::panes::explore::NavigatorMode::Socials)
             }
+            Outcome::OpenApps => self.show_apps_view(),
+            // The Apps heading's `+`: an app with nothing in it yet.
+            Outcome::NewApp => self.new_app(&crate::apps::starters::BLANK),
             Outcome::NewAiChat => self.open_ai_chat_tab(),
             // The Bots heading's `+`: the New bot dialog (O155).
             Outcome::CreateBot => self.open_new_bot_dialog(),
@@ -16412,6 +16435,9 @@ impl View for MainView {
             self.directory_ui.refresh_requested.set(true);
             self.refresh_mini_app_pins();
             self.trigger_code_refresh();
+            // An app made, renamed or deleted in another window while this
+            // one was behind it.
+            self.refresh_apps();
         }
         self.each_tab_mut(|tab| {
             if let Some(view) = tab.notepad_view_mut() {
@@ -19502,6 +19528,7 @@ impl View for MainView {
             Some(crate::panes::explore::NavigatorMode::Canvases) => self.explore.show_canvases(),
             Some(crate::panes::explore::NavigatorMode::Socials) => self.explore.show_socials(),
             Some(crate::panes::explore::NavigatorMode::Bots) => self.explore.show_bots(),
+            Some(crate::panes::explore::NavigatorMode::Apps) => self.explore.show_apps(),
             _ => self.explore.show_library(),
         }
         self.sync_code_visibility();
@@ -20377,6 +20404,9 @@ impl View for MainView {
         drop(reminders_out_watch);
         let active_tabs_watch = koru_core::timing::Watch::start("views.active_tabs");
         let mut view_changed = self.sync_metrics();
+        // What the person's apps are now, and what was asked of them, before
+        // any of them is fed: one opened in this pass is shown in it.
+        view_changed |= self.maintain_apps();
         // Before the tabs in front are maintained, so an app that has just
         // come to the front is told what it missed first.
         view_changed |= self.feed_apps(now);
@@ -23323,6 +23353,11 @@ impl MainView {
             }
             crate::panes::explore::NavigatorMode::Bots => {
                 self.explore.show_bots();
+                self.explore.focus_tree(self.explore_area());
+            }
+            crate::panes::explore::NavigatorMode::Apps => {
+                self.explore.show_apps();
+                self.show_apps_view();
                 self.explore.focus_tree(self.explore_area());
             }
         }

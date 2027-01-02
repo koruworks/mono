@@ -32,6 +32,7 @@ mod agent_accounts;
 mod agent_sign_in;
 mod ai_chat_view;
 mod app_menu;
+mod apps;
 mod bots;
 mod bots_hub;
 mod bubble;
@@ -711,6 +712,9 @@ impl Host for Manager {
         if let Some(proxy) = self.wake.clone() {
             view.install_reminder_wake_proxy(proxy);
         }
+        if let Some(root) = apps_root() {
+            view.set_apps_root(root);
+        }
         if std::mem::take(&mut self.new_document) {
             view.prompt_new_document();
         }
@@ -765,6 +769,9 @@ impl Host for Manager {
         );
         if let Some(proxy) = self.wake.clone() {
             view.install_reminder_wake_proxy(proxy);
+        }
+        if let Some(root) = apps_root() {
+            view.set_apps_root(root);
         }
         ManagerView::Container(Box::new(view))
     }
@@ -828,6 +835,17 @@ impl Host for Manager {
             self.agent.update_feed(),
         ))))
     }
+}
+
+/// Where the person's own apps are kept on this computer: beside the store
+/// this Koru uses. `None` in a build that shows no apps.
+fn apps_root() -> Option<std::path::PathBuf> {
+    if !koru_features::frond() {
+        return None;
+    }
+    koru_workspace_host::cli::store_root_from_args()
+        .or_else(koru_channel::store_root)
+        .map(|store| koru_channel::apps_root_beside(&store))
 }
 
 /// The command line, `--help`, `--version` and `--backup` are all handled by

@@ -31,7 +31,7 @@ pub(super) const TROUBLE: StatusCardKeys = StatusCardKeys {
     note: el::Key::surface(SURFACE, "trouble-note"),
 };
 const NAME: el::Key = el::Key::surface(SURFACE, "name");
-const MESSAGE: el::Key = el::Key::surface(SURFACE, "message");
+pub(super) const MESSAGE: el::Key = el::Key::surface(SURFACE, "message");
 
 const HEADER_H: theme::Metric = theme::Metric::new("CAPTION_H", theme::CAPTION_H);
 const BUTTONS_W: theme::Metric = theme::Metric::new("caption buttons", theme::CAPTION_BTN * 3.0);
@@ -237,6 +237,28 @@ pub(super) fn failed(
         .fill()
         .child(words)
         .child(row.child(el::spacer()))
+}
+
+/// The app's folder is not there any more. Nothing to try again and no
+/// error to copy: it was deleted, and where it went is said.
+pub(super) fn deleted(engine: &mut TextEngine, lang: Lang, width: f32) -> el::El {
+    el::col("Frond deleted").fill().child(
+        SidebarEmptyState::new(
+            icons::TRASH,
+            t(lang, Key::AppsDeleted),
+            t(lang, Key::AppsDeletedBody),
+        )
+        .el(
+            engine,
+            width,
+            EmptyStateKeys {
+                container: MESSAGE,
+                action: None,
+            },
+            None,
+            false,
+        ),
+    )
 }
 
 /// No workspace is open, so there is nothing for a Frond to be about.

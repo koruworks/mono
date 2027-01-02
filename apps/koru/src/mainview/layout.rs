@@ -569,6 +569,7 @@ impl MainView {
                     Mode::Canvases => self.explore.show_canvases(),
                     Mode::Socials => self.explore.show_socials(),
                     Mode::Bots => self.explore.show_bots(),
+                    Mode::Apps => self.explore.show_apps(),
                 }
                 self.reveal_bots_empty();
                 self.sync_code_visibility();

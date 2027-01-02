@@ -304,5 +304,18 @@ pub fn local_root_beside(store_root: &std::path::Path) -> PathBuf {
     }
 }
 
+/// Where a person's Koru apps are kept, given a store root: one folder per
+/// Profile under it, and one per app under that (`koru-apps`).
+///
+/// The same rule as [`artifacts_root_beside`]: a sibling of a conventional
+/// `store/`, inside a bare test root. Never synced: an app is of this
+/// computer.
+pub fn apps_root_beside(store_root: &std::path::Path) -> PathBuf {
+    match (store_root.file_name(), store_root.parent()) {
+        (Some(name), Some(parent)) if name == "store" => parent.join("apps"),
+        _ => store_root.join("apps"),
+    }
+}
+
 #[cfg(test)]
 mod tests;

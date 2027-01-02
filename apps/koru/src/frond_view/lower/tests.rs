@@ -232,3 +232,38 @@ fn a_long_name_stays_in_its_row_either_way() {
         }
     }
 }
+
+/// Buttons over two panes, which is what a planner is: the panes have the
+/// height the buttons left, whatever is in them.
+#[test]
+fn panes_under_other_parts_take_the_height_that_is_left() {
+    let tree = node(
+        r#"{ "type": "Column", "align": "stretch", "children": [
+            { "type": "Row", "children": [
+                { "type": "Button", "id": "one", "label": "One" } ] },
+            { "type": "Divider" },
+            { "type": "Split", "ratio": 0.45, "divider": true, "children": [
+                { "type": "HostSlot", "id": "tasks", "slot": "tasks_view", "bucket": "today" },
+                { "type": "Column", "align": "stretch", "children": [
+                    { "type": "TabStrip", "id": "tabs" },
+                    { "type": "HostSlot", "id": "editor", "slot": "document_editor" } ] } ] } ] }"#,
+    );
+    let drawn = draw(&tree, &mut Lists::default());
+    assert_eq!(drawn.frame.diagnostics, []);
+    let button = drawn.frame.node(key("button", &["one"])).unwrap().rect;
+    let tasks = drawn.frame.node(key("tasks", &["tasks"])).unwrap().rect;
+    let editor = drawn.frame.node(key("editor", &["editor"])).unwrap().rect;
+    assert!(tasks.y >= button.y + button.h, "{tasks:?} under {button:?}");
+    assert!(
+        (tasks.y + tasks.h - VIEW.h).abs() < 1.0,
+        "the list reaches the bottom of the window: {tasks:?}"
+    );
+    assert!(
+        (editor.y + editor.h - VIEW.h).abs() < 1.0,
+        "and so does the page: {editor:?}"
+    );
+    assert!(
+        (tasks.w / VIEW.w - 0.45).abs() < 0.02,
+        "the first pane has the share it asked for: {tasks:?}"
+    );
+}

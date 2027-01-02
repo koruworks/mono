@@ -9,6 +9,10 @@ publish = false
 [dependencies]
 koru-features = { path = "../../crates/koru-features" }
 koru-frond-runtime = { path = "../../crates/koru-frond-runtime" }
+# A person's own apps: where they are kept (no script engine in it), and the
+# Shell's Recycle Bin a deleted one goes to.
+koru-apps = { path = "../../crates/koru-apps" }
+koru-recycle = { path = "../../crates/koru-recycle" }
 koru-shell-chrome = { path = "../../crates/koru-shell-chrome" }
 # The tab manager, the pane slot and the shell boundary. `MainView` uses the
 # first two today (SP-9); the full delegation is SP-14's.

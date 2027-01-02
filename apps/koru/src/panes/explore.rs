@@ -223,6 +223,12 @@ pub enum NavigatorMode {
     /// service's, read by [`crate::bots::BotsRoster`] on its own thread;
     /// shown wherever agents and Koru AI are ([`crate::bots::shown`]).
     Bots,
+    /// **The person's own apps** (Koru Apps P2.2). After Bots, so no other
+    /// view's slot moves. Its rows are the apps of the profile, which are
+    /// folders on this computer and not in the workspace: the window reads
+    /// them and hands them to [`app_list::AppList`], which draws them and
+    /// records what is asked of one for the window to do.
+    Apps,
 }
 
 impl NavigatorMode {
@@ -259,6 +265,7 @@ impl NavigatorMode {
             Self::Canvases => "canvases",
             Self::Socials => "socials",
             Self::Bots => "bots",
+            Self::Apps => "apps",
         }
     }
 
@@ -284,6 +291,7 @@ impl NavigatorMode {
             Self::Canvases => t(lang, Key::CanvasesTitle),
             Self::Socials => koru_i18n::socials::t(lang, koru_i18n::socials::Key::Title),
             Self::Bots => t(lang, Key::BotsTitle),
+            Self::Apps => t(lang, Key::AppsTitle),
         }
     }
 
@@ -296,7 +304,7 @@ impl NavigatorMode {
     /// Every mode, in the rail's **default** order — the person can reorder
     /// it (`sidebar::rail_order`). Adding a mode is one entry here rather
     /// than four widths to keep in step.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Home,
         Self::Library,
         Self::Tasks,
@@ -306,6 +314,7 @@ impl NavigatorMode {
         Self::Canvases,
         Self::Socials,
         Self::Bots,
+        Self::Apps,
     ];
 
     /// Whether this build shows the mode (`koru_features`,
@@ -327,6 +336,8 @@ impl NavigatorMode {
             Self::Canvases => koru_features::canvas(),
             Self::Socials => koru_features::socials(),
             Self::Bots => crate::bots::shown(),
+            // Where apps are: the same switch a tab of one is behind.
+            Self::Apps => koru_features::frond(),
         }
     }
 
@@ -364,6 +375,7 @@ impl NavigatorMode {
             "canvases" => Some(Self::Canvases),
             "socials" => Some(Self::Socials),
             "bots" => Some(Self::Bots),
+            "apps" => Some(Self::Apps),
             _ => None,
         }
     }
@@ -807,6 +819,8 @@ pub struct ExploreView {
     linked_count: usize,
     /// Home's nav: Inbox, Today, Upcoming and the recents (`home_nav.rs`).
     home_nav: home_nav::HomeNav,
+    /// The Apps view's list: the person's own apps (`app_list.rs`).
+    apps: app_list::AppList,
     /// The tasks mode's content. Composed rather than a second view, because
     /// the header, the mode row and the column's own fill are the same in all
     /// three modes — a sibling would have to be handed all of them.
@@ -1345,6 +1359,23 @@ impl ExploreView {
 
     pub fn home_nav_mut(&mut self) -> &mut home_nav::HomeNav {
         &mut self.home_nav
+    }
+
+    /// Show the person's own apps.
+    pub fn show_apps(&mut self) {
+        self.set_navigator_mode(NavigatorMode::Apps);
+    }
+
+    pub fn showing_apps(&self) -> bool {
+        self.mode == NavigatorMode::Apps
+    }
+
+    pub(crate) fn apps(&self) -> &app_list::AppList {
+        &self.apps
+    }
+
+    pub(crate) fn apps_mut(&mut self) -> &mut app_list::AppList {
+        &mut self.apps
     }
 
     pub fn show_artifacts(&mut self) {
@@ -2064,6 +2095,10 @@ impl ExploreView {
         // and lets the keyboard go; coming back asks once, on the
         // container's next pass.
         self.bots.set_shown(mode == NavigatorMode::Bots);
+        // The keyboard does not stay in a list nobody is looking at.
+        if mode != NavigatorMode::Apps {
+            self.apps.clear_focus();
+        }
         // The anchor is the fixed end of a selection that has just gone; a
         // Shift+click in the new mode extends from the row it lands on.
         self.selection_anchor = None;
@@ -2115,7 +2150,8 @@ impl ExploreView {
             | NavigatorMode::Canvases
             | NavigatorMode::Home
             | NavigatorMode::Socials
-            | NavigatorMode::Bots => &mut self.collapsed,
+            | NavigatorMode::Bots
+            | NavigatorMode::Apps => &mut self.collapsed,
         }
     }
 
@@ -2130,7 +2166,8 @@ impl ExploreView {
             | NavigatorMode::Canvases
             | NavigatorMode::Home
             | NavigatorMode::Socials
-            | NavigatorMode::Bots => &self.collapsed,
+            | NavigatorMode::Bots
+            | NavigatorMode::Apps => &self.collapsed,
         }
     }
 
@@ -2269,6 +2306,7 @@ impl ExploreView {
                 || (self.mode == NavigatorMode::Artifacts && self.artifacts.has_keyboard())
                 || (self.mode == NavigatorMode::Chats && self.chats.has_keyboard())
                 || (self.mode == NavigatorMode::Bots && self.bots.has_keyboard())
+                || (self.mode == NavigatorMode::Apps && self.apps.has_keyboard())
                 || (self.showing_socials()
                     && self
                         .socials
@@ -2315,7 +2353,7 @@ impl ExploreView {
                 koru_artifacts_ui::Press::Escape,
             );
         let chats = self.chats.clear_focus();
-        let bots = self.bots.clear_focus();
+        let bots = self.bots.clear_focus() | self.apps.clear_focus();
         let socials = self.socials.as_ref().is_some_and(|s| {
             let mut s = s.borrow_mut();
             let focused = s.navigation_has_keyboard();
@@ -2356,6 +2394,10 @@ impl ExploreView {
         // On the Bot last asked for when the roster holds it, else the first.
         if self.mode == NavigatorMode::Bots {
             return self.bots.focus_first() || self.bots.has_keyboard();
+        }
+        // On the app in front when the list holds it, else the first.
+        if self.mode == NavigatorMode::Apps {
+            return self.apps.focus_first();
         }
         if self.showing_tasks() {
             let top = self.rows_top(area);
@@ -2485,6 +2527,16 @@ impl ExploreView {
                 return None;
             }
             return Some(self.chats_outcome());
+        }
+        // The Apps list claims the arrows, Home/End, Enter/Space, F2, Delete,
+        // the menu key and Escape, and no others.
+        if self.mode == NavigatorMode::Apps {
+            let press = app_list::Press::of(key, mods)?;
+            let top = self.rows_top(area);
+            return self
+                .apps
+                .key(self.above_footer(area), top, press)
+                .then_some(Outcome::Consumed);
         }
         // The roster claims the arrows, Home/End, Enter/Space and Escape, and
         // no others: it offers nothing to delete or rename yet.
@@ -5723,7 +5775,8 @@ impl ExploreView {
                 | NavigatorMode::Canvases
                 | NavigatorMode::Home
                 | NavigatorMode::Socials
-                | NavigatorMode::Bots => Outcome::Consumed,
+                | NavigatorMode::Bots
+                | NavigatorMode::Apps => Outcome::Consumed,
             },
             actions::Action::CollapseAll => {
                 self.pending_fold = Some(fold::Fold::Collapse);
@@ -6250,6 +6303,8 @@ impl ExploreView {
                 self.set_navigator_mode(mode);
                 if mode == NavigatorMode::Socials {
                     Outcome::OpenSocials
+                } else if mode == NavigatorMode::Apps {
+                    Outcome::OpenApps
                 } else if mode == NavigatorMode::Library {
                     Outcome::LibraryHome
                 } else {
@@ -6326,6 +6381,9 @@ impl ExploreView {
             // The Agents view's robot for now: whether Bots gets a mark of
             // its own is the maintainers' question (Bots P1.8).
             NavigatorMode::Bots => icons::ROBOT,
+            // One of Koru's marks for now: the pack holds none drawn for
+            // apps (Koru Apps questions.md).
+            NavigatorMode::Apps => icons::STACK,
             NavigatorMode::Home => icons::HOUSE,
         }
     }
@@ -6919,6 +6977,10 @@ impl ExploreView {
                     Outcome::Consumed
                 };
             }
+            // The Apps heading's is *New app*.
+            if self.mode == NavigatorMode::Apps {
+                return Outcome::NewApp;
+            }
             return self.open_heading_actions(area);
         }
 
@@ -7018,6 +7080,15 @@ impl ExploreView {
             return self.socials.as_ref().map_or(Outcome::Consumed, |surface| {
                 Self::socials_outcome(surface.borrow_mut().navigation_mouse_down(x, y))
             });
+        }
+
+        // The Apps list owns everything below the heading. Apps are the
+        // profile's, so it is there with or without a workspace; a press on
+        // an app is recorded on it.
+        if self.mode == NavigatorMode::Apps {
+            let top = self.rows_top(area);
+            self.apps.mouse_down(self.above_footer(area), top, x, y);
+            return Outcome::Consumed;
         }
 
         // The roster owns everything below the heading while there is a
@@ -7527,6 +7598,12 @@ impl ExploreView {
             self.bots.context_menu(self.above_footer(area), top, x, y);
             return Outcome::Consumed;
         }
+        // An app's row raises its menu; the container builds it.
+        if self.mode == NavigatorMode::Apps {
+            let top = self.rows_top(area);
+            self.apps.context_menu(self.above_footer(area), top, x, y);
+            return Outcome::Consumed;
+        }
         if matches!(
             self.mode,
             NavigatorMode::Artifacts | NavigatorMode::Socials | NavigatorMode::Bots
@@ -7939,7 +8016,18 @@ impl ExploreView {
         } else {
             false
         };
+        let apps_moved = if self.mode == NavigatorMode::Apps {
+            let top = self.rows_top(area);
+            if popover.is_some() || actions {
+                self.apps.clear_hover()
+            } else {
+                self.apps.mouse_move(self.above_footer(area), top, x, y)
+            }
+        } else {
+            false
+        };
         let rail_moved = home_moved
+            | apps_moved
             | if self.mode == NavigatorMode::Tasks {
                 let top = self.rows_top(area);
                 // A live drag follows the pointer wherever it went, including over
@@ -9178,6 +9266,7 @@ impl ExploreView {
             | self.chats.clear_hover()
             | self.artifacts.clear_hover()
             | self.home_nav.clear_hover()
+            | self.apps.clear_hover()
             | socials_cleared;
         let had = subview_cleared
             || restored_parent
@@ -9242,6 +9331,10 @@ impl ExploreView {
         }
         if self.mode == NavigatorMode::Bots {
             self.bots.scroll_by(dy);
+            return;
+        }
+        if self.mode == NavigatorMode::Apps {
+            self.apps.scroll_by(dy);
             return;
         }
         self.scroll -= dy;
@@ -9352,6 +9445,7 @@ impl ExploreView {
                     | NavigatorMode::Code
                     | NavigatorMode::Artifacts
                     | NavigatorMode::Bots
+                    | NavigatorMode::Apps
             )
             && self.current.is_none()
             && self
@@ -9424,7 +9518,9 @@ impl ExploreView {
             | NavigatorMode::Code
             | NavigatorMode::Socials
             | NavigatorMode::Artifacts
-            | NavigatorMode::Bots => ("", "", Outcome::Consumed),
+            | NavigatorMode::Bots
+            // Never reached at all: the Apps list draws its own empty state.
+            | NavigatorMode::Apps => ("", "", Outcome::Consumed),
         }
     }
 
@@ -9599,6 +9695,15 @@ impl ExploreView {
             self.clear_empty_targets();
             self.chats.set_lang(crate::format::lang());
             self.chats.draw(scene, root, engine, band, top);
+            return;
+        }
+
+        // The Apps list's whole content, for the same reason, and with or
+        // without a workspace: apps are the profile's.
+        if self.mode == NavigatorMode::Apps {
+            self.clear_empty_targets();
+            self.apps.set_lang(crate::format::lang());
+            self.apps.draw(scene, root, engine, band, top);
             return;
         }
 
@@ -11213,6 +11318,7 @@ fn icon_for(kind: Kind) -> char {
 /// gets a call, not another embedded subsystem (§7.10).
 pub(crate) mod accessibility;
 pub mod actions;
+pub(crate) mod app_list;
 mod apps_rail_drag;
 mod apps_rail_elements;
 mod canvases;

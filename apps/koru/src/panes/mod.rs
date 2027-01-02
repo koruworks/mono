@@ -136,6 +136,11 @@ pub enum Outcome {
     /// (`open_ai_chat_tab_for`).
     OpenAiChat(koru_chats_ui::ChatId),
     OpenSocials,
+    /// The Apps view was chosen: show the Apps page beside its list, unless
+    /// an app is already in front.
+    OpenApps,
+    /// *New app*, from the Apps heading's `+`.
+    NewApp,
     /// The Chats navigator's *New chat* row: a fresh AI chat tab.
     NewAiChat,
     /// The Bots navigator's heading button, *Create a bot* (Bots P1.8 S8):

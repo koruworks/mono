@@ -237,6 +237,19 @@ fn the_local_root_is_a_sibling_of_a_conventional_store_and_inside_a_bare_root() 
     assert_eq!(local_root_beside(bare), bare.join("local"));
 }
 
+/// A person's apps are theirs and this computer's: clearing `store/` does
+/// not take them, and a test's bare root grows nothing outside itself.
+#[test]
+fn the_apps_root_is_a_sibling_of_a_conventional_store_and_inside_a_bare_root() {
+    let channel = std::path::Path::new("R");
+    assert_eq!(
+        apps_root_beside(&channel.join("store")),
+        channel.join("apps")
+    );
+    let bare = std::path::Path::new("bare-temp-root");
+    assert_eq!(apps_root_beside(bare), bare.join("apps"));
+}
+
 #[test]
 fn the_ai_root_sits_under_the_channel_root_beside_the_store() {
     let channel = std::path::Path::new("R");

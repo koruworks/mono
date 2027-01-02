@@ -68,11 +68,11 @@ fn fixture_in(files: &[(&str, &str)], tab: Option<u64>) -> Fixture {
     let (wake, woken) = channel();
     let wake = Mutex::new(wake);
     let held = source.clone();
-    let frond = Frond {
-        id: "koru.test".into(),
-        name: "Test".into(),
-        source: Arc::new(move || Box::new(held.clone())),
-    };
+    let frond = Frond::folder(
+        "koru.test".into(),
+        "Test".into(),
+        Arc::new(move || Box::new(held.clone())),
+    );
     let wake: Wake = Arc::new(move || {
         let _ = wake.lock().unwrap().send(());
     });

@@ -178,6 +178,35 @@ pub enum TabRef {
     /// ordinary chat. A pin splits its workspace off the *last* `@`, so the
     /// one inside survives a pin as a session's does.
     Bot { bot: uuid::Uuid, chat: uuid::Uuid },
+    /// **One of the person's own apps**, by the id of its folder (Koru Apps
+    /// P2.2). Held as the id's text because this crate does not depend on the
+    /// app store; an id is a small letter followed by small letters, digits,
+    /// dots and dashes, which is what [`parse`](Self::parse) accepts.
+    ///
+    /// Apps belong to the profile, not to a workspace, so the token names no
+    /// workspace: the tab follows the workspace it was open in, as any tab in
+    /// a workspace's strip does. An app that has since been deleted still
+    /// restores as a tab, which says so.
+    ///
+    /// Written as `app:<id>`. An **older reader** matches none of its words
+    /// or prefixes and `app:…` is not a node id, so it drops this one entry
+    /// and keeps every other tab.
+    App(String),
+    /// The Apps page: what a person can make, and the examples to start from.
+    /// Spelled `apps`; an **older reader** knows no such word and drops the
+    /// entry, keeping every other tab.
+    Apps,
+}
+
+/// Whether `id` can be the id of an app: the rule the app store holds its
+/// folder names to, repeated here because this crate does not depend on it.
+/// Nothing that passes can hold the tab grammar's comma, colon, `@` or `|`.
+fn is_app_id(id: &str) -> bool {
+    (2..=64).contains(&id.len())
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
 }
 
 /// Last-known strip presentation. Tab routing and identity use only TabRef.
@@ -442,6 +471,9 @@ impl TabRef {
             Self::Chat(chat) => format!("chat:{}", chat.hyphenated()),
             // Hyphenated, for the same reason.
             Self::Bot { bot, chat } => format!("bot:{}@{}", bot.hyphenated(), chat.hyphenated()),
+            // An id starts with a letter, so it can never read as the scroll.
+            Self::App(id) => format!("app:{id}"),
+            Self::Apps => "apps".to_string(),
         }
     }
 
@@ -462,6 +494,12 @@ impl TabRef {
             "whatsnew" => Some(Self::WhatsNew),
             "sync-settings" => Some(Self::SyncSettings),
             "draft" => Some(Self::Draft),
+            "apps" => Some(Self::Apps),
+            // Strict: an entry that is not an app's id drops itself.
+            other if other.starts_with("app:") => {
+                let id = &other["app:".len()..];
+                is_app_id(id).then(|| Self::App(id.to_owned()))
+            }
             other if other.starts_with("tasks:") => {
                 TasksTabRef::parse(&other["tasks:".len()..]).map(Self::Tasks)
             }
@@ -4224,6 +4262,106 @@ mod tests {
             after.remembered_documents().is_empty(),
             "a Bot is no document"
         );
+    }
+
+    /// **An app's tab and the Apps page round-trip** (Koru Apps P2.2): in
+    /// `tabs`, as a pin and in a column of the tree, spelled `app:<id>` and
+    /// `apps`.
+    #[test]
+    fn an_app_tab_round_trips_in_every_place_a_tab_is_written() {
+        let ws = WorkspaceId::new();
+        let app = TabRef::App("app-0123456789abcdef0123456789abcdef".to_owned());
+        let pin = PinnedTabRef {
+            target: TabRef::App("my.planner-2".to_owned()),
+            workspace: ws,
+            scroll: 0.0,
+            show_title: true,
+        };
+        let before = Settings {
+            workspace: Some(ws),
+            tabs: vec![(TabRef::Apps, 0.0), (app.clone(), 12.0)],
+            tab: 1,
+            pinned_tabs: vec![pin.clone()],
+            pane_tree: Some(PaneTreeState {
+                root: PaneNodeState::Group {
+                    main: vec![(app.clone(), 0.0), (TabRef::Apps, 0.0)],
+                    pinned: vec![pin],
+                    active: GroupActiveState::Main(0),
+                },
+                focused: vec![],
+            }),
+            ..Settings::default()
+        };
+        let body = before.profile_body();
+        assert!(
+            body.contains("app:app-0123456789abcdef0123456789abcdef"),
+            "{body}"
+        );
+        let after = Settings::from_text(&body);
+        assert_eq!(after.tabs, before.tabs);
+        assert_eq!(after.pinned_tabs, before.pinned_tabs);
+        assert_eq!(after.pane_tree, before.pane_tree);
+        assert!(
+            after.remembered_documents().is_empty(),
+            "an app is no document"
+        );
+    }
+
+    /// An app entry whose id could not be a folder's name drops itself and
+    /// nothing else: nothing that is a path, and nothing empty.
+    #[test]
+    fn an_app_entry_with_no_usable_id_is_dropped_alone() {
+        let line = "welcome:0,app::0,app:../up:0,app:Caps:0,app:a:0,app:9lives:0,trash:0";
+        assert_eq!(
+            parse_tabs(line),
+            vec![(TabRef::Welcome, 0.0), (TabRef::Trash, 0.0)]
+        );
+    }
+
+    /// **What an app entry means to a build that has never heard of one**:
+    /// neither `app:<id>` nor `apps` is one of its words, a prefix it knows
+    /// or a node id, so it drops those entries and keeps every neighbour.
+    #[test]
+    fn an_older_reader_skips_an_app_entry_and_keeps_the_other_tabs() {
+        fn old_parse(s: &str) -> Option<&'static str> {
+            match s {
+                "welcome" | "workspaces" | "profiles" | "manage" | "trash" | "whatsnew"
+                | "sync-settings" | "draft" => Some("keyword"),
+                other if other.starts_with("tasks:") => Some("tasks"),
+                other if other.starts_with("chat:") => {
+                    uuid::Uuid::try_parse(&other[5..]).ok().map(|_| "chat")
+                }
+                other if other.starts_with("bot:") => Some("bot"),
+                other if other.starts_with("session:") => Some("session"),
+                other => match other.strip_prefix("doc:") {
+                    Some(rest) => {
+                        let id = rest.split_once('@').map_or(rest, |(id, _)| id);
+                        DocumentId::parse(id).map(|_| "document")
+                    }
+                    None => NodeId::parse(other).map(|_| "node"),
+                },
+            }
+        }
+        let line = write_tabs(&[
+            (TabRef::Welcome, 0.0),
+            (TabRef::Apps, 0.0),
+            (
+                TabRef::App("app-0123456789abcdef0123456789abcdef".to_owned()),
+                0.0,
+            ),
+            (TabRef::Node(NodeId::new()), 8.0),
+        ]);
+        let survivors: Vec<&str> = line
+            .split(',')
+            .filter_map(|entry| {
+                let which = match entry.rsplit_once(':') {
+                    Some((w, sc)) if sc.parse::<f32>().is_ok() => w,
+                    _ => entry,
+                };
+                old_parse(which)
+            })
+            .collect();
+        assert_eq!(survivors, ["keyword", "node"]);
     }
 
     /// A Bot entry that cannot name both its Bot and its conversation drops

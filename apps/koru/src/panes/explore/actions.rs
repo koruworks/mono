@@ -106,6 +106,9 @@ pub(super) fn available(mode: NavigatorMode) -> &'static [Action] {
         // `inbox::OPTIONS`, which carries *Show archived* and *Trash* at the
         // bottom.
         NavigatorMode::Bots => &[],
+        // The Apps heading's one button is *New app*. An app goes to the
+        // computer's Recycle Bin, not to the workspace's Trash.
+        NavigatorMode::Apps => &[],
     }
 }
 

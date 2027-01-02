@@ -428,6 +428,16 @@ impl MainView {
                     Some(tab) => tab,
                     None => continue,
                 },
+                // One of the person's own apps. It comes back whether or not
+                // the app is still there: a deleted one says so.
+                TabRef::App(id) => match self.restored_app_tab(id) {
+                    Some(tab) => tab,
+                    None => continue,
+                },
+                TabRef::Apps => match self.restored_apps_page() {
+                    Some(tab) => tab,
+                    None => continue,
+                },
                 TabRef::Document {
                     id,
                     workspace: home,
@@ -720,6 +730,10 @@ impl MainView {
             }
             TabRef::Chat(chat) => self.restored_chat_tab(*chat)?,
             TabRef::Bot { bot, chat } => restored_bot_tab(settings, *bot, *chat)?,
+            // One of the person's own apps, there or not: a deleted one
+            // comes back as a tab that says so.
+            TabRef::App(id) => self.restored_app_tab(id)?,
+            TabRef::Apps => self.restored_apps_page()?,
             TabRef::Document {
                 id,
                 workspace: home,
@@ -775,9 +789,9 @@ impl MainView {
                 relative_path: view.target().relative.clone(),
             },
             TabView::MiniApp(_) => return None,
-            // Opened by a developer's command for now, and so not kept. The
-            // Apps view brings the token that is (`app:<id>`).
-            TabView::App(_) => return None,
+            // One of the person's own apps by its id, and the Apps page. A
+            // folder a developer named on the command line is not kept.
+            TabView::App(pane) => Self::saved_app_ref(pane.kind())?,
             _ if t.draft.is_some() => TabRef::Draft,
             // **Before the `Leaf` arm, and that ordering is the whole
             // of it.** A notes tab *is* a `Leaf`, so the arm below

@@ -1,0 +1,19 @@
+[package]
+rust-version.workspace = true
+name = "koru-apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Where a person's Koru apps are kept on this computer: one folder per app, one folder per version, a lock, and a record replaced in one step. No script engine, no window."
+
+# **No script engine here, on purpose.** The window that shows an app, the
+# app in a window of its own and whatever else lists apps all read the same
+# folders, and none of them should carry QuickJS for it.
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+fs2 = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

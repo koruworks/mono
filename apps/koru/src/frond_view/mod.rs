@@ -55,6 +55,7 @@ use chrome::{CLASSIC, COPY, LEAVE, OFFLINE, RETRY, SURFACE};
 pub(crate) use host::{Host, TabFrame, WindowFrame};
 use host_slots::{Asked, HostSlots, forward_leaf_view};
 use inputs::Inputs;
+pub(crate) use lower::glyph;
 use lower::{Lists, Target};
 use tasks::{TasksPane, Wants};
 
@@ -81,6 +82,37 @@ pub(crate) struct Frond {
     pub id: String,
     pub name: String,
     pub source: OpenSource,
+    pub kind: Kind,
+    /// Set by the source when it looks for the app and its folder is not
+    /// there: deleted, here or in another window. A pane says that instead
+    /// of calling it an error.
+    pub gone: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Where an app comes from, which is also who names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A folder a developer named. It is called what its manifest says.
+    Folder,
+    /// One of the person's own apps. It is called what its record says, and
+    /// a new name does not start it again.
+    Saved(koru_apps::AppId),
+    /// A page of Koru's own that is written as an app: the Apps page. It
+    /// takes no seat among the running, and Koru hears its buttons.
+    Page,
+}
+
+impl Frond {
+    /// A folder a developer named.
+    pub(crate) fn folder(id: String, name: String, source: OpenSource) -> Self {
+        Self {
+            id,
+            name,
+            source,
+            kind: Kind::Folder,
+            gone: Arc::default(),
+        }
+    }
 }
 
 /// The Frond `--frond` names, or what to say and exit with.
@@ -93,11 +125,11 @@ pub(crate) fn load(dir: &std::path::Path) -> Result<Frond, Rejected> {
     let source: OpenSource = Arc::new(move || Box::new(FsFrondSource::new(dir.clone())));
     let bundle =
         Bundle::load(&*source()).map_err(|error| Rejected::frond_invalid(error.to_string()))?;
-    Ok(Frond {
-        id: bundle.manifest.id,
-        name: bundle.manifest.name,
+    Ok(Frond::folder(
+        bundle.manifest.id,
+        bundle.manifest.name,
         source,
-    })
+    ))
 }
 
 /// `koru --frond-check <dir>`: try the Frond, print what came of it, and the
@@ -278,6 +310,11 @@ pub struct FrondPane {
     window: WindowSlot,
 
     requests: VecDeque<PaneRequest>,
+    /// The buttons pressed on a page of Koru's own, for Koru to act on.
+    presses: Vec<String>,
+    /// The mark the tab strip draws for the app, where it has one of its
+    /// own: what its record names.
+    mark: Option<char>,
     debug: bool,
 }
 
@@ -348,6 +385,8 @@ impl FrondPane {
             trouble_open: false,
             window: WindowSlot::from_raw(0),
             requests: VecDeque::new(),
+            presses: Vec::new(),
+            mark: None,
             debug: koru_env::switch(koru_env::name::KORU_FROND_DEBUG),
         };
         view.layout();
@@ -368,8 +407,14 @@ impl FrondPane {
             return;
         }
         self.lang = crate::format::lang();
+        // Nothing to run: its folder is in the Recycle Bin.
+        if self.is_gone() {
+            return;
+        }
         if self.worker.is_none() {
-            if !self.host.is_window() {
+            // A page of Koru's own is not one of the person's apps, and
+            // does not cost them one of the seats theirs run in.
+            if !self.host.is_window() && self.frond.kind != Kind::Page {
                 self.seat = Some(limit::Seat::take(Instant::now(), self.wake.clone()));
             }
             let wake = self.wake.clone();
@@ -475,6 +520,11 @@ impl FrondPane {
             }
         }
         self.tell_inputs();
+        // A deleted app has nothing left to look for. It starts again if its
+        // folder is brought back.
+        if changed && self.is_gone() {
+            self.end_worker();
+        }
         if changed {
             let shaped = self.cache.misses();
             self.layout();
@@ -659,12 +709,81 @@ impl FrondPane {
 
     // ------------------------------------------------------------ the window
 
-    /// What the app is called: by itself once it has drawn, by its folder
-    /// until then.
+    /// What the app is called. A folder a developer named: by itself once
+    /// it has drawn, by its folder until then. One of the person's own: what
+    /// its record says, which a rename changes without a new version.
     pub(crate) fn name(&self) -> &str {
-        self.snapshot
-            .as_ref()
-            .map_or(&self.frond.name, |snapshot| &snapshot.name)
+        match (&self.frond.kind, &self.snapshot) {
+            (Kind::Folder, Some(snapshot)) => &snapshot.name,
+            _ => &self.frond.name,
+        }
+    }
+
+    pub(crate) fn kind(&self) -> &Kind {
+        &self.frond.kind
+    }
+
+    /// The app has another name now. Returns whether that is news.
+    pub(crate) fn rename(&mut self, name: &str) -> bool {
+        if self.frond.name == name {
+            return false;
+        }
+        self.frond.name = name.to_owned();
+        true
+    }
+
+    /// Whether the app's folder was looked for and is not there.
+    pub(crate) fn is_gone(&self) -> bool {
+        self.frond.gone.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The app's folder is not there any more: the window read what apps
+    /// there are and this is not one. What it last drew is taken down now.
+    /// Returns whether that is news.
+    pub(crate) fn went(&mut self) -> bool {
+        if self.is_gone() {
+            return false;
+        }
+        self.frond
+            .gone
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.end_worker();
+        self.layout();
+        true
+    }
+
+    /// The app's folder is there again: brought back from the Recycle Bin.
+    pub(crate) fn came_back(&mut self) {
+        if !self.is_gone() {
+            return;
+        }
+        self.frond
+            .gone
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        self.faults = Faults::default();
+        self.end_worker();
+        self.owed = true;
+        if self.shown {
+            self.send_data();
+        }
+        // What it last drew is back at once; the script starts beside it.
+        self.layout();
+    }
+
+    /// The app's own mark, for the tab strip. `None` is Koru's mark for an
+    /// app.
+    pub(crate) fn mark(&self) -> Option<char> {
+        self.mark
+    }
+
+    pub(crate) fn set_mark(&mut self, mark: char) {
+        self.mark = Some(mark);
+    }
+
+    /// The buttons pressed on a page of Koru's own since this was last
+    /// asked. Always empty for an app.
+    pub(crate) fn take_presses(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.presses)
     }
 
     /// The page the app has open, for what Koru asks of the page in any tab.
@@ -738,8 +857,10 @@ impl FrondPane {
         self.stops.clear();
         let width = self.viewport.0;
         let name = self.name().to_owned();
+        let gone = self.is_gone();
         let mut own = None;
-        let body = if let Some(snapshot) = &self.snapshot {
+        // What a deleted app last drew is not shown: nothing on it answers.
+        let body = if let Some(snapshot) = self.snapshot.as_ref().filter(|_| !gone) {
             let lowered = lower::lower(
                 &snapshot.tree,
                 &self.lists,
@@ -759,6 +880,9 @@ impl FrondPane {
             self.stops = lowered.stops;
             self.reading = lowered.reading;
             lowered.el
+        } else if gone {
+            self.stops = Vec::new();
+            chrome::deleted(&mut self.engine, self.lang, width)
         } else if let Some((_, error)) = self.faults.shown() {
             self.stops = vec![RETRY, COPY];
             chrome::failed(&mut self.engine, self.lang, width, error)
@@ -770,13 +894,24 @@ impl FrondPane {
         let offline = self.trouble.is_some();
         let reloaded = self.reloaded.is_some();
         let in_window = self.host.is_window();
-        let header = if in_window {
-            chrome::header(&mut self.engine, self.lang, &name, own, reloaded, offline)
-        } else {
-            chrome::app_bar(&name, own, reloaded, self.lang)
-        };
-        let mut window = el::col("Frond window").child(header).child(body);
+        let mut window = el::col("Frond window");
+        if in_window {
+            window = window.child(chrome::header(
+                &mut self.engine,
+                self.lang,
+                &name,
+                own,
+                reloaded,
+                offline,
+            ));
+        } else if self.frond.kind != Kind::Page {
+            // A page of Koru's own says what it is itself, under a tab that
+            // says it too. A bar with the same word a third time is noise.
+            window = window.child(chrome::app_bar(&name, own, reloaded, self.lang));
+        }
+        let mut window = window.child(body);
         if self.snapshot.is_some()
+            && !gone
             && let Some((title, error)) = self.faults.shown()
         {
             self.stops.extend([RETRY, COPY]);
@@ -1044,7 +1179,14 @@ impl FrondPane {
             }
             OFFLINE => self.trouble_open = !self.trouble_open,
             _ => match self.targets.get(&at).cloned() {
-                Some(Target::Button(id)) => self.emit(FrondEvent::Click { id }),
+                Some(Target::Button(id)) => {
+                    // Koru acts on the buttons of its own page. An app's are
+                    // the app's alone, whatever it calls them.
+                    if self.frond.kind == Kind::Page {
+                        self.presses.push(id.clone());
+                    }
+                    self.emit(FrondEvent::Click { id });
+                }
                 Some(Target::Row { list, index }) => self.select(&list, index),
                 Some(Target::Arrow { list, index }) => self.toggle(&list, index, None),
                 Some(
@@ -1444,6 +1586,25 @@ impl FrondPane {
                     .collect(),
             ),
         )
+    }
+
+    /// **The words of a message that fills the pane**: the app was deleted,
+    /// could not start, or has no workspace to be about. The shared empty
+    /// state names its words and gives them no identity, so without this a
+    /// screen reader is told the app's name and nothing else.
+    fn published_message(&self, cx: &Shell, node: &el::SemNode) -> Option<SemanticNode> {
+        if !self.frame.contains(chrome::MESSAGE) {
+            return None;
+        }
+        let words = match node.name.as_ref()? {
+            el::Name::Key(key) => t(cx.lang, *key).to_owned(),
+            el::Name::Text(text) => text.clone(),
+        };
+        (!words.is_empty()).then(|| {
+            SemanticNode::new(occurrence(cx, chrome::MESSAGE), Role::Label)
+                .with_label(words)
+                .with_bounds(node.bounds)
+        })
     }
 
     /// The parts of a Frond as they are read, which in Arabic is not the order
@@ -2175,6 +2336,14 @@ impl View for FrondPane {
         };
         let _scope = koru_draw::inspect::scope(named, "container", root, whole, |_| {});
         self.layout();
+        // **An app in a tab draws inside its tab and nowhere else.** What it
+        // lays out can be taller than the room it has: a fixed height, or a
+        // message in a pane too short for it. In a window that falls off the
+        // window's edge; in a tab it would fall on the pane beside it.
+        let clipped = !self.host.is_window();
+        if clipped {
+            scene.push_clip_layer(vello::peniko::Fill::NonZero, root, &whole);
+        }
         koru_draw::scene::fill(scene, root, theme::p().bg, &whole);
         let in_editor = caret_on && self.in_editor();
         let in_tasks = caret_on && self.in_tasks();
@@ -2282,6 +2451,9 @@ impl View for FrondPane {
             Rect::new(0.0, 0.0, w, h),
             Instant::now(),
         );
+        if clipped {
+            scene.pop_layer();
+        }
     }
 
     fn seat_accessibility(&mut self, window: WindowSlot, _view: ViewSlot) {
@@ -2389,9 +2561,19 @@ impl View for FrondPane {
     /// parent is not in that ends the process.
     fn semantics(&self, view: ViewSlot, _scope: accessibility::Scope) -> Vec<SemanticNode> {
         let cx = self.shell(view);
+        let mut message = None;
         let children = self
             .in_reading_order(&self.frame.semantics())
-            .filter_map(|node| self.published(&cx, node))
+            .filter_map(|node| match node.key {
+                Some(_) => self.published(&cx, node),
+                // One message at the most fills a pane, so one at the most
+                // is given the message's name.
+                None if message.is_none() => {
+                    message = self.published_message(&cx, node);
+                    message.clone()
+                }
+                None => None,
+            })
             .collect();
         let mut tree = vec![
             SemanticNode::new(cx.surface(SURFACE, ControlPart::ROOT), Role::Group)

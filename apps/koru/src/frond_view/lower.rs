@@ -334,7 +334,7 @@ fn ink(ink: TextInk) -> Ink {
     }
 }
 
-fn glyph(icon: IconName) -> char {
+pub(crate) fn glyph(icon: IconName) -> char {
     match icon {
         IconName::Page => icons::DOCUMENT,
         // One folder mark for both: Koru's font has no open one, and its
@@ -492,6 +492,9 @@ impl Lowering<'_> {
     }
 
     fn split(&mut self, split: &Split) -> el::El {
+        // Under other parts in a column, the panes take the height that is
+        // left: panes as tall as what happens to be in them are no panes.
+        let in_row = self.in_row;
         let mut sides = Vec::with_capacity(3);
         for (index, child) in split.children.iter().enumerate() {
             self.in_row = false;
@@ -509,7 +512,9 @@ impl Lowering<'_> {
                 sides.push((el::divider(Line::Divider), false));
             }
         }
-        self.across(el::row("Frond split").items_stretch(), sides)
+        let panes = el::row("Frond split").items_stretch();
+        let panes = if in_row { panes } else { panes.fill() };
+        self.across(panes, sides)
     }
 
     fn scroll(&mut self, scroll: &Scroll) -> el::El {
